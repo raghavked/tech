@@ -1896,6 +1896,18 @@ fieldset.seg {
 .memtools .search input::placeholder {
   color: var(--fg-3);
 }
+/* the browser's own clear cross stays out of the two search fields: the pages draw their own */
+.memtools .search input::-webkit-search-cancel-button,
+.memtools .search input::-webkit-search-decoration,
+.searchpage .qbar .field::-webkit-search-cancel-button,
+.searchpage .qbar .field::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.memtools .search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--apricot-deep);
+}
 /* branch compare (views/BranchCompare.tsx): two sides in the column, files as rows */
 .compare .sides {
   display: grid;
@@ -7606,9 +7618,44 @@ a.btn:hover {
 .board .rowitem + .rowitem {
   border-top: 1px solid var(--line);
 }
+/* Every row is its own grid, so the tracks are fixed: the meter and the status start at the same
+   x down the whole board. The status and the verb share one track with the verb under the status;
+   on a board 860 px or wider they sit side by side in two. */
+.board {
+  container: board / inline-size;
+}
 .rowitem.agentrow {
-  grid-template-columns: 12px minmax(0, 1fr) 150px auto auto;
+  grid-template-columns: 12px minmax(0, 1fr) 136px 136px;
   gap: 14px;
+}
+.rowitem.agentrow .state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.rowitem.agentrow .state .act {
+  justify-content: flex-start;
+  margin-left: -10px;
+}
+.rowitem.agentrow .state .act:empty {
+  display: none;
+}
+@container board (min-width: 860px) {
+  .rowitem.agentrow {
+    grid-template-columns: 12px minmax(0, 1fr) 150px 140px 150px;
+  }
+  .rowitem.agentrow .state {
+    display: contents;
+  }
+  .rowitem.agentrow .state .act {
+    justify-content: flex-end;
+    margin-left: 0;
+  }
+  .rowitem.agentrow .state .act:empty {
+    display: inline-flex;
+  }
 }
 .rowitem.agentrow.held {
   background: var(--warn-soft);
@@ -7723,15 +7770,18 @@ a.btn:hover {
 .notice.quiet.folded .kind {
   color: var(--ok-ink);
 }
+/* each side reads whole in the 332 px aside: the entry wraps and its Keep sits under it */
 .notice.memconflict .side {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
+  min-width: 0;
 }
 .notice.memconflict .side .memline {
-  flex: 1;
+  align-self: stretch;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .handbars .bar-row {
@@ -7829,7 +7879,7 @@ a.btn:hover {
   font-size: 14.5px;
   line-height: 1.45;
 }
-.memrow .t .key {
+.memrow .t .mkey {
   color: var(--ink-2);
   margin-right: 8px;
 }
@@ -7847,9 +7897,8 @@ a.btn:hover {
 .memrow .right .word {
   white-space: nowrap;
 }
-.memrow .hint {
-  color: var(--ink-2);
-  white-space: nowrap;
+.memrow .right .btn {
+  margin-right: -11px;
 }
 .memrow.dim .t {
   color: var(--ink-2);
@@ -7878,6 +7927,16 @@ a.btn:hover {
 }
 .attribution .mono {
   font-size: 12px;
+}
+.attribution a.mono {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+.attribution a.mono:hover {
+  color: var(--ink);
+  text-decoration-color: currentColor;
 }
 .attribution .scope {
   color: var(--ink-2);
@@ -7945,7 +8004,7 @@ a.btn:hover {
   flex-wrap: wrap;
   font-size: 14px;
 }
-.conflict .head .key {
+.conflict .head .mkey {
   padding: 2px 8px;
   border-radius: 6px;
   background: var(--surface-2);
@@ -8098,9 +8157,18 @@ a.btn:hover {
     grid-template-columns: 12px minmax(0, 1fr);
   }
   .rowitem.agentrow .rowmeter,
-  .rowitem.agentrow .status,
-  .rowitem.agentrow .act {
+  .rowitem.agentrow .state {
     grid-column: 2;
+  }
+  /* the status at the left, the verb at the thumb */
+  .rowitem.agentrow .state {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .rowitem.agentrow .state .act {
+    margin-left: 0;
   }
   .bar-row {
     grid-template-columns: 92px 1fr 52px;
@@ -8395,6 +8463,13 @@ a.btn:hover {
   padding: 1px 6px;
   border-radius: 6px;
 }
+/* a long path has no space to break at: the chip wraps inside its row and keeps its shape */
+.qrow .t code,
+.ibrow code {
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 .qrow .s {
   font-size: 13px;
   color: var(--ink-2);
@@ -8454,7 +8529,7 @@ a.btn:hover {
 .qrow .ctl .btn.sm {
   white-space: nowrap;
 }
-.needs {
+.qneeds {
   font-size: 12.5px;
   color: var(--ink-2);
   display: inline-flex;
@@ -8462,7 +8537,7 @@ a.btn:hover {
   gap: 6px;
   white-space: nowrap;
 }
-.needs::before {
+.qneeds::before {
   content: "";
   width: 7px;
   height: 7px;
@@ -8470,7 +8545,7 @@ a.btn:hover {
   background: var(--warn);
   box-shadow: 0 0 0 3px var(--warn-soft);
 }
-.needs.other::before {
+.qneeds.other::before {
   background: var(--ink-3);
   box-shadow: none;
 }
@@ -8570,11 +8645,11 @@ a.btn:hover {
   flex-wrap: wrap;
   align-items: center;
 }
-.glance {
+.qglance {
   display: flex;
   flex-direction: column;
 }
-.glance .g {
+.qglance .g {
   display: grid;
   grid-template-columns: 10px 1fr auto;
   gap: 10px;
@@ -8583,10 +8658,10 @@ a.btn:hover {
   border-top: 1px solid var(--line);
   font-size: 14px;
 }
-.glance .g:first-child {
+.qglance .g:first-child {
   border-top: 0;
 }
-.glance .g i,
+.qglance .g i,
 .stand .r i {
   width: 8px;
   height: 8px;
@@ -8594,23 +8669,23 @@ a.btn:hover {
   display: block;
   background: var(--ink-3);
 }
-.glance i.warn,
+.qglance i.warn,
 .stand i.warn {
   background: var(--warn);
 }
-.glance i.pulse,
+.qglance i.pulse,
 .stand i.pulse {
   background: var(--apricot-deep);
 }
-.glance i.idle,
+.qglance i.idle,
 .stand i.idle {
   opacity: 0.6;
 }
-.glance .g .n {
+.qglance .g .n {
   font-size: 13px;
   color: var(--ink-2);
 }
-.glance .g .sub,
+.qglance .g .sub,
 .stand .r .s {
   display: block;
   font-size: 12.5px;
@@ -9789,6 +9864,19 @@ a.btn:hover {
   outline: none;
   letter-spacing: -0.005em;
 }
+/* the bar is the field: focus is drawn on the bar's own round edge, never as a box inside it */
+.searchpage .qbar .field:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+.searchpage .qbar:has(.field:focus-visible) {
+  border-color: var(--apricot-deep);
+  box-shadow:
+    var(--shadow-soft),
+    0 0 0 4px color-mix(in srgb, var(--team-glow) 34%, transparent),
+    var(--edge);
+}
 .searchpage .qbar .field::placeholder {
   color: var(--ink-3);
   font-size: 17px;
@@ -10223,7 +10311,8 @@ a.btn:hover {
   .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .lead h1 {
     font-size: 32px;
   }
-  .topbar .keyhints {
+  .topbar .keyhints,
+  .topbar .right .keys {
     display: none;
   }
   .filters {
@@ -11890,16 +11979,20 @@ a.btn:hover {
   line-height: 1.45;
 }
 .gatesheet .ask .serif,
-.grow .say .serif {
+.qcard .say .serif {
   font-size: 17px;
 }
 .gatesheet .ask code,
-.grow .say code {
+.qcard .say code {
   font: var(--t-mono-sm);
   background: var(--surface-2);
   padding: 1px 6px;
   border-radius: 6px;
-  white-space: nowrap;
+  /* the call is read whole: a long command wraps inside the card, as the desktop row lets it */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .gatesheet .held {
   display: flex;
@@ -11967,7 +12060,7 @@ a.btn:hover {
   font-weight: 500;
 }
 .gatesheet .tline .cons,
-.grow .cons {
+.qcard .cons {
   color: var(--accent-ink);
   font-weight: 500;
   white-space: nowrap;
@@ -12186,14 +12279,12 @@ a.btn:hover {
   .queuepage.onphone .thumb {
     margin-top: auto;
   }
-  .queuepage.onphone .grows {
+  .queuepage.onphone .qcards {
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
-  /* the gate card is an <article>; a bare `.grow` is the flex utility (a spacer, a field) and
-     must not become a bordered card in a drawer on a phone */
-  article.grow {
+  .qcard {
     position: relative;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -12205,7 +12296,7 @@ a.btn:hover {
     gap: 9px;
     overflow: hidden;
   }
-  article.grow::before {
+  .qcard::before {
     content: "";
     position: absolute;
     left: 0;
@@ -12214,33 +12305,33 @@ a.btn:hover {
     width: 4px;
     background: var(--surface-3);
   }
-  .grow.gate::before {
+  .qcard.gate::before {
     background: var(--gate-stripe);
   }
-  .grow.open {
+  .qcard.open {
     box-shadow:
       var(--shadow-pop),
       0 0 0 2px var(--apricot);
     z-index: 4;
   }
-  .grow .say {
+  .qcard .say {
     display: flex;
     align-items: flex-start;
     gap: 8px;
     font-size: 14.5px;
     line-height: 1.45;
   }
-  .grow .say .txt {
+  .qcard .say .txt {
     flex: 1;
     min-width: 0;
   }
-  .grow .say .openg {
+  .qcard .say .openg {
     flex: none;
     width: 32px;
     height: 32px;
     margin: -4px -6px 0 0;
   }
-  .grow .tags {
+  .qcard .tags {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -12248,653 +12339,48 @@ a.btn:hover {
     font-size: 12.5px;
     color: var(--ink-2);
   }
-  .grow .tags .ago {
+  .qcard .tags .ago {
     margin-left: auto;
     color: var(--ink-3);
     font-size: 12px;
   }
-  .grow .qm {
+  .qcard .qm {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     font-size: 12.5px;
   }
-  .grow .qm .n {
+  .qcard .qm .n {
     color: var(--ink-2);
   }
-  .grow .qm .cons {
+  .qcard .qm .cons {
     margin-left: auto;
   }
-  .grow .act {
+  .qcard .act {
     display: grid;
     grid-template-columns: 1fr auto;
     gap: 8px;
     align-items: center;
   }
-  .grow .act .btn {
+  .qcard .act .btn {
     min-height: 44px;
   }
-  .grow .act .btn.ghost {
+  .qcard .act .btn.ghost {
     padding: 0 16px;
     border-radius: var(--radius-full);
   }
-  .grow .act .in {
+  .qcard .act .in {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     color: var(--ok-ink);
     font-size: 13.5px;
   }
-  .grow .act .in .ic.ok {
+  .qcard .act .in .ic.ok {
     color: var(--ok-ink);
   }
-  .grow .act.theirs .cons {
-    white-space: normal;
-  }
-  .thumb {
-    display: block;
-    position: sticky;
-    bottom: 0;
-    margin: 8px -16px 0;
-    padding: 8px 12px 10px;
-    background: color-mix(in srgb, var(--canvas) 90%, transparent);
-    backdrop-filter: blur(8px);
-    border-top: 1px solid var(--line);
-  }
-  .thumb .seg {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    border: 0;
-    margin: 0;
-  }
-  .thumb .seg button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    min-height: 36px;
-    padding: 4px 6px;
-    white-space: nowrap;
-  }
-  .thumb .seg button .n {
-    min-width: 18px;
-    height: 18px;
-    border-radius: 9px;
-    background: var(--surface-2);
-    font: 600 11px / 18px var(--mono);
-    padding: 0 5px;
-    color: var(--ink-2);
-  }
-  .thumb .seg button.on .n {
-    background: var(--apricot);
-    color: #56352d;
-  }
-}
-
-/* ============================================================================================
-   L3 · the phone (design/henosis SCREENS.md §21, BACKLOG.md L3): one frame, one sheet, one
-   needs-you number. The strip under the top row, the top block, the sentence as a titlebar, the
-   tab bar, the one bottom sheet (Sheet.tsx; .drawer and .palette take its rule), the gate cards
-   and the filter bar at the thumb, the gate sheet and the chat chips.
-   ============================================================================================ */
-
-/* the strip: tokens with a 3 px hairline, the crew in serif apricot, the gate's survival chip at
-   the right; an empty strip takes no room */
-.strip:empty {
-  display: none;
-}
-.strip .tok {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 3px;
-  font: var(--t-mono-sm);
-  color: var(--ink-2);
-}
-.strip .tok .hair {
-  display: block;
-  width: 64px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--line);
-  position: relative;
-  overflow: hidden;
-}
-.strip .tok .hair::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: var(--spent, 0%);
-  background: var(--apricot-deep);
-}
-.strip .tok.warn .hair::after {
-  background: var(--warn);
-}
-.strip .tok.over .hair::after {
-  background: var(--danger);
-}
-.strip .crew {
-  font-size: 14px;
-  color: var(--accent-ink);
-}
-.strip .gatechip {
-  margin-left: auto;
-}
-
-/* the phone-only pieces are hidden above the breakpoint */
-.tabbar,
-.topbar .subtitle,
-.topbar .topmark,
-.sentence-bar,
-.thumb {
-  display: none;
-}
-
-/* ---- the one bottom sheet's parts, on every width (centred on a desktop, a sheet on a phone) ---- */
-.sheet.bsheet {
-  overflow: hidden;
-  padding-top: 8px;
-}
-.sheet .handle {
-  display: block;
-  flex: none;
-  width: 40px;
-  height: 5px;
-  box-sizing: content-box;
-  padding: 10px 40px 6px;
-  margin: -8px auto 0;
-  background: var(--surface-3);
-  background-clip: content-box;
-  border-radius: 3px;
-  touch-action: none;
-  cursor: grab;
-}
-.sheet .sheet-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 -20px;
-  padding: 4px 14px 10px 20px;
-  border-bottom: 1px solid var(--line);
-}
-.sheet .sheet-head .close {
-  margin-left: auto;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-2);
-}
-.sheet .sheet-head .close .ic {
-  width: 16px;
-  height: 16px;
-}
-.sheet .sheet-head .ttl {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  line-height: 1.2;
-}
-.sheet .sheet-head .ttl .serif {
-  font-size: 21px;
-}
-.sheet .sheet-head .ttl .sub {
-  font-size: 12.5px;
-  color: var(--ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sheet .sheet-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 0;
-}
-.sheet .sheet-foot {
-  flex: none;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.sheet .sheet-foot .acts {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-}
-.sheet .sheet-foot .acts > .btn:only-child {
-  grid-column: 1 / -1;
-}
-.sheet .sheet-foot .acts .btn {
-  min-height: 50px;
-  font-size: 16px;
-}
-.sheet .sheet-foot .acts .btn.ghost {
-  padding: 0 18px;
-  border-radius: var(--radius-full);
-}
-.sheet .sheet-foot .fine {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-3);
-  text-align: center;
-}
-
-/* ---- the gate sheet (ApprovalsPhone.tsx); the rating sheet is this sheet ---- */
-.gatesheet .ask {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.45;
-}
-.gatesheet .ask .serif,
-.grow .say .serif {
-  font-size: 17px;
-}
-.gatesheet .ask code,
-.grow .say code {
-  font: var(--t-mono-sm);
-  background: var(--surface-2);
-  padding: 1px 6px;
-  border-radius: 6px;
-  white-space: nowrap;
-}
-.gatesheet .held {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--rail);
-  color: var(--rail-fg);
-  font: var(--t-mono-sm);
-}
-.gatesheet .held code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: inherit;
-}
-.gatesheet .held .ic {
-  color: var(--apricot);
-  flex: none;
-}
-.gatesheet .held .tag {
-  font: 600 10.5px var(--font);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--apricot);
-}
-.gatesheet .rule {
-  margin: 0;
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-.gatesheet .voices {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.gatesheet .vote.waiting .ring {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1.5px dashed var(--apricot-deep);
-  flex: none;
-}
-.gatesheet .rate {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.gatesheet .rate .lbl {
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.gatesheet .tline {
-  margin: 0;
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-.gatesheet .tline b {
-  color: var(--ink);
-  font-weight: 500;
-}
-.gatesheet .tline .cons,
-.grow .cons {
-  color: var(--accent-ink);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-/* ---- the chat chips (mobile-chat): one filter over the groups list ---- */
-.filters .chip.k-all i {
-  background: var(--ink-3);
-}
-.filters .chip.k-unread i {
-  background: var(--apricot-deep);
-}
-.filters .chip.k-replied i {
-  background: var(--ok);
-}
-
-@media (max-width: 480px) {
-  /* ---- the top block: the safe area, the 44 px bar on --rail, the serif title, the 12 px
-     subtitle with its status word, a 40 px right control on --rail-active, the mark at 32 ---- */
-  .topbar {
-    padding-top: calc(6px + env(safe-area-inset-top));
-    min-height: calc(56px + env(safe-area-inset-top));
-    flex-wrap: nowrap;
-    --ok: #9bc88f;
-  }
-  .topbar .title {
-    flex: 1;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 1px;
-    line-height: 1.15;
-    font-size: 22px;
-  }
-  .topbar .title > .serif {
-    font-size: 19px;
-    max-width: 100%;
-  }
-  .topbar .title .meter,
-  .topbar .title .count {
-    display: none;
-  }
-  .topbar .subtitle {
-    display: block;
-    max-width: 100%;
-    font: 400 12px / 1.2 var(--font);
-    color: var(--rail-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .topbar .subtitle b {
-    font-weight: 500;
-    color: var(--ok);
-  }
-  .topbar .right {
-    gap: 6px;
-    flex: none;
-  }
-  .topbar .right .btn:not(.icon) {
-    height: 40px;
-    min-height: 40px;
-    padding: 0 10px;
-    border-radius: var(--radius);
-    background: var(--rail-active);
-    border-color: transparent;
-    box-shadow: inset 0 0 0 1px var(--rail-line);
-    white-space: nowrap;
-  }
-  .topbar .right .btn.share,
-  .topbar .right .btn .key,
-  .topbar .right .keyhints {
-    display: none;
-  }
-  .topbar .topmark {
-    display: inline-flex;
-    flex: none;
-    margin-left: 2px;
-  }
-
-  /* ---- the sentence as a titlebar (mobile-manager): 23 px serif on navy, the counts in the
-     rail's ink, the needs clause in apricot with a pulsing dot, green when quiet; folds on scroll ---- */
-  .sentence-bar {
-    display: block;
-    background: var(--rail);
-    color: var(--rail-fg);
-    padding: 0 16px 14px;
-    border-bottom: 1px solid var(--rail-line);
-    max-height: 200px;
-    overflow: hidden;
-    --ok: #9bc88f;
-    transition:
-      max-height var(--t-slow) var(--ease-mark),
-      padding var(--t-slow) var(--ease-mark),
-      opacity var(--t) var(--ease-move);
-  }
-  .sentence-bar.folded {
-    max-height: 0;
-    padding-bottom: 0;
-    opacity: 0;
-  }
-  .sentence-bar .sentence {
-    margin: 0;
-    font: 400 23px / 1.22 var(--serif);
-    padding: 4px 4px 2px;
-  }
-  .sentence-bar .sentence .n {
-    color: var(--rail-fg);
-  }
-  .sentence-bar .sentence b {
-    font-weight: 400;
-    color: var(--apricot);
-  }
-  .sentence-bar .sentence b .dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--apricot);
-    margin-left: 10px;
-    vertical-align: middle;
-  }
-  .sentence-bar .sentence.quiet b {
-    color: var(--ok);
-  }
-  .sentence-bar .sentence.quiet b .dot {
-    background: var(--ok);
-  }
-  .topbar.sentenced .title {
-    font-size: 19px;
-  }
-
-  /* ---- the tab bar: the phone's frame; the needs-you count on Approvals, mentions on Chats ---- */
-  .tabbar {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    flex: none;
-    border-top: 1px solid var(--line);
-    background: var(--canvas);
-    padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
-  }
-  .tabbar .tab {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    min-height: 48px;
-    padding: 4px 0;
-    font: var(--t-micro);
-    color: var(--ink-3);
-    background: none;
-    border: 0;
-    text-decoration: none;
-    cursor: pointer;
-  }
-  .tabbar .tab.on {
-    color: var(--ink);
-  }
-  .tabbar .tab .count {
-    position: absolute;
-    top: 0;
-    left: calc(50% + 6px);
-    background: var(--apricot);
-    color: #56352d;
-  }
-
-  /* ---- the one bottom sheet: --surface, 26 px corners, a 40 × 5 handle, 16 px gutters, the
-     scrim; half and full detents. .drawer (Team | Details, share, members) and .palette share it ---- */
-  .sheet,
-  .drawer,
-  .palette {
-    border-radius: 26px 26px 0 0;
-    background: var(--surface);
-    box-shadow: var(--shadow-pop), var(--edge);
-  }
-  .sheet:not(.bsheet)::before,
-  .drawer::before,
-  .palette .handle {
-    content: "";
-    display: block;
-    flex: none;
-    width: 40px;
-    height: 5px;
-    border-radius: 3px;
-    background: var(--surface-3);
-    margin: 0 auto 6px;
-  }
-  .sheet.half {
-    max-height: 56dvh;
-  }
-  .sheet.full {
-    height: calc(100dvh - 96px);
-    max-height: calc(100dvh - 96px);
-  }
-  .sheet.bsheet {
-    transition:
-      transform var(--t-slow) var(--ease-mark),
-      height var(--t-slow) var(--ease-mark),
-      max-height var(--t-slow) var(--ease-mark);
-  }
-  .sheet .sheet-head {
-    margin: 0 -16px;
-    padding-left: 16px;
-  }
-
-  /* ---- the approvals queue: one stack of cards, the filter bar at the thumb ---- */
-  .queuepage.onphone {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    width: 100%;
-    min-height: 100%;
-    padding: 14px 16px 0;
-  }
-  .queuepage.onphone .thumb {
-    margin-top: auto;
-  }
-  .queuepage.onphone .grows {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  /* the gate card is an <article>; a bare `.grow` is the flex utility (a spacer, a field) and
-     must not become a bordered card in a drawer on a phone */
-  article.grow {
-    position: relative;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    padding: 13px 14px 13px 18px;
-    box-shadow: var(--shadow-soft), var(--edge);
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-    overflow: hidden;
-  }
-  article.grow::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 4px;
-    background: var(--surface-3);
-  }
-  .grow.gate::before {
-    background: var(--gate-stripe);
-  }
-  .grow.open {
-    box-shadow:
-      var(--shadow-pop),
-      0 0 0 2px var(--apricot);
-    z-index: 4;
-  }
-  .grow .say {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    font-size: 14.5px;
-    line-height: 1.45;
-  }
-  .grow .say .txt {
-    flex: 1;
-    min-width: 0;
-  }
-  .grow .say .openg {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    margin: -4px -6px 0 0;
-  }
-  .grow .tags {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    font-size: 12.5px;
-    color: var(--ink-2);
-  }
-  .grow .tags .ago {
-    margin-left: auto;
-    color: var(--ink-3);
-    font-size: 12px;
-  }
-  .grow .qm {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    font-size: 12.5px;
-  }
-  .grow .qm .n {
-    color: var(--ink-2);
-  }
-  .grow .qm .cons {
-    margin-left: auto;
-  }
-  .grow .act {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 8px;
-    align-items: center;
-  }
-  .grow .act .btn {
-    min-height: 44px;
-  }
-  .grow .act .btn.ghost {
-    padding: 0 16px;
-    border-radius: var(--radius-full);
-  }
-  .grow .act .in {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ok-ink);
-    font-size: 13.5px;
-  }
-  .grow .act .in .ic.ok {
-    color: var(--ok-ink);
-  }
-  .grow .act.theirs .cons {
+  .qcard .act.theirs .cons {
     white-space: normal;
   }
   .thumb {

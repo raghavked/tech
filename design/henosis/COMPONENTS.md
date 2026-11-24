@@ -1279,11 +1279,11 @@ re-derive them. Each block uses only tokens that exist in `tokens.v5.css`.
 .top .sentence { font: 400 23px/1.22 var(--serif); padding: 4px 4px 2px; } .top .sentence b { color: var(--apricot); font-weight: 400; } .top .sentence.quiet b { color: var(--ok); }
 .tabbar { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--canvas); padding: 6px 0 calc(6px + env(safe-area-inset-bottom)); }
 .tabbar a { display: flex; flex-direction: column; align-items: center; gap: 2px; font: var(--t-micro); color: var(--ink-3); position: relative; } .tabbar a.on { color: var(--ink); } .tabbar a .count { position: absolute; top: -4px; right: calc(50% - 20px); }
-.grow { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 13px 14px 13px 18px; box-shadow: var(--shadow-soft), var(--edge); display: flex; flex-direction: column; gap: 9px; overflow: hidden; }
-.grow::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--surface-3); } .grow.gate::before { background: var(--gate-stripe); }
-.grow.open { box-shadow: var(--shadow-pop), 0 0 0 2px var(--apricot); z-index: 4; }
-.grow .say { font-size: 14.5px; line-height: 1.45; } .grow .say .serif { font-size: 17px; } .grow .say code { font: var(--t-mono-sm); background: var(--surface-2); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
-.grow .act { display: grid; grid-template-columns: 1fr auto; gap: 8px; } .grow .act .btn { min-height: 44px; }
+.qcard { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 13px 14px 13px 18px; box-shadow: var(--shadow-soft), var(--edge); display: flex; flex-direction: column; gap: 9px; overflow: hidden; }
+.qcard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--surface-3); } .qcard.gate::before { background: var(--gate-stripe); }
+.qcard.open { box-shadow: var(--shadow-pop), 0 0 0 2px var(--apricot); z-index: 4; }
+.qcard .say { font-size: 14.5px; line-height: 1.45; } .qcard .say .serif { font-size: 17px; } .qcard .say code { font: var(--t-mono-sm); background: var(--surface-2); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
+.qcard .act { display: grid; grid-template-columns: 1fr auto; gap: 8px; } .qcard .act .btn { min-height: 44px; }
 .thumb .seg { width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); } .thumb .seg button .n { min-width: 18px; height: 18px; border-radius: 9px; background: var(--surface-3); font: 600 11px/18px var(--font); padding: 0 5px; } .thumb .seg button.on .n { background: var(--apricot); color: #56352D; }
 ```
 

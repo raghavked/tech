@@ -210,6 +210,87 @@ test("the memory panel shows an entry attributed to the engineer", async ({ page
   const team = page.getByRole("region", { name: "Team memory" });
   await expect(team).toContainText(key, { timeout: 15_000 });
   await expect(team).toContainText(`Ana · ${session}`);
+
+  // The memory browser: its own j and k stay on the page (the shell's next and previous session
+  // do not fire under them), and every entry can be opened and retracted with a pointer.
+  await page.goto("/#/memory/default?team=default&project=e2e-memory");
+  const entries = page.getByRole("region", { name: "Entries" });
+  const retract = entries.getByRole("button", { name: `Retract ${key}` });
+  await expect(retract).toBeVisible({ timeout: 15_000 });
+  await expect(entries.getByRole("link", { name: session, exact: true })).toHaveAttribute(
+    "href",
+    `#/p/e2e-memory/s/${session}`,
+  );
+  await page.keyboard.press("j");
+  await page.keyboard.press("k");
+  await expect(page).toHaveURL(/#\/memory\/default\?team=default&project=e2e-memory$/);
+  await retract.click();
+  await expect(entries.getByLabel("Why retract it?")).toBeVisible();
+  await entries.getByRole("button", { name: "Cancel" }).click();
+  await expect(entries.getByLabel("Why retract it?")).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/memory\/default\?team=default&project=e2e-memory$/);
+
+  // Search names the entry's author as the memory browser does: the agent, not its owner, so
+  // "Said by" keeps Ana and Ana's agent apart. The bar draws its own clear, not the browser's.
+  await page.goto(`/#/search?q=build_a_widget_${t}`);
+  const hit = page.getByRole("link", { name: /added by/ }).filter({ hasText: key });
+  await expect(hit).toContainText(`added by Ana's agent · session ${session}`, {
+    timeout: 15_000,
+  });
+  await expect(
+    page.getByRole("complementary").getByRole("button", { name: /^Ana's agent/ }),
+  ).toBeVisible();
+  // The browser's own cross would sit at the field's right end and clear it on a click there:
+  // the click lands on plain field, the words stay, and the page's own Clear is the one cross.
+  const field = page.getByRole("searchbox", { name: "Search", exact: true });
+  const box = await field.boundingBox();
+  await field.click({ position: { x: (box?.width ?? 0) - 10, y: (box?.height ?? 0) / 2 } });
+  await expect(field).toHaveValue(`build_a_widget_${t}`);
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect(field).toHaveValue("");
+});
+
+test("moving from one project to another is quiet, and an unknown project says so", async ({
+  page,
+}) => {
+  await signIn(page, "Lee", "lee");
+  await page.goto("/#/p/e2e-contention");
+  await expect(page.getByRole("heading", { name: "Contention", exact: true })).toBeVisible();
+  // the lede is drawn from the project's own state: the socket is up
+  await expect(page.getByText(/\d+ agents? on \d+ tasks?\./)).toBeVisible({ timeout: 15_000 });
+
+  // Another project is another page with a socket of its own: the old one closing is a goodbye,
+  // never a "Connection lost". Every toast drawn from here on is kept, so one that came and
+  // went is still caught.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { toastsSeen: string[] }).toastsSeen = seen;
+    new MutationObserver(() => {
+      for (const el of document.querySelectorAll('[role="status"]'))
+        if (el.textContent) seen.push(el.textContent);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await page.goto("/#/p/e2e-fork");
+  await expect(page.getByRole("heading", { name: "Fork and fold", exact: true })).toBeVisible();
+  await expect(page.getByText(/\d+ agents? on \d+ tasks?\./)).toBeVisible({ timeout: 15_000 });
+  await page.goto("/#/p/e2e-direction");
+  await expect(page.getByRole("heading", { name: "Direction", exact: true })).toBeVisible();
+  await expect(page.getByText(/\d+ agents? on \d+ tasks?\./)).toBeVisible({ timeout: 15_000 });
+  const toasts = await page.evaluate(() =>
+    (window as unknown as { toastsSeen: string[] }).toastsSeen.join(" | "),
+  );
+  expect(toasts).not.toContain("Connection lost");
+
+  // A project the server does not know: one sentence and a way back, no board to start
+  // sessions on and none of the socket's own words.
+  await page.goto(`/#/p/nope-${token()}`);
+  await expect(page.getByRole("heading", { name: "There is no project here." })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByRole("link", { name: "Back to Home" })).toHaveAttribute("href", "#/");
+  await expect(page.getByRole("region", { name: "Agents" })).toHaveCount(0);
+  await expect(page.getByText("subscribe to a project first")).toHaveCount(0);
+  await expect(page.getByText(/unknown project/)).toHaveCount(0);
 });
 
 test("plan first: the agent proposes, Ana rates it, the plan is approved and the agent proceeds", async ({
@@ -300,6 +381,48 @@ test("plan first: the agent proposes, Ana rates it, the plan is approved and the
   ).toBeVisible();
 });
 
+test("the project page says a plan waits for ratings: the lede, the row's status and its verb", async ({
+  page,
+}) => {
+  const t = token();
+  const session = `e2e-wait-${t}`;
+  await signIn(page, "Ana", "ana");
+  await page.goto("/#/p/e2e-plan");
+  const agents = page.getByRole("region", { name: "Agents" });
+  await agents.getByRole("button", { name: "New session" }).click();
+  await page.getByLabel("Title", { exact: true }).fill(`Wait ${t}`);
+  await page.getByLabel("Session id", { exact: true }).fill(session);
+  await agents.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByLabel("Directive", { exact: true })).toBeVisible();
+  await steer(page, `Build a gauge ${t}`);
+  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 15_000 });
+
+  // Back on the board the plan is what waits on a person: the lede counts it, the row says
+  // "Waiting for ratings" (not "Idle") and its one verb is Rate.
+  await page.goto("/#/p/e2e-plan");
+  await expect(page.getByText(/(One plan waits|\d+ plans wait) for ratings\./)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText("Nothing waits on a person.")).toHaveCount(0);
+  const row = agents.locator(".agentrow", { hasText: `Wait ${t}` });
+  await expect(row.locator(".status")).toHaveText("Waiting for ratings");
+  await expect(row.getByRole("link", { name: "Rate" })).toBeVisible();
+  // the board's tracks are fixed: every row's meter and status start at the same x
+  const starts = await agents
+    .locator(".agentrow")
+    .evaluateAll((rows) =>
+      rows.map((r) =>
+        [".rowmeter", ".status"]
+          .map((s) => Math.round(r.querySelector(s)?.getBoundingClientRect().left ?? 0))
+          .join("/"),
+      ),
+    );
+  expect(new Set(starts).size).toBe(1);
+  // and the title keeps room to be read beside them
+  const what = await row.getByRole("link", { name: new RegExp(`^Wait ${t}`) }).boundingBox();
+  expect(what?.width ?? 0).toBeGreaterThanOrEqual(200);
+});
+
 test("a deploy waits until two contributors rate it 4 or better", async ({ browser }) => {
   const t = token();
   const session = `e2e-gate-${t}`;
@@ -365,11 +488,70 @@ test("the inbox lists an approval waiting and opens the session to it", async ({
     ),
   ).toBe(true);
 
+  // The queue: Enter belongs to the control that has focus. On a filter tab it picks the filter
+  // and on a rail link it follows the link; it never opens the row under the cursor instead.
+  await page.goto("/#/approvals");
+  await expect(page.getByRole("link", { name: session, exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  const all = page.getByRole("tab", { name: /^All/ });
+  await all.focus();
+  await page.keyboard.press("Enter");
+  await expect(all).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/#\/approvals$/);
+  // the aside's cards stack at their own height: "At a glance" is three rows, not a screen
+  const glance = await page
+    .getByRole("heading", { name: "At a glance" })
+    .locator("..")
+    .boundingBox();
+  expect(glance?.height ?? 0).toBeLessThan(360);
+  await page
+    .getByRole("navigation", { name: "Sidebar" })
+    .getByRole("link", { name: /^Inbox( \d+\+?)?$/ })
+    .focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/inbox$/);
+
+  // The inbox: the same key rule, and a chip counts the rows it opens.
+  const approvals = page.getByRole("tab", { name: /^Approvals/ });
+  await approvals.focus();
+  await page.keyboard.press("Enter");
+  await expect(approvals).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/#\/inbox$/);
+  await expect
+    .poll(
+      async () =>
+        Number(((await approvals.textContent()) ?? "").match(/\d+/)?.[0] ?? -1) -
+        (await page.locator(".inboxpage .group .ibrow").count()),
+      { timeout: 15_000 },
+    )
+    .toBe(0);
+  // with nothing focused, Enter is the page's own: it opens the row under the cursor (a click
+  // on the row moves the cursor there and leaves the focus where it was)
+  await page.goto("/#/approvals");
+  await expect(page.getByRole("link", { name: session, exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.locator(`.qrow[data-key*="/${session}/"] .avatar`).click();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`#/p/e2e-inbox/s/${session}$`));
+
   // The team page's "Needs you" lists it; the row opens the session with the approval waiting.
   await page.goto("/#/m/default");
   const needs = page.getByRole("region", { name: "Needs you" });
   const row = needs.getByRole("link", { name: new RegExp(`1 approval waiting in ${session}`) });
   await expect(row).toBeVisible({ timeout: 15_000 });
+  // the cards are cards, 260 px or wider, and the figure beside the heading counts them
+  const first = await needs.getByRole("article").first().boundingBox();
+  expect(first?.width ?? 0).toBeGreaterThanOrEqual(240);
+  await expect
+    .poll(
+      async () =>
+        ((await needs.getByRole("heading", { name: /^Needs you/ }).textContent()) ?? "") ===
+        `Needs you${await needs.getByRole("article").count()}`,
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   await row.click();
   await expect(page).toHaveURL(new RegExp(`#/p/e2e-inbox/s/${session}$`));
   await approve(page).click();

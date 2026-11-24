@@ -38,6 +38,7 @@ import {
   ZERO_USAGE,
 } from "@henosis/protocol";
 import type { SessionHost } from "./host.js";
+import { describeCall } from "./notify.js";
 import type { ProjectHost } from "./projectHost.js";
 import { atomicWrite } from "./storage.js";
 
@@ -158,6 +159,8 @@ export function computeGlance(src: GlanceSource, userId: string): GlanceReport {
         approvals += 1;
         const ratings = isRatingsRule(rule);
         const tally = tallyOf(st, a);
+        // The act in words, as the inbox and the queue say it; never the tool's own name alone.
+        const words = describeCall(a.call);
         gates.push({
           rank: RISK_ORDER.indexOf(a.call.risk),
           seq: a.requestedSeq,
@@ -167,7 +170,7 @@ export function computeGlance(src: GlanceSource, userId: string): GlanceReport {
             title: st.title,
             owner: name(st.ownerId),
             approvalId: a.id,
-            call: { name: a.call.name, risk: a.call.risk },
+            call: { name: a.call.name, risk: a.call.risk, what: words.what, code: words.code },
             rule: describeRule(rule),
             ratings,
             votes: tally.votes,

@@ -77,7 +77,34 @@ describe("the tokens widget", () => {
 
 describe("the needs-you row", () => {
   it("reads who's agent · session, wants to, and the call", () => {
-    expect(gateLine(gate)).toEqual({ who: "Ana's agent", session: "Invoice PDF", call: "deploy" });
+    // an older server sends the tool's name alone: it stands in mono
+    expect(gateLine(gate)).toEqual({
+      who: "Ana's agent",
+      session: "Invoice PDF",
+      act: "",
+      call: "deploy",
+    });
+  });
+
+  it("says the call in words, never the tool's own name", () => {
+    // "wants to run `node --test test/a.test.mjs`", as the queue and the inbox say it
+    const run = gateLine({
+      ...gate,
+      call: {
+        name: "shell.run",
+        risk: "exec",
+        what: "run node --test test/a.test.mjs",
+        code: "node --test test/a.test.mjs",
+      },
+    });
+    expect(run).toMatchObject({ act: "run", call: "node --test test/a.test.mjs" });
+    expect(`${run.act} ${run.call}`).not.toContain("shell.run");
+    // an act with nothing to set in mono is prose alone
+    const list = gateLine({
+      ...gate,
+      call: { name: "workspace.list", risk: "read", what: "list the workspace", code: "" },
+    });
+    expect(list).toMatchObject({ act: "list the workspace", call: "" });
   });
 
   it("fills the segments a vote counts for and outlines the next one", () => {

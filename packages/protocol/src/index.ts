@@ -249,11 +249,14 @@ export interface UsageProjectRow {
 export interface UsageForecast {
   /** The budget the pace is read against: the project's, or the sum of the projects' in scope. */
   budget: number | null;
-  /** Input + output spent so far in the counted range. */
+  /**
+   * Input + output spent so far in the counted range by what `budget` covers: the projects
+   * that carry a budget, or everything in scope when none does.
+   */
   spent: number;
-  /** Agent turns that ended in the counted range. */
+  /** Agent turns that ended in the counted range, in the same projects as `spent`. */
   turns: number;
-  /** Tokens per turn over the counted range; 0 before the first turn. */
+  /** Tokens per turn (`spent` over `turns`); 0 before the first turn. */
   perTurn: number;
   /** Turns at this pace until 80 % of the budget; 0 when already past; null without a budget or a pace. */
   turnsToWarn: number | null;
@@ -333,7 +336,12 @@ export interface GlanceGate {
   /** The session owner's name: "in Ana's session". */
   owner: string;
   approvalId: string;
-  call: { name: string; risk: RiskClass };
+  /**
+   * The held call. `what` is the act in words, as the inbox says it ("run node --test
+   * test/a.test.mjs"), and `code` the part of it set in mono; both are absent from an older
+   * server, where `name` (the tool's own, "shell.run") is all there is.
+   */
+  call: { name: string; risk: RiskClass; what?: string; code?: string };
   /** The rule in words, as `describeRule` says it. */
   rule: string;
   /** A release gate: the approve carries a 1..5 rating. */

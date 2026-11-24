@@ -123,6 +123,29 @@ describe("search over what the team keeps", () => {
     expect(people.hits.find((h) => h.kind === "agent")?.where).toBe("in Default project");
   });
 
+  it("names an agent-written memory entry after the agent, never as its owner", async () => {
+    server.memory("default").remember({
+      scope: { orgId: "default", projectId: "default" },
+      key: "module.ledger",
+      content: "The ledger lives in src/ledger.mjs",
+      attribution: { userId: "bo", userName: "Bo", agentId: "agent", sessionId: "s-billing" },
+    });
+    const r = await get("q=ledger&org=default");
+    const memory = r.hits.find((h) => h.kind === "memory" && h.key === "module.ledger");
+    // The memory browser says "added by Bo's agent"; so does the hit, and the Said by facet
+    // keeps Bo the person and Bo's agent apart.
+    expect(memory?.who).toBe("Bo's agent");
+    expect(memory?.whoKind).toBe("agent");
+    expect(memory?.attribution).toBe("added by Bo's agent · session s-billing");
+    // from: finds it by the agent's name and by the person who was driving
+    for (const from of ['from:"Bo\'s agent"', "from:bo"]) {
+      const narrowed = await get(`q=${encodeURIComponent(`ledger ${from}`)}`);
+      expect(narrowed.hits.filter((h) => h.kind === "memory").map((h) => h.key)).toEqual([
+        "module.ledger",
+      ]);
+    }
+  });
+
   it("narrows by kind and by the from: and in: filters", async () => {
     const only = await get("q=proration&kind=messages");
     expect(only.hits.every((h) => h.kind === "message")).toBe(true);

@@ -54,6 +54,7 @@ import {
   Loader,
   Mark,
   MemoryLine,
+  resourceWord,
   Status,
   TeamPill,
   toast,
@@ -62,17 +63,25 @@ import {
 import { PolicyFields, policyOf } from "./FirstRun.js";
 import { InviteRow } from "./ShareSheet.js";
 
-export function Project({
-  projectId,
-  identity,
-  me,
-  ctx,
-}: {
+interface ProjectProps {
   projectId: string;
   identity: Identity;
   me: Me | null;
   ctx: ShellContext;
-}) {
+}
+
+/**
+ * One page per project: moving from one project to another mounts a new page with a socket of
+ * its own, so the old socket closing is a goodbye and never reads as a lost connection, and
+ * nothing of the last project (its board, its open form) shows under the new name.
+ */
+export function Project(props: ProjectProps) {
+  return <ProjectPage key={props.projectId} {...props} />;
+}
+
+const NO_ERRORS: string[] = [];
+
+function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
   const client = useMemo(() => new ProjectClient(), []);
   const snap = useSyncExternalStore(
     (fn) => client.subscribe(fn),
@@ -82,10 +91,11 @@ export function Project({
     client.connect(wsUrl(), projectId, identity.userId);
     return () => client.disconnect();
   }, [client, projectId, identity.userId]);
-  // Hook point (error-boundary-toasts): server errors and a lost socket as quiet toasts.
-  useConnectionToasts(snap.connected, snap.errors);
-  const ref = refOf(me, projectId);
   const s = snap.state;
+  // Hook point (error-boundary-toasts): server errors and a lost socket as quiet toasts. Until
+  // the project has answered, what went wrong is the page's own line, not a toast as well.
+  useConnectionToasts(snap.connected, s ? snap.errors : NO_ERRORS);
+  const ref = refOf(me, projectId);
   const orgId = s?.orgId || ref.orgId;
   const teamId = s?.teamId || ref.teamId;
   const name = s?.name || ref.name;
@@ -124,9 +134,32 @@ export function Project({
         (rowOf.get(x.sessionId)?.live === "awaiting_approval" ? 1 : 0)),
     0,
   );
+  const plansWaiting = openSessions.filter((x) => x.report?.plan?.status === "proposed").length;
+  // What waits on a person, most pressing first: the lede says every kind the board shows.
+  const waiting = [
+    open.length > 0 ? copy.project.contentionWaits(open.length) : null,
+    approvalsWaiting > 0 ? copy.project.approvalsWait(approvalsWaiting) : null,
+    plansWaiting > 0 ? copy.project.plansWait(plansWaiting) : null,
+  ].filter((line): line is string => line !== null);
   // onboarding-empty-states: the new-session row's open state lives here so empty states can open it.
   const [newOpen, setNewOpen] = useState(() => location.hash.includes("new=1"));
   const inContention = new Set(open.flatMap((c) => c.sessionIds));
+
+  // A project the server does not know (a mistyped or stale link): say so, with a way back,
+  // instead of a board and a New session row for something that is not there.
+  if (!s && liveRows.error?.startsWith("404 "))
+    return (
+      <Shell ctx={ctx} title={copy.project.notFoundTitle}>
+        <div className="column page wide">
+          <EmptyState
+            spot="open"
+            title={copy.project.notFound}
+            text={copy.project.notFoundLine(projectId)}
+            action={{ label: copy.project.notFoundBack, href: paths.home() }}
+          />
+        </div>
+      </Shell>
+    );
 
   return (
     <Shell
@@ -146,10 +179,8 @@ export function Project({
           {s && (
             <p className="lede-line">
               {copy.project.agentsOnTasks(openSessions.length, tasks)}{" "}
-              {open.length > 0 ? (
-                <b className="hot">{copy.project.contentionWaits(open.length)}</b>
-              ) : approvalsWaiting > 0 ? (
-                <b className="hot">{copy.project.approvalsWait(approvalsWaiting)}</b>
+              {waiting.length > 0 ? (
+                <b className="hot">{waiting.join(" ")}</b>
               ) : (
                 copy.project.allQuiet
               )}{" "}
@@ -157,7 +188,7 @@ export function Project({
             </p>
           )}
         </div>
-        <ErrorLine errors={snap.errors} />
+        {(s || !liveRows.loading) && <ErrorLine errors={snap.errors} />}
         <div className="twocol">
           <div className="maincol">
             <Direction
@@ -281,7 +312,7 @@ export function Project({
                   <div className="notice quiet folded" key={c.id}>
                     <span>
                       <span className="kind">{copy.project.resolvedWord}</span>{" "}
-                      <span className="mono">{c.resource}</span>
+                      <span className="mono">{resourceWord(c.resource)}</span>
                       {c.winnerSessionId
                         ? ` · ${copy.project.forWinner(ownerOf(c.winnerSessionId))}`
                         : c.note
@@ -397,7 +428,7 @@ function CrewHeader({
       </span>
       {claims.slice(0, 3).map((c) => (
         <span className="claim mono" key={c.id}>
-          {resourceKey(c.resource).replace(/^path:/, "")}
+          {resourceWord(resourceKey(c.resource))}
         </span>
       ))}
     </div>
@@ -487,12 +518,15 @@ function BoardRow({
         : status === "awaiting_approval" || pending > 0
           ? { label: copy.team.approve, href }
           : null;
+  // A proposed plan holds the session until people rate it: the row says so, not "Idle".
+  const rating =
+    s.open && s.report?.plan?.status === "proposed" && (status === "idle" || status === "paused");
   return (
     <div
       className={`rowitem agentrow${held ? " held" : ""}${!s.open ? " closed" : ""}`}
       data-status={status}
     >
-      <span className={`dot ${status === "awaiting_approval" ? "awaiting" : status}`} />
+      <span className={`dot ${rating || status === "awaiting_approval" ? "awaiting" : status}`} />
       <a className="what" href={href}>
         <span className="t serif">
           {title}
@@ -523,35 +557,43 @@ function BoardRow({
         </span>
       </a>
       <RowMeter usage={usageOf(s)} budget={budget} closed={!s.open} what={title} />
-      <Status status={status} />
-      <span className="act">
-        {verb && (
-          <a className="btn ghost sm" href={verb.href}>
-            {verb.label}
-          </a>
+      {/* status and the one verb share a track of their own, so both line up down the board:
+          side by side where the board is wide, the verb under the status where it is not */}
+      <span className="state">
+        {rating ? (
+          <span className="status awaiting">{copy.plan.status.proposed}</span>
+        ) : (
+          <Status status={status} />
         )}
-        {canCrew && s.open && (
-          <details className="overflow">
-            <summary className="btn ghost sm icon" aria-label={copy.project.more}>
-              <span aria-hidden="true">⋯</span>
-            </summary>
-            <div className="menu">
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={(e) => {
-                  (
-                    e.currentTarget.closest("details") as HTMLDetailsElement | null
-                  )?.removeAttribute("open");
-                  if (s.crew) onCrew(null);
-                  else setNaming(true);
-                }}
-              >
-                {s.crew ? copy.project.leaveCrew : copy.project.teamUp}
-              </button>
-            </div>
-          </details>
-        )}
+        <span className="act">
+          {verb && (
+            <a className="btn ghost sm" href={verb.href}>
+              {verb.label}
+            </a>
+          )}
+          {canCrew && s.open && (
+            <details className="overflow">
+              <summary className="btn ghost sm icon" aria-label={copy.project.more}>
+                <span aria-hidden="true">⋯</span>
+              </summary>
+              <div className="menu">
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={(e) => {
+                    (
+                      e.currentTarget.closest("details") as HTMLDetailsElement | null
+                    )?.removeAttribute("open");
+                    if (s.crew) onCrew(null);
+                    else setNaming(true);
+                  }}
+                >
+                  {s.crew ? copy.project.leaveCrew : copy.project.teamUp}
+                </button>
+              </div>
+            </details>
+          )}
+        </span>
       </span>
       {naming && (
         <form
@@ -622,7 +664,7 @@ function ContentionNotice({
       <span className="kind">{copy.project.contentions}</span>
       <p className="serif sentence">
         {lead_}
-        <span className="mono">{c.resource}</span>.
+        <span className="mono">{resourceWord(c.resource)}</span>.
       </p>
       <p className="rule small">
         {copy.project.bothSee} · {copy.project.leadPicks(leadName)}
@@ -1133,7 +1175,9 @@ function TeamMemory({
     api
       .memoryKeep(orgId, me.userId, c.id, winnerId)
       .then(() => feed.reload())
-      .catch((e: unknown) => toast(copy.memory.failed(e instanceof Error ? e.message : String(e))));
+      .catch((e: unknown) =>
+        toast(`${copy.memory.failed("keep")}: ${e instanceof Error ? e.message : String(e)}`),
+      );
   return (
     <section className="card" aria-label={copy.project.teamMemory}>
       <div className="row">
@@ -1143,29 +1187,31 @@ function TeamMemory({
         </a>
       </div>
       {feed.error && <p className="small danger">{feed.error}</p>}
-      {conflicts.map((c) => (
-        <div className="notice contention memconflict" key={c.id}>
-          <span>
-            {copy.project.disagree}
-            <span className="mono">{c.key}</span>.
-          </span>
-          {c.entryIds.map((id) => {
-            const e = byId.get(id);
-            return e ? (
-              <div className="side" key={id}>
+      {conflicts.map((c) => {
+        const sides = c.entryIds
+          .map((id) => byId.get(id))
+          .filter((e): e is EntryRecord => Boolean(e));
+        return (
+          <div className="notice contention memconflict" key={c.id}>
+            <span>
+              {copy.project.disagree(sides.length)}
+              <span className="mono">{c.key}</span>.
+            </span>
+            {sides.map((e) => (
+              <div className="side" key={e.id}>
                 <MemoryLine e={e} conflict />
-                <button type="button" className="btn sm" onClick={() => keep(c, id)}>
+                <button type="button" className="btn sm" onClick={() => keep(c, e.id)}>
                   {copy.memory.keepThis}
                 </button>
               </div>
-            ) : null;
-          })}
-        </div>
-      ))}
+            ))}
+          </div>
+        );
+      })}
       {rest.length === 0 && !feed.error && feed.loading && (
         <Loader kind="shimmer" label={copy.wait.rows} rows={2} />
       )}
-      {rest.length === 0 && !feed.error && !feed.loading && (
+      {rest.length === 0 && conflicts.length === 0 && !feed.error && !feed.loading && (
         <EmptyState
           spot="memory"
           text={copy.project.memoryEmptyHint}

@@ -226,7 +226,7 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
       write: totals.cacheWrite,
       shareOfInput: seenInput ? totals.cacheRead / seenInput : 0,
     },
-    forecast: forecastOf(usageTotal(totals), turnsCounted, byProject),
+    forecast: forecastOf(usageTotal(totals), turnsCounted, byProject, rows),
     since,
     turns: lastTurns,
     clock: "logical",
@@ -236,16 +236,27 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
 
 /**
  * The pace against the budget in scope: tokens per counted turn, carried forward until the
- * budget's 80 % line and its end. The budget is the sum of the project budgets in scope; a
- * project without one contributes nothing, and the forecast says so in its method line.
+ * budget's 80 % line and its end. The budget is the sum of the project budgets in scope, and
+ * like is compared with like: only what the projects that carry a budget spent, at their own
+ * pace, is read against it. A project without one contributes neither budget nor spend, and
+ * the forecast says so in its method line. With no budget in scope the pace is the whole
+ * range's (`everything`, `everyTurn`: sessions and councils together).
  */
 export function forecastOf(
-  spent: number,
-  turns: number,
+  everything: number,
+  everyTurn: number,
   byProject: readonly UsageProjectRow[],
+  bySession: readonly Pick<UsageSessionRow, "projectId" | "turns">[],
 ): UsageForecast {
   const withBudget = byProject.filter((p) => p.budget !== null);
   const budget = withBudget.length ? withBudget.reduce((n, p) => n + (p.budget ?? 0), 0) : null;
+  const budgeted = new Set(withBudget.map((p) => p.projectId));
+  const spent =
+    budget === null ? everything : withBudget.reduce((n, p) => n + usageTotal(p.usage), 0);
+  const turns =
+    budget === null
+      ? everyTurn
+      : bySession.reduce((n, r) => n + (budgeted.has(r.projectId) ? r.turns : 0), 0);
   const perTurn = turns > 0 ? spent / turns : 0;
   const left = (line: number): number | null => {
     if (budget === null || perTurn <= 0) return null;
@@ -255,11 +266,9 @@ export function forecastOf(
   const method =
     budget === null
       ? "No budget in scope: the pace is tokens per agent turn over the counted range."
-      : `The pace is tokens per agent turn over the counted range, carried forward against ${
-          unbudgeted
-            ? `the ${withBudget.length} budgeted of ${byProject.length} projects`
-            : "the budget"
-        }. The budget is soft: the meter turns amber at 80 %, then red, and nothing stops.`;
+      : unbudgeted
+        ? `The pace is tokens per agent turn in the ${withBudget.length} budgeted of ${byProject.length} projects, carried forward against their budget; the projects without one are not counted against it. The budget is soft: the meter turns amber at 80 %, then red, and nothing stops.`
+        : "The pace is tokens per agent turn over the counted range, carried forward against the budget. The budget is soft: the meter turns amber at 80 %, then red, and nothing stops.";
   return {
     budget,
     spent,

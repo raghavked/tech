@@ -464,7 +464,8 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
       for (const e of feed.entries) {
         if (e.kind === "retraction") continue;
         const project = e.scope.projectId ? byProject.get(e.scope.projectId) : undefined;
-        if (!fromMatches(q, [e.attribution.userId, e.attribution.userName])) continue;
+        const author = memoryAuthor(e);
+        if (!fromMatches(q, [e.attribution.userId, e.attribution.userName, author.name])) continue;
         if (!inMatches(q, [project?.name, e.scope.teamId, orgId])) continue;
         const s = Math.max(
           scoreOf(needle, e.key) * 2,
@@ -494,8 +495,8 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
           entryKind: e.kind,
           conflict: conflicted.has(e.id),
           attribution: attributionOf(e),
-          who: e.attribution.userName ?? e.attribution.userId,
-          whoKind: e.attribution.agentId ? "agent" : "human",
+          who: author.name,
+          whoKind: author.kind,
           seq: e.seq,
           score: s,
         });
@@ -655,9 +656,22 @@ function memoryRoute(e: EntryRecord, orgId: string): string {
   return `#/memory/${orgId}${qs ? `?${qs}` : ""}`;
 }
 
+/**
+ * Who wrote a memory entry, as the memory browser names them: "Bo", "Bo's agent", "the
+ * curator". An agent writes in its owner's name; the hit says the agent, so the person and
+ * their agent stay two rows in "Said by".
+ */
+function memoryAuthor(e: EntryRecord): { name: string; kind: "human" | "agent" } {
+  const a = e.attribution;
+  const owner = a.userName ?? a.userId;
+  if (a.agentId === "curator" || a.userId === "curator")
+    return { name: "the curator", kind: "agent" };
+  return a.agentId ? { name: `${owner}'s agent`, kind: "agent" } : { name: owner, kind: "human" };
+}
+
 function attributionOf(e: EntryRecord): string {
   const a = e.attribution;
-  const parts = [`added by ${a.userName ?? a.userId}`];
+  const parts = [`added by ${memoryAuthor(e).name}`];
   if (a.sessionId) parts.push(`session ${a.sessionId}`);
   if (a.commitSha) parts.push(`commit ${a.commitSha.slice(0, 7)}`);
   return parts.join(" · ");

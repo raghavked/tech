@@ -111,6 +111,11 @@ describe("glance, reconnect info and briefed events", () => {
     expect(bo.handoffs).toBe(0);
     expect(bo.needsYou).toBe(1);
     expect(bo.topGate?.call.risk).toBe("exec");
+    // The call rides in words, as the inbox says it ("wants to run node --test …"), with the
+    // part set in mono; the tool's own name stays for a client that knows nothing else.
+    expect(bo.topGate?.call.name).toBe("shell.run");
+    expect(bo.topGate?.call.what).toMatch(/^run node --test test\/\S+\.test\.mjs$/);
+    expect(bo.topGate?.call.code).toMatch(/^node --test test\/\S+\.test\.mjs$/);
     expect(bo.topGate?.ratings).toBe(false);
     expect(bo.topGate?.owner).toBe("Ana");
     expect(bo.topGate?.needed).toBe(1);
@@ -120,6 +125,8 @@ describe("glance, reconnect info and briefed events", () => {
     // The push payload carries the same figure.
     const pushed = server.notifier.list("bo").find((n) => n.kind === "approval");
     expect(pushed?.needsYou).toBe(1);
+    // ...and the same words for the call as the glance row.
+    expect(pushed?.what).toBe(`${bo.topGate?.call.what}.`);
 
     // Bo votes: the approval leaves his count; the agent reaches the release gate.
     const exec = bo.topGate?.approvalId ?? "";

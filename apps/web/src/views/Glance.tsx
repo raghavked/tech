@@ -335,7 +335,16 @@ function GateRow({
         {line.who} · {line.session}
       </a>
       <p className="gl-ask">
-        <span className="gl-muted">{copy.glance.wantsTo}</span> <code>{line.call}</code>
+        <span className="gl-muted">
+          {copy.glance.wantsTo}
+          {line.act && ` ${line.act}`}
+        </span>
+        {line.call && (
+          <>
+            {" "}
+            <code>{line.call}</code>
+          </>
+        )}
       </p>
       {gate.ratings && (
         <p className="gl-quorum">

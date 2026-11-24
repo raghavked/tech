@@ -75,6 +75,15 @@ test("the tab bar is the frame and the Approvals tab carries the one needs-you n
   await expect(page.locator(".sentence-bar .sentence")).toContainText(/\d+ things? needs? you/, {
     timeout: 15_000,
   });
+  // a heading that flexes in its row stays a heading on a phone: the queue's card is its own
+  // class, so nothing else on any page is drawn with its border, padding and stripe
+  const heading = page.getByRole("heading", { name: "Members and agents" });
+  expect(
+    await heading.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return `${s.borderTopWidth} ${s.paddingLeft} ${getComputedStyle(el, "::before").content}`;
+    }),
+  ).toBe("0px 0px none");
 
   // the queue on the phone: a card with a 44 px Approve and the filters at the thumb
   await tabs(page)
@@ -94,8 +103,14 @@ test("the tab bar is the frame and the Approvals tab carries the one needs-you n
   await expect
     .poll(async () => (await figure()) === (await readCount()), { timeout: 15_000 })
     .toBe(true);
-  const card = page.locator(".grow", { hasText: session });
+  const card = page.getByRole("article", { name: "Approval" }).filter({ hasText: session });
   await expect(card).toContainText("wants to run");
+  // the command it asks for is read whole: the chip wraps inside the card, never past its edge
+  const chip = await card.locator("code").boundingBox();
+  const edge = await card.boundingBox();
+  expect((chip?.x ?? 0) + (chip?.width ?? 0)).toBeLessThanOrEqual(
+    (edge?.x ?? 0) + (edge?.width ?? 0),
+  );
   const thumb = page.locator(".thumb");
   await expect(thumb.getByRole("button", { name: /^Needs you/ })).toHaveAttribute(
     "aria-pressed",
@@ -166,8 +181,9 @@ test("a release gate rates with the dial and opens the one sheet from the queue"
   await tabs(page)
     .getByRole("link", { name: /^Approvals/ })
     .click();
-  const card = page.locator(".grow.gate", { hasText: session });
+  const card = page.getByRole("article", { name: "Approval" }).filter({ hasText: session });
   await expect(card).toContainText("deploy", { timeout: 15_000 });
+  await expect(card).toHaveClass(/\bgate\b/);
   await expect(card).toContainText("Release gate");
   await card.getByRole("button", { name: "Open the gate" }).click();
   const sheet = page.getByRole("dialog", { name: "Release gate" });
@@ -186,4 +202,21 @@ test("a release gate rates with the dial and opens the one sheet from the queue"
   await expect(sheet.getByRole("button", { name: "Approve with 5" })).toBeVisible();
   await sheet.getByRole("button", { name: "Later" }).first().click();
   await expect(sheet).toHaveCount(0);
+});
+
+test("team memory fits a phone: the title reads alone and nothing scrolls sideways", async ({
+  page,
+}) => {
+  await signIn(page, "Pia", `pia-mem-${token()}`);
+  await page.goto("/#/memory/default");
+  await expect(page.getByRole("heading", { name: "Team memory", level: 1 })).toBeVisible();
+  // the key hints are a desktop aid: on a phone they would be drawn over the title
+  const bar = page.locator(".topbar");
+  await expect(bar).toContainText("Team memory");
+  await expect(bar.getByText("retract")).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  // the narrowest phone: still no sideways scroll, and the mark stays on the screen
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect(page.locator(".topbar .topmark")).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });

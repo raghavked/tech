@@ -94,7 +94,7 @@ export function QueueCard({
   const consequence = consequenceOf(r, pick);
   return (
     <article
-      className={`grow s-${state}${r.ratings ? " gate" : ""}${open ? " open" : ""}`}
+      className={`qcard s-${state}${r.ratings ? " gate" : ""}${open ? " open" : ""}`}
       data-key={r.key}
       aria-label={copy.approval.label}
     >
@@ -116,7 +116,7 @@ export function QueueCard({
       <div className="tags">
         {r.ratings && <span className="pill gate sm">{copy.queue.gatePill}</span>}
         <span className={`pill risk ${r.risk} sm`}>{r.risk}</span>
-        {!r.ratings && <span className="needs">{r.needs}</span>}
+        {!r.ratings && <span className="qneeds">{r.needs}</span>}
         <span className="ago mono">{copy.queue.turn(r.turn)}</span>
       </div>
       {r.quorum && (
@@ -179,7 +179,7 @@ export function QueueCard({
   );
 }
 
-/** The filter bar at the thumb: Needs you / Gates / Others / All with the counts as discs. */
+/** The filter bar at the thumb: Needs you / Gates / Other / All with the counts as discs. */
 export function ThumbFilters({
   filters,
   active,

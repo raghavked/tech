@@ -29,12 +29,13 @@ import {
   matchesFilter,
   sentenceOf,
   standOf,
+  unreadNews,
   useInbox,
   voteFromInbox,
 } from "../inbox.js";
 import { Sentence } from "../notify.js";
 import { navigate, paths } from "../router.js";
-import { isTyping, type TargetLike } from "../shortcuts.js";
+import { controlTakesKey, isTyping, type TargetLike } from "../shortcuts.js";
 import { MiniDial } from "../stream/RatingDial.js";
 import { Avatar, ICONS, Icon, Loader } from "../ui.js";
 
@@ -70,7 +71,11 @@ export function Inbox({
     () => (scope === "all" ? items : items.filter((n) => !n.read || outcomes[n.id])),
     [items, scope, outcomes],
   );
-  const counts = useMemo(() => filterCounts(items, acted), [items, acted]);
+  // The chips count what the list shows: under Unread, a chip's number is the rows it opens.
+  const counts = useMemo(() => filterCounts(visible, acted), [visible, acted]);
+  const countsOfAll = useMemo(() => filterCounts(items, acted), [items, acted]);
+  // What "Mark all read" settles: news only. A decision stays until it is answered, as on its row.
+  const news = useMemo(() => unreadNews(items), [items]);
   const groups = useMemo<{ id: string; title: string; why: string; rows: Notification[] }[]>(
     () =>
       filter
@@ -131,6 +136,8 @@ export function Inbox({
       // A dial's own keys stay the dial's: arrows move along its stops, Enter and 1–5 pick, 0 clears.
       const onDial = (e.target as Element | null)?.closest?.('[role="radio"]');
       if (onDial && /^(Arrow(Up|Down|Left|Right)|Enter|[0-5])$/.test(e.key)) return;
+      // Enter and the arrows belong to a focused link, button or tab: the filter, the rail, the vote.
+      if (controlTakesKey(e.target as TargetLike | null, e.key)) return;
       const { keys, cursor, visible, outcomes, approve, deny, accept, decline, open } =
         latest.current;
       const row = visible.find((n) => n.id === cursor) ?? null;
@@ -157,7 +164,9 @@ export function Inbox({
           else return;
           break;
         case "e":
-          if (row) markRead([row.id]);
+          // a decision is settled by answering it, never by marking it read
+          if (!row || isDecision(row)) return;
+          markRead([row.id]);
           break;
         case "Enter":
         case "o":
@@ -198,16 +207,24 @@ export function Inbox({
             <kbd>j</kbd>
             <kbd>k</kbd> move <kbd>a</kbd> approve <kbd>e</kbd> done
           </span>
-          {inbox.unreadAll > 0 && (
+          {news.length > 0 && (
             <button
               type="button"
               className="btn ghost sm"
-              onClick={() => markRead(items.map((n) => n.id))}
+              aria-label={copy.inbox.markAllRead}
+              title={copy.inbox.markAllReadHint}
+              onClick={() => markRead(news.map((n) => n.id))}
             >
-              {copy.inbox.markAllRead}
+              <Icon d={ICONS.check} size={14} />
+              <span className="lbl">{copy.inbox.markAllRead}</span>
             </button>
           )}
-          <button type="button" className="btn sm" onClick={() => navigate(paths.search())}>
+          <button
+            type="button"
+            className="btn sm"
+            aria-label={copy.search.title}
+            onClick={() => navigate(paths.search())}
+          >
             <Icon d={ICONS.search} size={14} />
             <span className="lbl">{copy.search.title}</span>
           </button>
@@ -289,6 +306,13 @@ export function Inbox({
                   </a>
                 )}
               </header>
+              {g.rows.length === 0 && items.length > 0 && (
+                <p className="muted quietline">
+                  {scope === "unread" && filter && countsOfAll[filter] > 0
+                    ? copy.inbox.nothingUnread
+                    : copy.inbox.nothingHere}
+                </p>
+              )}
               <div className="list">
                 {g.rows.map((n) => (
                   <InboxRow

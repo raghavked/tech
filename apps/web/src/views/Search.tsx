@@ -31,7 +31,7 @@ import {
   withFilter,
   withoutFilter,
 } from "../search.js";
-import { isTyping, type TargetLike } from "../shortcuts.js";
+import { controlTakesKey, isTyping, type TargetLike } from "../shortcuts.js";
 import { Avatar, ICONS, Icon, Loader, Mark, Status } from "../ui.js";
 
 type Tab = SearchKind | "all";
@@ -107,6 +107,8 @@ export function Search({
       const { keys, cursor, hits } = latest.current;
       if (typing && e.target !== field.current) return;
       if (typing && e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+      // Outside the field, Enter and the arrows belong to a focused link, button or tab.
+      if (!typing && controlTakesKey(e.target as TargetLike | null, e.key)) return;
       switch (e.key) {
         case "j":
         case "ArrowDown":

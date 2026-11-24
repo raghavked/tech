@@ -25,7 +25,7 @@ import {
 import { copy } from "../copy.js";
 import { EmptyState } from "../empty.js";
 import { navigate, paths } from "../router.js";
-import { isTyping } from "../shortcuts.js";
+import { controlTakesKey, isTyping } from "../shortcuts.js";
 import { Avatar, ICONS, Icon, shortSha, toast } from "../ui.js";
 
 type Level = "org" | "team" | "project";
@@ -57,7 +57,17 @@ export function Attribution({ e, scope }: { e: EntryRecord; scope: string | null
       {a.sessionId && (
         <span>
           {copy.memory.session}
-          <span className="mono">{a.sessionId}</span>
+          {e.scope.projectId ? (
+            <a
+              className="mono"
+              href={paths.session(e.scope.projectId, a.sessionId)}
+              title={copy.memory.openSession}
+            >
+              {a.sessionId}
+            </a>
+          ) : (
+            <span className="mono">{a.sessionId}</span>
+          )}
         </span>
       )}
       {sha && (
@@ -292,6 +302,8 @@ export function Memory({
         return;
       }
       if (isTyping(e.target as HTMLElement | null)) return;
+      // Enter and the arrows belong to a focused link, button or tab: Keep this, the scope, the rail.
+      if (controlTakesKey(e.target as HTMLElement | null, e.key)) return;
       const { ids, cursor, rows } = latest.current;
       const i = cursor ? ids.indexOf(cursor) : -1;
       const row = rows.find((r) => r.id === cursor) ?? null;
@@ -319,8 +331,9 @@ export function Memory({
       }
       e.preventDefault();
     };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
+    // Capture: the page's own j/k win over the shell's next/previous session.
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
   }, []);
   useEffect(() => {
     if (!cursorId) return;
@@ -353,7 +366,11 @@ export function Memory({
       {copy.memory.lede(stats.entries, where)}{" "}
       {openConflicts.length > 0 && (
         <span className="serif i">
-          {copy.memory.ledeConflict(openConflicts.length, openConflicts[0]?.key ?? "")}
+          {copy.memory.ledeConflict(
+            openConflicts.length,
+            openConflicts[0]?.key ?? "",
+            openConflicts[0]?.entryIds.filter((id) => byId.has(id)).length ?? 2,
+          )}
         </span>
       )}
       {needle && <span className="muted"> {copy.memory.ledeMatch(q.trim())}</span>}
@@ -670,8 +687,8 @@ function ConflictCard({
   const sides = c.entryIds.map((id) => byId.get(id)).filter((e): e is EntryRecord => Boolean(e));
   const winner = c.winnerId ? byId.get(c.winnerId) : null;
   if (c.resolved) {
-    const loser = sides.find((e) => e.id !== c.winnerId);
-    const r = loser ? retractionOf.get(loser.id) : null;
+    const losers = sides.filter((e) => e.id !== c.winnerId);
+    const r = losers.map((e) => retractionOf.get(e.id)).find(Boolean) ?? null;
     return (
       <div className="conflict resolved">
         <div className="head">
@@ -679,7 +696,7 @@ function ConflictCard({
           {winner && (
             <span className="small muted">{copy.memory.forWho(authorOf(winner).name)}</span>
           )}
-          <span className="mono key">{c.key}</span>
+          <span className="mono mkey">{c.key}</span>
           {(c.note || r?.reason) && (
             <span className="serif i small muted">“{c.note || r?.reason}”</span>
           )}
@@ -693,15 +710,20 @@ function ConflictCard({
             </span>
           </div>
         )}
-        {loser && (
-          <div className="line lost">
-            <Who e={loser} />
-            <span className="text struck">{loser.content}</span>
-            <span className="small faint">
-              {r ? copy.memory.retractedBy(r.attribution.userName ?? r.attribution.userId) : ""}
-            </span>
-          </div>
-        )}
+        {losers.map((loser) => {
+          const gone = retractionOf.get(loser.id);
+          return (
+            <div className="line lost" key={loser.id}>
+              <Who e={loser} />
+              <span className="text struck">{loser.content}</span>
+              <span className="small faint">
+                {gone
+                  ? copy.memory.retractedBy(gone.attribution.userName ?? gone.attribution.userId)
+                  : ""}
+              </span>
+            </div>
+          );
+        })}
       </div>
     );
   }
@@ -710,8 +732,8 @@ function ConflictCard({
       <div className="head">
         <span className="kicker warn-ink">{copy.memory.openWord}</span>
         <span>
-          {copy.memory.disagreeOn}
-          <span className="mono key">{c.key}</span>
+          {copy.memory.disagreeOn(sides.length)}
+          <span className="mono mkey">{c.key}</span>
         </span>
       </div>
       <div className="sides">
@@ -735,9 +757,9 @@ function ConflictCard({
         ))}
       </div>
       <p className="foot small">
-        {copy.memory.bothWrong}
+        {copy.memory.bothWrong(sides.length)}
         <b>{copy.memory.writeRule}</b>
-        {copy.memory.writeRuleTail}
+        {copy.memory.writeRuleTail(sides.length)}
       </p>
     </div>
   );
@@ -806,17 +828,19 @@ function EntryRow({
         .join(", ")
     : "";
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the row only moves the keyboard cursor; its buttons are the controls
+    // biome-ignore lint/a11y/noStaticElementInteractions: the row only moves the keyboard cursor; its link and button are the controls
+    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard handling lives on the window (j/k/Enter/r)
     <div
       className={`rowitem memrow${gone ? " gone" : dim ? " dim" : ""}${cursor ? " cursor" : ""}${summary ? " summary" : ""}`}
       data-key={e.id}
       aria-current={cursor ? "true" : undefined}
+      onClick={onFocus}
       onFocus={onFocus}
     >
       <KindDisc e={e} />
       <span className="body">
         <span className="t">
-          {e.key && <span className="mono key">{e.key}</span>}
+          {e.key && <span className="mono mkey">{e.key}</span>}
           <span className={gone ? "struck" : ""}>{e.content}</span>
         </span>
         <span className="s">
@@ -857,16 +881,15 @@ function EntryRow({
       </span>
       <span className="right">
         <span className="small muted word">{word}</span>
-        {cursor && e.status === "active" && canAct && !retracting && (
-          <span className="hint small">
-            {stale ? (
-              <button type="button" className="btn ghost sm" onClick={onRetract}>
-                {copy.memory.retract}
-              </button>
-            ) : (
-              copy.memory.cursorHint
-            )}
-          </span>
+        {e.status === "active" && canAct && !retracting && (
+          <button
+            type="button"
+            className="btn ghost sm"
+            aria-label={copy.memory.retractWhat(e.key)}
+            onClick={onRetract}
+          >
+            {copy.memory.retract}
+          </button>
         )}
       </span>
     </div>

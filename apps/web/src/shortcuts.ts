@@ -86,6 +86,20 @@ export function isTyping(target: TargetLike | null | undefined): boolean {
   return !target.readOnly;
 }
 
+/** The controls that keep Enter, Space and the arrow keys for themselves. */
+const CONTROLS =
+  'a[href], button, summary, select, input, [role="tab"], [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="switch"]';
+
+/**
+ * True when `key` belongs to the control that has focus: Enter and Space press a link, a button
+ * or a tab, and the arrow keys move inside a tab list, a menu or a select. A page's own Enter and
+ * arrows stand down then, so the focused control does what it says.
+ */
+export function controlTakesKey(target: TargetLike | null | undefined, key: string): boolean {
+  if (!/^(Enter| |Arrow(Up|Down|Left|Right))$/.test(key)) return false;
+  return Boolean(target?.closest?.(CONTROLS));
+}
+
 /** Whether this is an Apple platform, where the OS modifier is ⌘ rather than Ctrl. */
 export function isApple(platform?: string): boolean {
   const p =

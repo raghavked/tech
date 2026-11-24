@@ -58,8 +58,11 @@ test("the menu-bar panel counts what needs you, approves from the row, and pause
   const row = needs.getByRole("article").first();
   await expect(row).toContainText("Gil's agent");
   await expect(row).toContainText(session);
-  await expect(row).toContainText("wants to");
-  await expect(row.locator("code")).toContainText("run");
+  // the call in words, as the session says it ("wants to run node --test …"): the act in
+  // prose, the command in mono, and never the tool's own name
+  await expect(row).toContainText("wants to run");
+  await expect(row.locator("code")).toContainText(/^node --test test\/\S+\.test\.mjs$/);
+  await expect(row).not.toContainText("shell.run");
   // The same figure the server gives every widget and push payload.
   const glance = (await (await bo.request.get(`/api/glance?user=bo-${t}`)).json()) as {
     needsYou: number;

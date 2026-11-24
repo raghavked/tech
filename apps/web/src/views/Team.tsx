@@ -25,7 +25,8 @@ import { foldedSentence, needsYouOf, useGlance } from "../glance.js";
 import { type Identity, initials } from "../identity.js";
 import { notifyPermission, requestNotifications } from "../notify.js";
 import { paths } from "../router.js";
-import { Avatar, Loader, Status, toast } from "../ui.js";
+import { budgetedSpend } from "../SpendRing.js";
+import { Avatar, Loader, resourceWord, Status, toast } from "../ui.js";
 import { Area, type BarRow, Bars, StatTile } from "../viz.js";
 
 interface ProjectData {
@@ -194,7 +195,10 @@ export function Team({
   // handoffs offered to me), the same one the phone's Approvals tab and the push badge show;
   // the local sum stands in until the server has answered once.
   const glance = useGlance(identity.userId);
-  const needs = needsYouOf(glance) ?? approvals.length + contentions.length + plans.length;
+  // The section under it counts its own cards (the team's approvals, plans and contentions),
+  // so the figure beside "Needs you" is always the number of cards listed.
+  const cards = approvals.length + plans.length + contentions.length;
+  const needs = needsYouOf(glance) ?? cards;
 
   // The manager's view: people and agents as one roster, crews, and where the tokens went.
   const people = new Map<
@@ -294,11 +298,12 @@ export function Team({
     detail: copy.team.calls(b.calls),
   }));
   const totalTokens = usage ? usage.totals.input + usage.totals.output : 0;
-  const budgeted = (usage?.byProject ?? []).filter((p) => p.budget !== null);
-  const budget = budgeted.length ? budgeted.reduce((n, p) => n + (p.budget ?? 0), 0) : null;
-  const budgetSource = budgeted.some((p) => p.budgetSource === "project") ? "project" : "sessions";
+  // The Budget tile compares like with like: what the projects that carry a budget spent,
+  // against the sum of those budgets. A project nobody budgeted is in neither figure.
+  const against = budgetedSpend(usage?.byProject ?? []);
   const loading = projects.length > 0 && data.length === 0;
-  const turnsCounted = usage?.forecast.turns ?? 0;
+  // Every agent turn in the range (the forecast's own count is the budgeted projects' only).
+  const turnsCounted = (usage?.bySession ?? []).reduce((n, r) => n + r.turns, 0);
   // The phone's titlebar (mobile-manager): the sentence in 23 px serif on navy, counts in white,
   // the needs clause in apricot with a pulsing dot, green when quiet; it folds to the subtitle.
   const sentence =
@@ -376,15 +381,17 @@ export function Team({
           <div className="row group-head">
             <h2 className="grow">
               {copy.team.needsYou}
-              {needs > 0 && <span className="count-word mono">{needs}</span>}
+              {cards > 0 && <span className="count-word mono">{cards}</span>}
             </h2>
-            {needs > 0 && (
+            {(approvals.length > 0 || needs > 0) && (
               <a className="small" href={paths.approvals()}>
                 {copy.team.openQueue}
               </a>
             )}
           </div>
-          {needs === 0 && <p className="quiet-line ok-ink">{copy.team.nothingWaiting}</p>}
+          {cards === 0 && needs === 0 && (
+            <p className="quiet-line ok-ink">{copy.team.nothingWaiting}</p>
+          )}
           <div className="needs">
             {approvals.map(({ d, s, n }) => (
               <NeedsYouCard
@@ -449,7 +456,7 @@ export function Team({
                 sentence={
                   <>
                     {copy.team.contentionLead}
-                    <i className="mono">{c.resource}</i>.
+                    <i className="mono">{resourceWord(c.resource)}</i>.
                   </>
                 }
                 rule={copy.team.contentionRule(sessionNames(c, d.state))}
@@ -517,20 +524,22 @@ export function Team({
                 planCounts.waiting,
               )}
             />
-            {budget !== null ? (
+            {against.budget !== null ? (
               <StatTile
                 label={copy.team.budgetTile}
-                value={compactTokens(totalTokens)}
-                unit={copy.team.budgetUnit(compactTokens(budget))}
+                value={compactTokens(against.spent)}
+                unit={copy.team.budgetUnit(compactTokens(against.budget))}
                 meter={{
-                  input: usage?.totals.input ?? 0,
-                  output: usage?.totals.output ?? 0,
-                  cacheRead: usage?.cache.read ?? 0,
-                  budget,
+                  input: against.input,
+                  output: against.output,
+                  cacheRead: against.cacheRead,
+                  budget: against.budget,
                 }}
                 detail={copy.team.budgetDetail(
-                  Math.round((totalTokens / budget) * 100),
-                  budgetSource,
+                  Math.round((against.spent / against.budget) * 100),
+                  against.source,
+                  against.budgeted,
+                  against.projects,
                 )}
               />
             ) : (

@@ -7,14 +7,16 @@ import {
   MAIN_BRANCH,
   SessionPolicy,
   type Usage,
+  type UsageProjectRow,
   type UsageReport,
+  type UsageSessionRow,
   usageTotal,
   ZERO_USAGE,
 } from "@henosis/protocol";
 import { defaultTools, ScriptedModel } from "@henosis/runner";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HenosisServer } from "../src/server.js";
-import { computeUsage } from "../src/usageApi.js";
+import { computeUsage, forecastOf } from "../src/usageApi.js";
 
 const ana: Actor = { id: "ana", kind: "human", name: "Ana" };
 const bo: Actor = { id: "bo", kind: "human", name: "Bo" };
@@ -210,5 +212,71 @@ describe("GET /api/usage", () => {
     // Reopen for afterAll's close.
     server = new HenosisServer({ root, model: new ScriptedModel(), tools: defaultTools() });
     base = `http://127.0.0.1:${await server.listen(0)}`;
+  });
+});
+
+describe("the forecast compares like with like", () => {
+  const u = (input: number, output: number): Usage => ({ ...ZERO_USAGE, input, output });
+  // One project with a 23k budget that spent 10.4k; another with no budget that spent 30.1k.
+  const byProject: UsageProjectRow[] = [
+    {
+      projectId: "other",
+      name: "Other",
+      usage: u(25_000, 5_100),
+      budget: null,
+      budgetSource: null,
+    },
+    {
+      projectId: "plan",
+      name: "Plan",
+      usage: u(8_000, 2_400),
+      budget: 23_000,
+      budgetSource: "sessions",
+    },
+  ];
+  const bySession: UsageSessionRow[] = [
+    {
+      projectId: "other",
+      sessionId: "o1",
+      title: "o1",
+      ownerId: "bo",
+      usage: u(25_000, 5_100),
+      turns: 6,
+      budget: null,
+    },
+    {
+      projectId: "plan",
+      sessionId: "p1",
+      title: "p1",
+      ownerId: "ana",
+      usage: u(8_000, 2_400),
+      turns: 2,
+      budget: 23_000,
+    },
+  ];
+
+  it("reads only the budgeted projects' spend and pace against their budget", () => {
+    const f = forecastOf(40_500, 8, byProject, bySession);
+    expect(f.budget).toBe(23_000);
+    // 10.4k of 23k, never the whole team's 40.5k of a budget nobody set for it
+    expect(f.spent).toBe(10_400);
+    expect(f.turns).toBe(2);
+    expect(f.perTurn).toBe(5_200);
+    expect(f.turnsToBudget).toBe(3);
+    expect(f.turnsToWarn).toBe(2);
+    expect(f.method).toContain("the 1 budgeted of 2 projects");
+    expect(f.method).toContain("nothing stops");
+  });
+
+  it("is the whole range's pace when no project in scope has a budget", () => {
+    const f = forecastOf(30_100, 6, byProject.slice(0, 1), bySession.slice(0, 1));
+    expect(f).toMatchObject({
+      budget: null,
+      spent: 30_100,
+      turns: 6,
+      perTurn: Math.round(30_100 / 6),
+      turnsToWarn: null,
+      turnsToBudget: null,
+    });
   });
 });

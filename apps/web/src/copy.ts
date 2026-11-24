@@ -1297,7 +1297,8 @@ export const copy = {
     withdraw: (text: string) => `Withdraw: ${text}`,
     teamMemory: "Team memory",
     allMemory: "All memory",
-    disagree: "Two entries disagree on ",
+    /** "Two entries disagree on " · "Three entries disagree on ": the count is the sides shown. */
+    disagree: (n: number) => `${numberWords(n, true)} entries disagree on `,
     memoryEmpty: "Nothing remembered for this project yet.",
     brief: "Brief",
     tokens: (n: string) => ` · ${n} tokens`,
@@ -1308,7 +1309,15 @@ export const copy = {
       n === 1 ? "One contention waits for you." : `${n} contentions wait for you.`,
     approvalsWait: (n: number) =>
       n === 1 ? "One approval waits for a vote." : `${n} approvals wait for a vote.`,
+    plansWait: (n: number) =>
+      n === 1 ? "One plan waits for ratings." : `${n} plans wait for ratings.`,
     allQuiet: "Nothing waits on a person.",
+    /** A project the server does not know: a mistyped or stale link. */
+    notFoundTitle: "Project not found",
+    notFound: "There is no project here.",
+    notFoundLine: (id: string) =>
+      `This server has no project called ${id}. The link may be old, or the project may belong to another workspace.`,
+    notFoundBack: "Back to Home",
     managerView: "Manager view",
     /** The direction composer. */
     constrain: "constrain",
@@ -1376,8 +1385,11 @@ export const copy = {
     /** "Forty-one entries in Payments, every one signed." */
     lede: (n: number, where: string) =>
       `${plural(n, "entry", "entries")} ${where}, every one signed.`,
-    ledeConflict: (n: number, key: string) =>
-      n === 1 ? `One pair disagrees on ${key}.` : `${n} pairs disagree; the first is ${key}.`,
+    /** `sides` is how many entries the first conflict holds: two, or more when a third wrote the key. */
+    ledeConflict: (n: number, key: string, sides: number) =>
+      n === 1
+        ? `${numberWords(sides, true)} entries disagree on ${key}.`
+        : `${n} conflicts are open; the first is ${key}.`,
     ledeMatch: (q: string) => `Matching “${q}”.`,
     scope: "Scope",
     scopes: { org: "Org", team: "Team", project: "Project" },
@@ -1387,16 +1399,19 @@ export const copy = {
     history: "History",
     historyHint: "Include superseded, folded and redacted entries and resolved conflicts",
     conflicts: "Conflicts",
-    conflictsLine: "two entries disagree; nothing reads either until someone keeps one",
+    conflictsLine: "entries that disagree; nothing reads them until someone keeps one",
     openWord: "Open",
     resolvedWord: "Resolved",
-    disagreeOn: "Two entries disagree on ",
+    disagreeOn: (n: number) => `${numberWords(n, true)} entries disagree on `,
     remembered: "remembered",
     keepThis: "Keep this",
     readBy: (n: number) => (n === 0 ? "read by nobody yet" : `read by ${plural(n, "session")}`),
-    bothWrong: "Both can be wrong. ",
+    bothWrong: (n: number) => (n > 2 ? "All of them can be wrong. " : "Both can be wrong. "),
     writeRule: "Write the rule yourself",
-    writeRuleTail: " · the loser is retracted with your name and the reason.",
+    writeRuleTail: (n: number) =>
+      n > 2
+        ? " · the others are retracted with your name and the reason."
+        : " · the loser is retracted with your name and the reason.",
     kept: "kept",
     retractedBy: (who: string) => `retracted by ${who}`,
     forWho: (who: string) => `for ${who}`,
@@ -1427,7 +1442,9 @@ export const copy = {
     retract: "Retract",
     retractReason: "Why retract it?",
     retractHint: "Say why, in your name",
-    cursorHint: "Enter opens · r retracts",
+    openSession: "Open the session",
+    /** The retract button's own name on a row: "Retract module.widget". */
+    retractWhat: (key: string | null) => (key ? `Retract ${key}` : "Retract this entry"),
     nothingMatches: "Nothing matches.",
     nothingHere: "Nothing here at this scope.",
     nothingYet: "Nothing remembered yet. An agent adds facts as it works; so can you.",
@@ -1509,8 +1526,18 @@ export const copy = {
       `${approved} approved · ${revised} revised · ${waiting} waiting`,
     budgetTile: "Budget",
     budgetUnit: (budget: string) => `of ${budget}`,
-    budgetDetail: (pct: number, source: "project" | "sessions") =>
-      `${pct}% spent · ${source === "project" ? "set by a lead" : "the sum of the sessions' budgets"} · nothing stops at 100%`,
+    /** `budgeted` of `projects` carry a budget: the figure is their spend against their budgets. */
+    budgetDetail: (
+      pct: number,
+      source: "project" | "sessions",
+      budgeted: number,
+      projects: number,
+    ) =>
+      `${pct}% spent${
+        budgeted < projects
+          ? ` · ${budgeted} of ${plural(projects, "project")} ${budgeted === 1 ? "has" : "have"} a budget`
+          : ""
+      } · ${source === "project" ? "set by a lead" : "the sum of the sessions' budgets"} · nothing stops at 100%`,
     noBudget: "No budget set",
     noBudgetDetail: "Sessions carry their own; a lead can set one per project",
     needsYouTile: "Needs you",
@@ -2235,10 +2262,12 @@ export const copy = {
     waiting: "Waiting",
     foldsHint: "a decision anywhere folds the row",
     openOldest: "Open the oldest",
+    // "Other calls" is every call that is not a release gate, whoever it waits for: the two add
+    // up to All. Never "Others", which read as someone else's.
     filters: {
       "needs-you": "Needs you",
       gates: "Release gates",
-      others: "Others",
+      others: "Other calls",
       all: "All",
     } as Record<string, string>,
     oldestFirst: "Oldest first",
@@ -2292,10 +2321,11 @@ export const copy = {
     /** The foot line's note: an irreversible call takes two presses, so one keystroke never pushes to main unseen. */
     twiceIrreversible: "twice for an irreversible call",
     // the phone (mobile-approvals): the card, its consequence phrase, the thumb bar and the sheet
+    // four segments share 320 px at the narrowest: "Other" beside "Gates" is the other kind of call
     phoneFilters: {
       "needs-you": "Needs you",
       gates: "Gates",
-      others: "Others",
+      others: "Other",
       all: "All",
     } as Record<string, string>,
     filterLabel: "Filter",
@@ -2346,6 +2376,10 @@ export const copy = {
     unread: "Unread",
     all: "All",
     markAllRead: "Mark all read",
+    markAllReadHint: "Mark the news read. What waits for your answer stays.",
+    /** A filter with no rows: under Unread when the rest is read, or nothing of the kind at all. */
+    nothingUnread: "Nothing unread here. All shows what you have read.",
+    nothingHere: "Nothing here yet.",
     approvalsQueue: "Approvals queue",
     approve: "Approve",
     deny: "Deny",

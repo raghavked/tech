@@ -125,6 +125,15 @@ export function filterCounts(
   return out;
 }
 
+/**
+ * What "Mark all read" settles: the unread news (a mention, a session done, someone joining).
+ * A decision is settled by answering it, so it stays in "Needs you" and keeps its badge, the
+ * same rule as the row, which carries no mark-read of its own for a decision.
+ */
+export function unreadNews(items: Notification[]): Notification[] {
+  return items.filter((n) => !n.read && !isDecision(n));
+}
+
 /** "Six things need you. Two wait on a rating, and Ana is holding the baton out." */
 export function ledeOf(items: Notification[]): { lead: string; emphasis: string; rest: string } {
   const needs = items.filter((n) => groupOf(n) === "needs-you");

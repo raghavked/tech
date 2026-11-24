@@ -5,7 +5,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { SpendRing, spendPercent, spendSegments, spendTone } from "./SpendRing.js";
+import { budgetedSpend, SpendRing, spendPercent, spendSegments, spendTone } from "./SpendRing.js";
 
 const ring = (props: Parameters<typeof SpendRing>[0]) =>
   renderToStaticMarkup(createElement(SpendRing, props));
@@ -18,6 +18,41 @@ describe("spendTone", () => {
     expect(spendTone(16_000, 20_000)).toBe("near");
     expect(spendTone(20_000, 20_000)).toBe("near");
     expect(spendTone(20_001, 20_000)).toBe("over");
+  });
+});
+
+describe("budgetedSpend", () => {
+  const row = (
+    input: number,
+    output: number,
+    budget: number | null,
+    budgetSource: "project" | "sessions" | null = budget === null ? null : "sessions",
+  ) => ({ usage: { input, output, cacheRead: 1_000 }, budget, budgetSource });
+
+  it("reads only the budgeted projects' spend against the sum of their budgets", () => {
+    // One project with a 23k budget spent 10.4k; four with no budget spent 30.1k between them.
+    const b = budgetedSpend([
+      row(8_000, 2_400, 23_000),
+      row(12_000, 3_000, null),
+      row(6_000, 1_100, null),
+      row(5_000, 900, null),
+      row(2_000, 100, null),
+    ]);
+    // 10.4k of 23k (45%): never the whole team's 40.5k of a budget set for one project
+    expect(b).toMatchObject({ budget: 23_000, spent: 10_400, input: 8_000, output: 2_400 });
+    expect(b).toMatchObject({ budgeted: 1, projects: 5, source: "sessions", cacheRead: 1_000 });
+    expect(spendTone(b.spent, b.budget)).toBe("under");
+  });
+
+  it("adds the budgets and the spend of every budgeted project; a lead's number is named", () => {
+    const b = budgetedSpend([row(8_000, 2_000, 20_000), row(30_000, 5_000, 50_000, "project")]);
+    expect(b).toMatchObject({ budget: 70_000, spent: 45_000, budgeted: 2, projects: 2 });
+    expect(b.source).toBe("project");
+  });
+
+  it("has no budget to stand against when no project carries one", () => {
+    expect(budgetedSpend([row(8_000, 2_000, null)])).toMatchObject({ budget: null, spent: 0 });
+    expect(budgetedSpend([]).budget).toBeNull();
   });
 });
 

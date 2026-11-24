@@ -31,7 +31,7 @@ import { approvalsSubtitle, refreshGlance } from "../glance.js";
 import { actorOf, type Identity, initials } from "../identity.js";
 import { markRead, useInbox } from "../inbox.js";
 import { navigate, paths } from "../router.js";
-import { pressTwoStep, type TargetLike } from "../shortcuts.js";
+import { controlTakesKey, pressTwoStep, type TargetLike } from "../shortcuts.js";
 import { Dial, MiniDial } from "../stream/RatingDial.js";
 import { ErrorLine, ICONS, Icon, PHONE_QUERY, ratingLevel, useMediaQuery } from "../ui.js";
 import { useShortcutContextPublisher } from "../useShortcuts.js";
@@ -249,6 +249,8 @@ export function Approvals({
       // A dial's own keys stay the dial's: arrows move along its stops, Enter and 1–5 pick, 0 clears.
       const onDial = (e.target as Element | null)?.closest?.('[role="radio"]');
       if (onDial && /^(Arrow(Up|Down|Left|Right)|Enter|[0-5])$/.test(e.key)) return;
+      // Enter and the arrows belong to a focused link, button or tab: the filter, the rail, the vote.
+      if (controlTakesKey(e.target as TargetLike | null, e.key)) return;
       const { keys, cursor, shown, vote, armed } = latest.current;
       const row = shown.find((r) => r.key === cursor) ?? null;
       const state = row ? rowState(row) : null;
@@ -337,7 +339,7 @@ export function Approvals({
           {error && <p className="small danger">{error}</p>}
           <ErrorLine errors={errors} />
           {shown.length > 0 ? (
-            <div className="grows">
+            <div className="qcards">
               {shown.map((r) => (
                 <QueueCard
                   key={r.key}
@@ -402,7 +404,12 @@ export function Approvals({
             <kbd>j</kbd>
             <kbd>k</kbd> move <kbd>a</kbd> approve <kbd>d</kbd> deny <kbd>↵</kbd> open
           </span>
-          <button type="button" className="btn sm" onClick={() => navigate(paths.search())}>
+          <button
+            type="button"
+            className="btn sm"
+            aria-label={copy.search.title}
+            onClick={() => navigate(paths.search())}
+          >
             <Icon d={ICONS.search} size={14} />
             <span className="lbl">{copy.search.title}</span>
           </button>
@@ -520,7 +527,7 @@ export function Approvals({
         <aside className="aside">
           <div className="card">
             <h3>{copy.queue.atAGlance}</h3>
-            <div className="glance">
+            <div className="qglance">
               <div className="g">
                 <i className="warn" />
                 <span>
@@ -706,7 +713,7 @@ function QueueRowItem({
       </div>
       <div className="ctl">
         <div className="line">
-          <span className={`needs${state === "voted" || state === "driver-only" ? " other" : ""}`}>
+          <span className={`qneeds${state === "voted" || state === "driver-only" ? " other" : ""}`}>
             {state === "voted"
               ? copy.queue.waitsOnOthers
               : state === "driver-only"

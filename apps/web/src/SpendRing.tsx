@@ -47,6 +47,47 @@ export function spendPercent(used: number, budget: number): string {
   return pct > 999 ? ">999%" : `${pct}%`;
 }
 
+/** A project's row of the usage report, as far as a budget reads it. */
+interface BudgetRow {
+  usage: { input: number; output: number; cacheRead: number };
+  budget: number | null;
+  budgetSource: "project" | "sessions" | null;
+}
+
+/**
+ * A budget over several projects, like with like: the sum of the budgets of the projects that
+ * carry one, against what those same projects spent. A project nobody budgeted is in neither
+ * figure, so a team is never told it is over a budget that was set for one project.
+ */
+export function budgetedSpend(byProject: readonly BudgetRow[]): {
+  /** Null when no project in scope carries a budget. */
+  budget: number | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** Input plus output of the budgeted projects: what `budget` is compared with. */
+  spent: number;
+  /** How many of `projects` carry a budget. */
+  budgeted: number;
+  projects: number;
+  source: "project" | "sessions";
+} {
+  const rows = byProject.filter((p) => p.budget !== null);
+  const sum = (pick: (p: BudgetRow) => number) => rows.reduce((n, p) => n + pick(p), 0);
+  const input = sum((p) => p.usage.input);
+  const output = sum((p) => p.usage.output);
+  return {
+    budget: rows.length ? sum((p) => p.budget ?? 0) : null,
+    input,
+    output,
+    cacheRead: sum((p) => p.usage.cacheRead),
+    spent: input + output,
+    budgeted: rows.length,
+    projects: byProject.length,
+    source: rows.some((p) => p.budgetSource === "project") ? "project" : "sessions",
+  };
+}
+
 interface Segment {
   kind: "in" | "out" | "amber";
   from: number;

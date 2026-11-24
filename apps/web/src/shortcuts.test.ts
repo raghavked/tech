@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  controlTakesKey,
   isTyping,
   matchShortcut,
   modLabel,
@@ -56,6 +57,23 @@ describe("shortcut map", () => {
     expect(isTyping({ tagName: "SPAN", closest: () => ({}) })).toBe(true);
     expect(isTyping({ tagName: "BUTTON", closest: () => null })).toBe(false);
     expect(isTyping(null)).toBe(false);
+  });
+
+  it("leaves Enter and the arrows to a focused link, button or tab", () => {
+    const button = {
+      tagName: "BUTTON",
+      closest: (selector: string) => (selector.includes("button") ? {} : null),
+    };
+    const body = { tagName: "BODY", closest: () => null };
+    expect(controlTakesKey(button, "Enter")).toBe(true);
+    expect(controlTakesKey(button, " ")).toBe(true);
+    expect(controlTakesKey(button, "ArrowDown")).toBe(true);
+    // a letter is still the page's: j and k move the cursor with a button focused
+    expect(controlTakesKey(button, "j")).toBe(false);
+    expect(controlTakesKey(button, "a")).toBe(false);
+    // nothing focused: Enter is the page's own (open the row under the cursor)
+    expect(controlTakesKey(body, "Enter")).toBe(false);
+    expect(controlTakesKey(null, "Enter")).toBe(false);
   });
 
   it("steps through the sidebar and wraps", () => {

@@ -222,9 +222,25 @@ export function segmentsOf(votes: number, needed: number): ("on" | "next" | "")[
   );
 }
 
-/** The Needs-you row in the toast's grammar: who's agent · session, "wants to" and the call. */
-export function gateLine(gate: GlanceGate): { who: string; session: string; call: string } {
-  return { who: copy.glance.whoseAgent(gate.owner), session: gate.title, call: gate.call.name };
+/**
+ * The Needs-you row in the toast's grammar: who's agent · session, "wants to" and the call.
+ * The call reads as every other surface says it: the act in prose (`act`, "run") and the part
+ * set in mono (`call`, "node --test test/a.test.mjs"). An older server sends only the tool's
+ * own name, which then stands in mono alone.
+ */
+export function gateLine(gate: GlanceGate): {
+  who: string;
+  session: string;
+  act: string;
+  call: string;
+} {
+  const who = copy.glance.whoseAgent(gate.owner);
+  const what = gate.call.what ?? "";
+  const code = gate.call.code ?? "";
+  if (!what) return { who, session: gate.title, act: "", call: gate.call.name };
+  if (code && what.endsWith(code))
+    return { who, session: gate.title, act: what.slice(0, -code.length).trim(), call: code };
+  return { who, session: gate.title, act: what, call: "" };
 }
 
 /** What the Approve button reads: "Approve · 4" under a release gate, "Approve" elsewhere. */

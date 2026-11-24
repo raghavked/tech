@@ -861,10 +861,10 @@
   --dial-ground: var(--surface-2);
   margin: -4px -2px;
 }
-.grow .act .in {
+.qcard .act .in {
   white-space: nowrap;
 }
-.grow .act .in .mine {
+.qcard .act .in .mine {
   display: inline-flex;
   align-items: center;
   gap: 4px;

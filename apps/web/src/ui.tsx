@@ -861,6 +861,14 @@ export function fmtResource(r: Resource): string {
   }
 }
 
+/**
+ * A contended resource as a person reads it: the ledger keys a file as "path:PLAN.md"
+ * (`resourceKey`), and a file's own name is the word, as `fmtResource` writes it.
+ */
+export function resourceWord(key: string): string {
+  return key.replace(/^path:/, "");
+}
+
 /** The phone breakpoint, written once: below it the rail is a drawer and the tab bar is the frame. */
 export { PHONE_QUERY } from "./breakpoints.js";
 
