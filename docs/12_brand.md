@@ -112,12 +112,12 @@ decorates. The principles:
 
 The loaders (`Loader` in `ui.tsx`, classes in `tokens.css`):
 
-- **join** — the mark, bead travelling round the ring into the gap. Connecting, joining,
+- **join**: the mark, bead travelling round the ring into the gap. Connecting, joining,
   reconnecting a session.
-- **orbit** — three dots in the three palette colours orbit and converge to one. Short waits.
-- **weave** — a 4 px bar of two strands, chocolate and apricot, weaving across. A long operation,
+- **orbit**: three dots in the three palette colours orbit and converge to one. Short waits.
+- **weave**: a 4 px bar of two strands, chocolate and apricot, weaving across. A long operation,
   under the top row.
-- **shimmer** — skeleton rows with an apricot sheen. Where a list or a view will be.
+- **shimmer**: skeleton rows with an apricot sheen. Where a list or a view will be.
 
 The side animations: a rail card slides and fades in; the running dot pulses an apricot halo;
 an approval badge pops; an avatar ripples when its person joins the session; a toast slides up;

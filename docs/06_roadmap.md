@@ -27,8 +27,11 @@ mark, motion, emblem) set by leads; the manager's view with token charts, plan c
 and gates; desktop first, mobile second. Also landed here, ahead of phase 1: OIDC sign-in
 and the Postgres store with `henosis migrate` (`18_editions.md`); and, ahead of phase 2,
 workspaces with a model key each on the hosted server (`20_hosting.md`). The council
-(`19_council.md`) has its events, wire commands and prompts; the host that runs its rounds,
-the rooms in the web app and the Slack and CLI commands are still owed.
+(`19_council.md`) is built end to end: its events, wire commands and prompts, the host that
+runs its rounds, the rooms in the web app with the table, the Slack thread and the
+`henosis council` command. The GitHub adapter (`henosis github`) and the leads' digest
+(`henosis digest`) landed here too. Still open in this pass: the mobile shell is built but
+not yet in the stores (`18_editions.md`).
 
 ## Phase 1: design partners (months 1 to 4)
 

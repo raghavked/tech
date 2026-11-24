@@ -33,6 +33,15 @@ from the pattern, so it never rewrites to itself. `/app` redirects to `/app/`. T
 command is `scripts/vercel-build.sh`: `pnpm build` with `HENOSIS_BASE=/app/`, then `out/`
 assembled from `site/` and `apps/web/dist`. The output directory is `out`.
 
+**The landing page's card.** The page's canonical address, `og:url` and `og:image` are
+written from the root (`/`, `/og.png`), since `site/index.html` does not know where it will
+be served. The build puts the deployment's origin in front of the three, so a link pasted
+into Slack or a card validator unfurls with the picture: `HENOSIS_SITE_URL` when it is set
+(an origin, such as `https://henosis.example.com`), else the production domain Vercel names
+in `VERCEL_PROJECT_PRODUCTION_URL`. Set `HENOSIS_SITE_URL` when the project has a custom
+domain that is not its production domain. `site/og.html`, the source the card and the icon
+are shot from, is left out of `out/`.
+
 **The app under a base.** Vite's `base` is `HENOSIS_BASE` (`/` by default, so the dev server,
 `pnpm e2e` and the Playwright smoke are unchanged). The service worker is registered at
 `${BASE_URL}sw.js` and caches the shell relative to its own location; the manifest's

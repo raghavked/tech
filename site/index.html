@@ -6,11 +6,26 @@
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Henosis is the shared, living session for a team's long-running AI agents, where agents are members of the team. One team, people and agents.">
 <title>Henosis · One team, people and agents</title>
+<!-- The address is written from the root; the hosted build (scripts/vercel-build.sh) puts the deployment's origin in front of these three. -->
+<link rel="canonical" href="/">
+<meta property="og:url" content="/">
+<meta property="og:image" content="/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Henosis mark, two arcs closing into one ring, beside the words: One team, people and agents.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Henosis">
+<meta property="og:title" content="Henosis · One team, people and agents">
+<meta property="og:description" content="The shared, living session for a team's long-running AI agents, where agents are members of the team.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2A3244">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Ccircle cx='48' cy='48' r='48' fill='%232A3244'/%3E%3Cpath d='M48 16A32 32 0 0 1 48 80' stroke='%2356352D' stroke-width='16' fill='none' stroke-linecap='round'/%3E%3Cpath d='M48 80A32 32 0 0 1 48 16' stroke='%23E2C4A6' stroke-width='16' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='48' cy='48' r='10' fill='%23E2C4A6'/%3E%3C/svg%3E">
 <script>
-  /* The theme toggle, and nothing else. Applied before paint so a chosen theme never flashes. */
+  /* The theme toggle, and nothing else. Applied before paint so a chosen theme never flashes.
+     The key is the app's (apps/web/src/theme.ts), so on one origin the page and the app remember one choice. */
   (() => {
-    var root = document.documentElement, key = "henosis-theme", saved = null;
+    var root = document.documentElement, key = "henosis.theme", saved = null;
     try { saved = localStorage.getItem(key); } catch {}
     if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
     const current = () => {
@@ -38,7 +53,8 @@
 </script>
 <style>
   /* ============================ TOKENS ============================
-     The values are design/tokens.css (v5), copied so the page is self-contained.
+     The values are design/tokens.css (v5), copied so the page is self-contained, with each var()
+     written out; apps/web/test/site.test.ts holds every one of them to that file, in both themes.
      Four jobs: Dress Blues #2A3244 is the frame, cream #FBF7F1 the page,
      Chocolate Fondant #56352D the hand, Apricot Illusion #E2C4A6 the pulse. */
   :root {
@@ -59,19 +75,18 @@
     --select-wash: rgba(226, 196, 166, 0.16); --select-line: rgba(207, 167, 130, 0.50);
     --live-line: transparent; --team-wash: rgba(226, 196, 166, 0.30);
     --pill-team-bg: #E2C4A6; --pill-team-fg: #56352D; --count-bg: #CFA782; --count-fg: #2A3244;
-    --star-on: #B4865C; --star-pre: #CFA782;
-    --glow: 0 0 0 4px rgba(226, 196, 166, 0.35);
+    --glow: 0 0 0 4px color-mix(in srgb, #E2C4A6 35%, transparent);
 
-    --gradient-brand: linear-gradient(135deg, #2A3244 0%, #3E3539 55%, #56352D 100%);
+    --gradient-brand: linear-gradient(135deg, #2A3244 0%, color-mix(in srgb, #2A3244 45%, #56352D) 55%, #56352D 100%);
     --gate-stripe: var(--gradient-brand); --grad-fg: #F8F2EA;
 
     --ok: #4F7D4A; --ok-soft: rgba(79, 125, 74, 0.14); --ok-ink: #3E6639;
     --warn: #B9792E; --warn-soft: rgba(185, 121, 46, 0.14); --warn-ink: #7F5320;
     --danger: #A8463A; --danger-soft: rgba(168, 70, 58, 0.14); --danger-ink: #8E3A30;
     --info: #5B6273; --info-soft: rgba(91, 98, 115, 0.14); --info-ink: #4A5162;
-    --dot-idle: #6A7183;
+    --dot-idle: var(--ink-3);
 
-    --focus-ring: #56352D; --focus-halo: rgba(226, 196, 166, 0.45);
+    --focus-ring: #56352D; --focus-halo: color-mix(in srgb, #E2C4A6 45%, transparent);
     --shadow-soft: 0 10px 30px rgba(42, 50, 68, 0.08); --shadow-pop: 0 18px 50px rgba(42, 50, 68, 0.16);
 
     /* system fonts only: Instrument Serif / Sans and JetBrains Mono are the app's; the page borrows the OS's */
@@ -99,61 +114,55 @@
     --ease-arrive: cubic-bezier(0.2, 0.7, 0.2, 1);
     --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
     --ease-mark: cubic-bezier(0.3, 0.9, 0.3, 1);
-    --bezel: #1C2230;
     color-scheme: light;
   }
-  /* DARK is re-weighed, not inverted: rail < canvas < surface, --edge instead of shadows, cream ink.
+  /* DARK is one night, re-weighed, not inverted: rail < canvas < surface, lit hairlines, cream ink.
+     It is the app's night, so the page and the app are one dark.
      The two blocks are byte-identical: the system's choice and the toggle's. */
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-    --canvas: #1A202C; --wash: rgba(226, 196, 166, 0.10);
-    --surface: #242C3C; --surface-2: #2C3547; --surface-3: #37425A; --out-bg: #0E1218;
-    --ink: #F0EAE0; --ink-2: #B4BAC6; --ink-3: #9CA3B2; --line: rgba(240, 234, 224, 0.14);
-    --edge: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    --rail: #10141C; --rail-2: #1A2030; --rail-fg: #F0EAE0; --rail-muted: #8E95A5;
-    --rail-active: rgba(226, 196, 166, 0.12); --rail-line: rgba(240, 234, 224, 0.08);
-    --crease: rgba(226, 196, 166, 0.55);
+    --canvas: #121826; --wash: rgba(226, 196, 166, 0.16);
+    --surface: #1A2131; --surface-2: #222A3C; --surface-3: #2A3244; --out-bg: #140F0E;
+    --ink: #F2E9DD; --ink-2: #C4BAAE; --ink-3: #9A948C; --line: rgba(226, 196, 166, 0.11);
+    --edge: inset 0 1px 0 rgba(226, 196, 166, 0.14);
+    --rail: #0C1019; --rail-2: #161C28; --rail-fg: #F2E9DD; --rail-muted: #A39D95;
+    --rail-active: rgba(226, 196, 166, 0.12); --rail-line: rgba(226, 196, 166, 0.08);
+    --crease: color-mix(in srgb, #E2C4A6 55%, transparent);
     --accent: #7A4B3E; --accent-hover: #8A5748; --accent-fg: #FFF8F1; --accent-ink: #CAA49B;
     --apricot-deep: #E2C4A6; --apricot-soft: rgba(226, 196, 166, 0.16);
     --select-wash: rgba(226, 196, 166, 0.12); --select-line: rgba(226, 196, 166, 0.38);
     --live-line: rgba(226, 196, 166, 0.35); --team-wash: rgba(226, 196, 166, 0.09);
     --pill-team-bg: rgba(226, 196, 166, 0.18); --pill-team-fg: #E2C4A6; --count-bg: #E2C4A6; --count-fg: #2A3244;
-    --star-on: #E2C4A6; --star-pre: #CFA782;
-    --gradient-brand: linear-gradient(135deg, #3A4661 0%, #7A4B3E 100%);
     --gate-stripe: linear-gradient(180deg, #E2C4A6 0%, #7A4B3E 100%); --grad-fg: #F8F2EA;
     --ok: #9BC88F; --ok-soft: rgba(155, 200, 143, 0.18); --ok-ink: #9BC88F;
     --warn: #E2B06A; --warn-soft: rgba(226, 176, 106, 0.18); --warn-ink: #E2B06A;
     --danger: #E2847A; --danger-soft: rgba(226, 132, 122, 0.18); --danger-ink: #E2847A;
     --info: #B4BAC6; --info-soft: rgba(180, 186, 198, 0.16); --info-ink: #B4BAC6;
-    --dot-idle: #9CA3B2;
-    --focus-ring: #F0EAE0;
-    --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.35); --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.5);
-    --bezel: #0F131B; --mark-disc: #2A3244;
+    --focus-ring: #F2E9DD;
+    --shadow-soft: 0 10px 30px rgba(20, 15, 14, 0.5); --shadow-pop: 0 18px 50px rgba(20, 15, 14, 0.65);
+    --mark-disc: #2A3244;
     color-scheme: dark;
   } }
   :root[data-theme="dark"] {
-    --canvas: #1A202C; --wash: rgba(226, 196, 166, 0.10);
-    --surface: #242C3C; --surface-2: #2C3547; --surface-3: #37425A; --out-bg: #0E1218;
-    --ink: #F0EAE0; --ink-2: #B4BAC6; --ink-3: #9CA3B2; --line: rgba(240, 234, 224, 0.14);
-    --edge: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    --rail: #10141C; --rail-2: #1A2030; --rail-fg: #F0EAE0; --rail-muted: #8E95A5;
-    --rail-active: rgba(226, 196, 166, 0.12); --rail-line: rgba(240, 234, 224, 0.08);
-    --crease: rgba(226, 196, 166, 0.55);
+    --canvas: #121826; --wash: rgba(226, 196, 166, 0.16);
+    --surface: #1A2131; --surface-2: #222A3C; --surface-3: #2A3244; --out-bg: #140F0E;
+    --ink: #F2E9DD; --ink-2: #C4BAAE; --ink-3: #9A948C; --line: rgba(226, 196, 166, 0.11);
+    --edge: inset 0 1px 0 rgba(226, 196, 166, 0.14);
+    --rail: #0C1019; --rail-2: #161C28; --rail-fg: #F2E9DD; --rail-muted: #A39D95;
+    --rail-active: rgba(226, 196, 166, 0.12); --rail-line: rgba(226, 196, 166, 0.08);
+    --crease: color-mix(in srgb, #E2C4A6 55%, transparent);
     --accent: #7A4B3E; --accent-hover: #8A5748; --accent-fg: #FFF8F1; --accent-ink: #CAA49B;
     --apricot-deep: #E2C4A6; --apricot-soft: rgba(226, 196, 166, 0.16);
     --select-wash: rgba(226, 196, 166, 0.12); --select-line: rgba(226, 196, 166, 0.38);
     --live-line: rgba(226, 196, 166, 0.35); --team-wash: rgba(226, 196, 166, 0.09);
     --pill-team-bg: rgba(226, 196, 166, 0.18); --pill-team-fg: #E2C4A6; --count-bg: #E2C4A6; --count-fg: #2A3244;
-    --star-on: #E2C4A6; --star-pre: #CFA782;
-    --gradient-brand: linear-gradient(135deg, #3A4661 0%, #7A4B3E 100%);
     --gate-stripe: linear-gradient(180deg, #E2C4A6 0%, #7A4B3E 100%); --grad-fg: #F8F2EA;
     --ok: #9BC88F; --ok-soft: rgba(155, 200, 143, 0.18); --ok-ink: #9BC88F;
     --warn: #E2B06A; --warn-soft: rgba(226, 176, 106, 0.18); --warn-ink: #E2B06A;
     --danger: #E2847A; --danger-soft: rgba(226, 132, 122, 0.18); --danger-ink: #E2847A;
     --info: #B4BAC6; --info-soft: rgba(180, 186, 198, 0.16); --info-ink: #B4BAC6;
-    --dot-idle: #9CA3B2;
-    --focus-ring: #F0EAE0;
-    --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.35); --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.5);
-    --bezel: #0F131B; --mark-disc: #2A3244;
+    --focus-ring: #F2E9DD;
+    --shadow-soft: 0 10px 30px rgba(20, 15, 14, 0.5); --shadow-pop: 0 18px 50px rgba(20, 15, 14, 0.65);
+    --mark-disc: #2A3244;
     color-scheme: dark;
   }
   /* on the brand gradient the hand is apricot with navy ink (chocolate vanishes on navy→chocolate) */
@@ -178,14 +187,14 @@
   .kicker::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--apricot-deep); }
   :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); box-shadow: 0 0 0 6px var(--focus-halo); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .wrap { width: min(1160px, 100%); margin: 0 auto; padding: 0 32px; }
+  .wrap { --gutter: 32px; width: min(1160px, 100%); margin: 0 auto; padding: 0 var(--gutter); }
   section { padding: 88px 0; }
   section + section { border-top: 1px solid var(--line); }
   .lede { font-size: 18px; line-height: 1.55; color: var(--ink-2); max-width: 560px; }
   .lede b { color: var(--ink); font-weight: 500; }
 
   /* buttons: the hand is a verb. Chocolate fills the one primary; everything else is quiet. */
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 500 14px var(--font); cursor: pointer; text-decoration: none; box-shadow: var(--edge); transition: background var(--t-fast) ease, box-shadow var(--t) ease, transform var(--t-fast) var(--ease-move); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 500 14px var(--font); white-space: nowrap; cursor: pointer; text-decoration: none; box-shadow: var(--edge); transition: background var(--t-fast) ease, box-shadow var(--t) ease, transform var(--t-fast) var(--ease-move); }
   .btn:hover { background: var(--surface-2); box-shadow: var(--shadow-soft), var(--edge); text-decoration: none; }
   .btn:active { transform: translateY(1px) scale(.99); }
   .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
@@ -195,6 +204,10 @@
   .btn.lg { min-height: 48px; padding: 0 24px; font-size: 15px; }
   .btn.ghost { background: transparent; }
   .btn .mark { width: 20px; height: 20px; margin-left: -4px; }
+  /* a control drawn inside a figure: the product's button as a picture, nothing to press */
+  .btn.drawn { cursor: default; pointer-events: none; }
+  .btn.drawn .mono { font-size: 13.5px; }
+  .btn.drawn.deny { color: var(--danger-ink); border-color: transparent; box-shadow: none; }
 
   /* pills: the dot carries the colour, the word stays ink */
   .pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--radius-full); font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; background: var(--surface-3); color: var(--ink-2); white-space: nowrap; }
@@ -204,8 +217,12 @@
   .pill.risk { font-family: var(--mono); font-weight: 500; letter-spacing: 0; }
   .pill.risk.read { background: var(--surface-3); color: var(--ink-2); }
   .pill.risk.write { background: var(--apricot-soft); color: var(--ink); }
-  .pill.risk.exec { background: rgba(42, 50, 68, 0.12); color: var(--ink); }
+  /* an exec risk word keeps its ground at night: ink at 10 %, navy by day and cream by night */
+  .pill.risk.exec { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
   .pill.risk.irreversible { background: var(--danger-soft); color: var(--danger-ink); }
+  /* at night the danger word is lifted toward the ink, so 11.5 px of it clears 4.5 : 1 on its own wash */
+  :root[data-theme="dark"] .pill.risk.irreversible { color: color-mix(in srgb, var(--danger-ink) 60%, var(--ink)); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pill.risk.irreversible { color: color-mix(in srgb, var(--danger-ink) 60%, var(--ink)); } }
   .pill.status { color: var(--ink); font-weight: 500; }
   .pill.status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dot-idle); }
   .pill.status.running { background: var(--ok-soft); } .pill.status.running::before { background: var(--ok); }
@@ -240,8 +257,22 @@
   .votes { display: flex; flex-direction: column; gap: 6px; }
   .votes .vote { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 10px; font: var(--t-caption); color: var(--ink-2); }
   .votes .vote .who { font: var(--t-name-sm); color: var(--ink); }
-  .stars { display: inline-flex; gap: 2px; font-family: var(--mono); font-size: 12.5px; color: var(--ink-3); }
-  .stars b { color: var(--star-on); font-weight: 500; letter-spacing: 1px; }
+  .votes .vote .waits { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+  .votes .vote .rated { min-width: 124px; }
+  .votes .vote .waits::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--apricot-deep); }
+  /* a rating someone gave: the app's dial at its small cut (36 × 28), the number in mono, the stop's word in serif.
+     The rim is the frame's ink, the fill the pulse's deep step, the hand the one chocolate; the notch is the rule's bar. */
+  .rated { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .rated .n { font: var(--t-mono-sm); color: var(--ink); }
+  .rated .w { font-family: var(--serif); font-style: italic; font-size: 15px; color: var(--ok-ink); }
+  .dial-glyph { display: block; width: 36px; height: 28px; flex: none; overflow: visible; }
+  .dial-glyph path, .dial-glyph line { fill: none; stroke-linecap: round; }
+  .dial-glyph .rim { stroke: color-mix(in srgb, var(--ink) 16%, transparent); stroke-width: 1.5; }
+  .dial-glyph .fill { stroke: var(--apricot-deep); stroke-width: 3; }
+  .dial-glyph .notch { stroke: var(--ink); stroke-width: 1; }
+  .dial-glyph .pointer { stroke: var(--accent); stroke-width: 1.5; }
+  .dial-glyph .knob { fill: var(--accent); }
+  .dial-glyph.waiting .rim { stroke-dasharray: 2 4; }
 
   /* ============================ THE MARK ============================ */
   .mark { flex: none; overflow: visible; display: block; }
@@ -258,9 +289,9 @@
   .nav .brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--serif); font-size: 24px; color: var(--ink); }
   .nav .brand .mark { width: 28px; height: 28px; }
   .nav .links { display: flex; gap: 20px; margin-left: 8px; font: var(--t-ui); }
-  .nav .links a { color: var(--ink-2); } .nav .links a:hover { color: var(--ink); text-decoration: none; }
+  .nav .links a { color: var(--ink-2); white-space: nowrap; } .nav .links a:hover { color: var(--ink); text-decoration: none; }
   .nav .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-  .nav .gh { font: var(--t-ui); color: var(--ink-2); padding: 0 10px; }
+  .nav .gh { font: var(--t-ui); color: var(--ink-2); padding: 0 10px; white-space: nowrap; }
   .toggle { width: 40px; height: 40px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--edge); }
   .toggle:hover { background: var(--surface-2); color: var(--ink); }
   .toggle svg { width: 18px; height: 18px; }
@@ -269,7 +300,8 @@
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .toggle .sun { display: none; } :root:not([data-theme="light"]) .toggle .moon { display: block; } }
 
   /* ============================ HERO ============================ */
-  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding: 56px 0 80px; }
+  /* the hero is a .wrap: it sets its top and bottom only, so the side gutter stays the page's */
+  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding-top: 56px; padding-bottom: 80px; }
   .hero h1 { font-size: 68px; line-height: 1.02; letter-spacing: -0.015em; margin: 18px 0 22px; }
   .hero h1 em { color: var(--accent-ink); }
   .hero .ctas { display: flex; gap: 12px; align-items: center; margin: 30px 0 18px; flex-wrap: wrap; }
@@ -360,8 +392,31 @@
   .stream .present { display: flex; align-items: center; gap: 10px; font: var(--t-caption); color: var(--ink-2); padding-top: 4px; border-top: 1px solid var(--line); }
   .stream .present .serif { color: var(--ink); font-size: 15px; }
 
-  /* the council: individual answers as column cards, stances as words, the synthesis as a plan with owners */
+  /* the council room: the table over the rounds. On the table the models sit on a ring with the chair at twelve
+     and their people beside them; a word is an arc to the chair's plan in the centre, ended by its stance (a dot
+     agrees, a hollow dot adds, a dashed arc with a cross differs), and a dissent opens the ring at its seat.
+     Under it the rounds: each answer a card, stances as words, the synthesis as a plan with owners. */
   .council { display: flex; flex-direction: column; gap: 18px; }
+  .council figcaption { font: var(--t-caption); color: var(--ink-3); }
+  .ctable { display: block; width: 100%; max-width: 440px; height: auto; margin: 0 auto; overflow: visible; }
+  .ctable .ring { fill: none; stroke: color-mix(in srgb, var(--ink) 72%, transparent); stroke-width: 3; stroke-linecap: round; }
+  .ctable .said { fill: none; stroke: color-mix(in srgb, var(--ink) 50%, transparent); stroke-width: 1.5; stroke-linecap: round; }
+  .ctable .said.differs { stroke-dasharray: 3 4; }
+  .ctable .end { fill: color-mix(in srgb, var(--ink) 62%, var(--canvas)); }
+  .ctable .end.adds { fill: var(--canvas); stroke: color-mix(in srgb, var(--ink) 62%, var(--canvas)); stroke-width: 1.5; }
+  .ctable .seat { fill: url(#seat-ground); stroke: var(--select-line); stroke-width: 1; }
+  .ctable .seat-dot { fill: var(--apricot); }
+  .ctable .person circle { fill: var(--surface-3); stroke: var(--canvas); stroke-width: 2; }
+  .ctable .person text { font: 500 10px var(--font); fill: var(--ink); text-anchor: middle; }
+  .ctable .plan-disc { fill: var(--apricot); }
+  .ctable .plan-name { font: 400 18px var(--serif); fill: var(--count-fg); text-anchor: middle; }
+  .ctable .plan-n { font: 400 10px var(--mono); fill: var(--count-fg); text-anchor: middle; }
+  .ctable .stepn circle { fill: none; stroke: var(--count-fg); stroke-width: 1; }
+  .ctable .stepn text { font: 400 9px var(--mono); fill: var(--count-fg); text-anchor: middle; }
+  .ctable .name { font: 400 16px var(--serif); fill: var(--ink); }
+  .ctable .word { font: 500 11px var(--mono); letter-spacing: 0.08em; fill: var(--ink-2); }
+  .ctable .word.dissents { fill: var(--warn-ink); }
+  .ctable .mid { text-anchor: middle; } .ctable .to-end { text-anchor: end; }
   .rounds { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font: var(--t-mono-sm); color: var(--ink-3); }
   .rounds span { padding: 3px 9px; border: 1px solid var(--line); border-radius: var(--radius-full); color: var(--ink-2); }
   .rounds span.on { background: var(--apricot-soft); border-color: var(--select-line); color: var(--ink); }
@@ -378,7 +433,7 @@
   .synth .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .synth .head .rule { margin-left: auto; font: var(--t-mono-sm); color: var(--ink-3); }
   .synth .dissent { display: flex; gap: 10px; align-items: flex-start; font: var(--t-caption); color: var(--ink-2); padding: 10px 12px; background: var(--warn-soft); border-radius: var(--radius); }
-  .synth .dissent b { font: var(--t-name-sm); color: var(--ink); }
+  .synth .dissent b { font: var(--t-name-sm); color: var(--ink); white-space: nowrap; }
 
   /* the plan card: a ledger of steps with estimates, owners and risk */
   .plan { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; position: relative; overflow: hidden; }
@@ -402,7 +457,8 @@
   .ratings { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); font: var(--t-caption); color: var(--ink-2); }
   .ratings .r { display: inline-flex; align-items: center; gap: 6px; }
   .ratings .r .who { font: var(--t-name-sm); color: var(--ink); }
-  .ratings .verdict { margin-left: auto; font-family: var(--serif); font-style: italic; font-size: 15px; color: var(--ok-ink); }
+  .ratings .verdict { margin-left: auto; font: var(--t-mono-sm); color: var(--ink-2); }
+  .ratings .verdict em { font-family: var(--serif); font-size: 15px; color: var(--ok-ink); }
   .gatecol { display: flex; flex-direction: column; gap: 16px; }
   .shipped { display: flex; align-items: center; gap: 10px; font: var(--t-name-sm); color: var(--ink); padding: 0 6px; }
   .shipped .mark { width: 24px; height: 24px; }
@@ -443,7 +499,8 @@
 
   /* ============================ FOOTER ============================ */
   footer { border-top: 1px solid var(--line); padding: 40px 0 48px; }
-  footer .wrap { display: grid; grid-template-columns: 1fr auto; gap: 24px 48px; align-items: start; }
+  /* the tagline keeps a readable measure: the links take what is left and wrap */
+  footer .wrap { display: grid; grid-template-columns: minmax(280px, 1fr) auto; gap: 24px 48px; align-items: start; }
   footer .brand { display: flex; align-items: center; gap: 10px; font-family: var(--serif); font-size: 20px; }
   footer .brand .mark { width: 24px; height: 24px; }
   footer .tag { font: var(--t-caption); color: var(--ink-2); margin-top: 8px; max-width: 480px; }
@@ -462,20 +519,28 @@
     .editions { grid-template-columns: 1fr; }
     .edition .who { min-height: 0; }
   }
+  @media (max-width: 900px) {
+    /* the section links leave the top row for one of their own under it; it scrolls sideways when it must,
+       out to the page's edges, so every section is one touch from the top on a phone */
+    .nav { flex-wrap: wrap; height: auto; padding-top: 18px; row-gap: 2px; }
+    .nav .links { order: 3; flex: 0 0 calc(100% + 2 * var(--gutter)); margin: 0 calc(-1 * var(--gutter)); padding: 4px var(--gutter); gap: 22px; overflow-x: auto; scrollbar-width: none; }
+    .nav .links::-webkit-scrollbar { display: none; }
+    .nav .links a { padding: 10px 0; }
+    footer .wrap { grid-template-columns: 1fr; }
+    footer .links { justify-content: flex-start; }
+  }
   @media (max-width: 760px) {
-    .nav .links { display: none; }
-    .nav .gh { display: none; }
     .stage .ring { height: auto; padding: 18px 0 8px; gap: 16px; }
     .stage .ring .mark { width: 168px; height: 168px; }
     .stage .legends { position: static; order: 2; display: flex; justify-content: space-between; width: 100%; padding: 0 6px; }
     .stage .legend { position: static; transform: none; }
     section { padding: 64px 0; }
-    footer .wrap { grid-template-columns: 1fr; }
-    footer .links { justify-content: flex-start; }
   }
   @media (max-width: 480px) {
-    .wrap { padding: 0 16px; }
-    .nav { height: 64px; gap: 12px; }
+    .wrap { --gutter: 16px; }
+    .nav { gap: 12px; padding-top: 12px; }
+    .nav .gh { display: none; }
+    .nav .links { gap: 14px; }
     .hero { padding-top: 16px; padding-bottom: 56px; }
     .hero h1 { font-size: 40px; line-height: 1.05; }
     .lede { font-size: 16.5px; }
@@ -497,7 +562,8 @@
     .pstep .est { grid-row: 2; grid-column: 2; justify-self: end; align-self: center; }
     .msg .meta .turn { flex-basis: 100%; margin-left: 38px; }
     .stream .handoff { flex-wrap: wrap; } .stream .handoff .brief { margin-left: 0; flex-basis: 100%; }
-    .notice .actions .btn { flex: 1 1 auto; }
+    .notice .actions .btn:not(.drawn) { flex: 1 1 auto; }
+    .ratings .verdict { margin-left: 0; flex-basis: 100%; }
     .wsrow { grid-template-columns: 1fr; gap: 6px; }
     .wsrow > :last-child { justify-self: start; }
     .ws .head .rule { margin-left: 0; flex-basis: 100%; }
@@ -519,6 +585,11 @@
       <path class="arc b" d="M48 76 A28 28 0 0 1 48 20" style="stroke:var(--mark-arc-b, #E2C4A6)" stroke-width="10" fill="none" stroke-linecap="round"/>
       <circle class="dot" cx="48" cy="48" r="7" style="fill:var(--mark-dot, #E2C4A6)"/>
     </symbol>
+    <!-- the ground of a model's seat at the council table: the brand's gradient, as the app's agent avatar wears it -->
+    <linearGradient id="seat-ground" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" style="stop-color:var(--blues, #2A3244)"/>
+      <stop offset="1" style="stop-color:var(--fondant, #56352D)"/>
+    </linearGradient>
     <symbol id="mark-small" viewBox="0 0 96 96">
       <circle class="disc" cx="48" cy="48" r="48" style="fill:var(--mark-disc, #2A3244)"/>
       <path class="arc a" d="M48 19 A29 29 0 0 1 48 77" style="stroke:var(--mark-arc-a, #56352D)" stroke-width="13" fill="none" stroke-linecap="round"/>
@@ -542,8 +613,7 @@
       <a href="#editions">Editions</a>
     </div>
     <div class="right">
-      <!-- GitHub: replace the href when the repository is public -->
-      <a class="gh" href="#github">GitHub</a>
+      <a class="gh" href="https://github.com/raghavked/tech">GitHub</a>
       <button class="toggle" id="theme" type="button" aria-pressed="false" aria-label="Switch to the dark theme">
         <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
@@ -661,12 +731,40 @@
         <h2>A team's models, <em>deliberating.</em></h2>
         <p class="lede">Every member brings a model of their own: a person's agent, a manager's agent, a team's shared agent. A council convenes several of them on one task so they deliberate the way a good team does. Each answers alone first; then they discuss as a group; then a chair writes the plan the team rates; then the work is split among the members' agents, who report back into the same room.</p>
         <p class="lede">People sit in the room throughout. They brief, interject, instruct one model in private, rate and decide. A council gives a team several perspectives it chose itself, a record of who argued what, and a plan with named owners, every word and token in a replayable log.</p>
-        <a class="more" href="#editions">Convene one from any group →</a>
+        <a class="more" href="/app/">Convene one from any group →</a>
       </div>
 
       <figure class="council" aria-label="A council on proration">
+        <svg class="ctable" viewBox="0 -8 360 244" role="img" aria-label="The council as a table. Three models sit on a ring around the chair's plan of three steps: Payments' agent chairs and adds, Ana's agent agrees with Ana beside it, and Bo's agent dissents with Bo beside it, which opens the ring at its seat.">
+          <path class="ring" d="M208.4 50.5 A92 92 0 0 1 271.8 144.4"/>
+          <path class="ring" d="M223.2 219.2 A92 92 0 0 1 136.8 219.2"/>
+          <path class="ring" d="M90 157.1 A92 92 0 0 1 151.6 50.5"/>
+          <path class="said" d="M176 64 Q172 76 179 84"/>
+          <path class="said" d="M114 176 Q120 164 133 163.5"/>
+          <path class="said differs" d="M246 176 Q240 164 228 163.5"/>
+          <circle class="plan-disc" cx="180" cy="138" r="50"/>
+          <circle class="end adds" cx="179.5" cy="87" r="2.5"/>
+          <circle class="end" cx="135" cy="163.5" r="2.5"/>
+          <path class="said" d="M221.5 161 l5 5 M226.5 161 l-5 5"/>
+          <text class="plan-name" x="180" y="136">The plan</text>
+          <text class="plan-n" x="180" y="151">3 steps</text>
+          <g class="stepn"><circle cx="146.2" cy="157.5" r="7"/><text x="146.2" y="160.6">1</text></g>
+          <g class="stepn"><circle cx="213.8" cy="157.5" r="7"/><text x="213.8" y="160.6">2</text></g>
+          <g class="stepn"><circle cx="180" cy="103" r="7"/><text x="180" y="106.1">3</text></g>
+          <rect class="seat" x="166" y="34" width="28" height="28" rx="9"/><circle class="seat-dot" cx="180" cy="48" r="4"/>
+          <rect class="seat" x="86.3" y="170" width="28" height="28" rx="9"/><circle class="seat-dot" cx="100.3" cy="184" r="4"/>
+          <rect class="seat" x="245.7" y="170" width="28" height="28" rx="9"/><circle class="seat-dot" cx="259.7" cy="184" r="4"/>
+          <g class="person"><circle cx="117.3" cy="208" r="10"/><text x="117.3" y="211.5">A</text></g>
+          <g class="person"><circle cx="242.7" cy="208" r="10"/><text x="242.7" y="211.5">B</text></g>
+          <text class="word mid" x="180" y="2">CHAIR · ADDS</text>
+          <text class="name mid" x="180" y="21">Payments' agent</text>
+          <text class="name to-end" x="78" y="182">Ana's agent</text>
+          <text class="word to-end" x="78" y="197">AGREES</text>
+          <text class="name" x="282" y="182">Bo's agent</text>
+          <text class="word dissents" x="282" y="197">DISSENTS</text>
+        </svg>
         <div class="rounds">
-          <span>individual</span><i>→</i><span class="on">discussion 1 of 1</span><i>→</i><span>synthesis</span><i>→</i><span>vote</span>
+          <span>individual</span><i>→</i><span>discussion 1 of 1</span><i>→</i><span>synthesis</span><i>→</i><span class="on">vote</span>
         </div>
         <div class="answers">
           <div class="card answer">
@@ -694,6 +792,7 @@
           </div>
           <div class="dissent"><b>Bo's agent</b><span>dissents: per-second proration matches the meter today; by-day is a product decision the council recorded, not a technical one.</span></div>
         </div>
+        <figcaption>The council room: the table, and under it the rounds as they were said.</figcaption>
       </figure>
     </div>
   </section>
@@ -706,7 +805,7 @@
         <h2>Nothing is built before the team has rated the plan. Nothing ships before the people who will live with it <em>have rated the release.</em></h2>
         <p class="lede">A session proposes its steps with token estimates before it may change anything. The team rates the plan one to five, the kernel approves it in the fold, and each step records what it actually cost. Token spend is planned, not discovered.</p>
         <p class="lede">A push or a deploy is a release gate. It waits until enough raters approve it with a high enough average, and the raters are the people who consume the code, not only the person who prompted it. Every approval is bound to the hash of the exact call.</p>
-        <a class="more" href="#editions">Policy per project, team or org →</a>
+        <a class="more" href="#editions">Policy is set per project today →</a>
       </div>
 
       <div class="gatecol">
@@ -723,25 +822,25 @@
             <div class="n"><span>14.3k of 40k · est. 20.5k</span><span>soft budget · nothing stops at 100 %</span></div>
           </div>
           <div class="ratings">
-            <span class="r"><span class="who">Ana</span><span class="stars"><b>★★★★</b>☆</span></span>
-            <span class="r"><span class="who">Cy</span><span class="stars"><b>★★★★★</b></span></span>
-            <span class="verdict">Approved in the fold · avg 4.5</span>
+            <span class="r"><span class="who">Ana</span> <span class="rated"><svg class="dial-glyph" viewBox="0 0 36 28" aria-hidden="true"><path class="rim" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5"/><path class="fill" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5" pathLength="240" stroke-dasharray="180 240"/><line class="notch" x1="18" y1="7.5" x2="18" y2="2.5"/><line class="pointer" x1="18" y1="12.5" x2="18" y2="7.5" transform="rotate(60 18 16)"/><circle class="knob" cx="18" cy="16" r="3"/></svg> <span class="n">4 of 5</span> <span class="w">Good</span></span></span>
+            <span class="r"><span class="who">Cy</span> <span class="rated"><svg class="dial-glyph" viewBox="0 0 36 28" aria-hidden="true"><path class="rim" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5"/><path class="fill" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5" pathLength="240" stroke-dasharray="240 240"/><line class="notch" x1="18" y1="7.5" x2="18" y2="2.5"/><line class="pointer" x1="18" y1="12.5" x2="18" y2="7.5" transform="rotate(120 18 16)"/><circle class="knob" cx="18" cy="16" r="3"/></svg> <span class="n">5 of 5</span> <span class="w">Ship it</span></span></span>
+            <span class="verdict">2 of 2 ratings · 4.5 average · <em>approved</em></span>
           </div>
         </figure>
 
         <figure class="notice gate" aria-label="A release gate">
           <span class="kind">Release gate · step 4 of 4</span>
-          <p class="say">Push <em>pdf-layout</em> to main waits for two ratings at 4+.</p>
-          <div class="command"><span>git push origin pdf-layout</span><span class="pill risk irreversible">irreversible</span></div>
-          <p class="rule">The gate is held by the people who consume the Billing page: Ana and Cy rate; Bo's approve without a rating is a voice, not a vote.</p>
+          <p class="say">The agent wants to migrate <em>stored invoices.</em> It waits for two ratings at 4 or above.</p>
+          <div class="command"><span>pnpm billing:migrate --apply</span><span class="pill risk irreversible">irreversible</span></div>
+          <p class="rule">The gate is held by the people who consume the Billing page. Ana and Cy rate it; it opens when two ratings average 4 or above, and a deny holds it.</p>
           <div class="votes">
-            <div class="vote"><span class="avatar" aria-hidden="true">A</span><span><span class="who">Ana</span> rated <span class="stars"><b>★★★★</b>☆</span></span><span class="mono">09:52</span></div>
-            <div class="vote"><span class="avatar" aria-hidden="true">B</span><span><span class="who">Bo</span> approves, unrated</span><span class="mono">09:54</span></div>
+            <div class="vote"><span class="avatar" aria-hidden="true">A</span><span><span class="who">Ana</span> approved</span> <span class="rated"><svg class="dial-glyph" viewBox="0 0 36 28" aria-hidden="true"><path class="rim" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5"/><path class="fill" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5" pathLength="240" stroke-dasharray="180 240"/><line class="notch" x1="25.36" y1="11.75" x2="29.69" y2="9.25"/><line class="pointer" x1="18" y1="12.5" x2="18" y2="7.5" transform="rotate(60 18 16)"/><circle class="knob" cx="18" cy="16" r="3"/></svg> <span class="n">4 of 5</span> <span class="w">Good</span></span></div>
+            <div class="vote"><span class="avatar" aria-hidden="true">C</span><span><span class="who">Cy</span> <span class="waits">rating now</span></span> <span class="rated"><svg class="dial-glyph waiting" viewBox="0 0 36 28" aria-hidden="true"><path class="rim" d="M8.47 21.5 A11 11 0 1 1 27.53 21.5"/><line class="notch" x1="25.36" y1="11.75" x2="29.69" y2="9.25"/></svg></span></div>
           </div>
-          <div class="quorum"><i class="on"></i><i class="next"></i><span class="n">1 of 2 at 4+ · avg 4.0</span></div>
-          <div class="actions">
-            <a class="btn primary" href="#editions">Approve with 4</a>
-            <a class="btn ghost" href="#editions">Ask for a revision</a>
+          <div class="quorum"><i class="on"></i><i class="next"></i><span class="n">1 of 2 raters · 4 average</span></div>
+          <div class="actions" aria-hidden="true">
+            <span class="btn primary drawn">Approve with <span class="mono">4</span></span>
+            <span class="btn ghost drawn deny">Deny</span>
           </div>
         </figure>
         <div class="shipped">
@@ -811,7 +910,7 @@
             <dt>Surfaces</dt><dd>Web, CLI, desktop</dd>
             <dt>Evidence</dt><dd><code>henosis report</code>, exports as markdown</dd>
           </dl>
-          <div class="price"><b>Free, self-hosted</b><a class="btn primary" href="#github">Run it on one server</a></div>
+          <div class="price"><b>Free, self-hosted</b><a class="btn primary" href="https://github.com/raghavked/tech#quickstart-five-minutes-no-network">Run it on one server</a></div>
         </div>
         <div class="card edition team">
           <div class="head"><h3>Team</h3><span class="pill status awaiting">in part</span></div>
@@ -819,12 +918,12 @@
           <dl>
             <dt>Server</dt><dd>A hosted workspace per company, built. Or one process per org on Postgres; <code>henosis migrate</code> proves the copy by head hash</dd>
             <dt>Identity</dt><dd>Single sign-on with roles from the directory, or an emailed code and invitations by link</dd>
-            <dt>Policy</dt><dd>Per team with project overrides</dd>
-            <dt>Models</dt><dd>A key per workspace, built: your own, sealed on the server. Budgets per project</dd>
-            <dt>Surfaces</dt><dd>Web, CLI, desktop, mobile, Slack</dd>
-            <dt>Evidence</dt><dd>The audit view, exports per session</dd>
+            <dt>Policy</dt><dd>Per project today; per team with project overrides, owed</dd>
+            <dt>Models</dt><dd>A key per workspace, built: your own, sealed on the server. Budgets per project, built; a key per team, owed</dd>
+            <dt>Surfaces</dt><dd>Web, CLI, desktop, Slack and the pull request adapter, built; the mobile shell, not yet in the stores</dd>
+            <dt>Evidence</dt><dd>Exports per session, built; the audit view, owed</dd>
           </dl>
-          <div class="price"><b>Per active session-hour, plus approver seats</b><a class="btn primary" href="#github">Talk to us</a></div>
+          <div class="price"><b>Per active session-hour, plus approver seats</b><a class="btn primary" href="https://github.com/raghavked/tech/issues/new?title=Henosis%20for%20our%20team">Talk to us</a></div>
         </div>
         <div class="card edition enterprise">
           <div class="head"><h3>Enterprise</h3><span class="pill solo">designed · roadmap</span></div>
@@ -834,10 +933,10 @@
             <dt>Identity</dt><dd>SSO, SCIM provisioning, device trust, per-event signatures</dd>
             <dt>Policy</dt><dd>Org policy packs with team and project overrides; approval rules as code</dd>
             <dt>Models</dt><dd>A credential broker, per-participant grants, routing and spend limits</dd>
-            <dt>Surfaces</dt><dd>All, plus the PR adapter and a harness SDK</dd>
+            <dt>Surfaces</dt><dd>All, plus a harness SDK</dd>
             <dt>Evidence</dt><dd>PROV and in-toto exports, SIEM streams, data residency</dd>
           </dl>
-          <div class="price"><b>Platform fee plus usage, a signed agreement</b><a class="btn ghost" href="#github">Read the editions</a></div>
+          <div class="price"><b>Platform fee plus usage, a signed agreement</b><a class="btn ghost" href="https://github.com/raghavked/tech/blob/HEAD/docs/18_editions.md">Read the editions</a></div>
         </div>
       </div>
       <p class="editions-foot">A startup that grows into a company should not change tools when it adds its first compliance officer, and a platform team should be able to try Henosis on one squad with one server before it signs anything. Nothing in the kernel differs between editions; the logs are portable between them.</p>
@@ -852,22 +951,21 @@
         <svg class="mark" viewBox="0 0 96 96" aria-hidden="true"><use href="#mark-small"/></svg>
         <span>Henosis</span>
       </div>
-      <p class="tag">ἕνωσις: union, becoming one. The shared, living session for a team's long-running agents, where agents are members of the team. Kernel and protocol open.</p>
+      <p class="tag">ἕνωσις: union, becoming one. The shared, living session for a team's long-running agents, where agents are members of the team.</p>
     </div>
     <div class="links">
-      <!-- GitHub: replace the href when the repository is public -->
-      <a id="github" href="#github" aria-label="GitHub, link to come">
+      <a href="https://github.com/raghavked/tech">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.84c.85 0 1.71.11 2.51.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
         GitHub
       </a>
-      <a href="#top">Thesis</a>
+      <a href="https://github.com/raghavked/tech/blob/HEAD/docs/00_thesis_one_pager.md">Thesis</a>
       <a href="#session">Session</a>
       <a href="#council">Council</a>
       <a href="#plan">Plan first</a>
       <a href="#workspace">Workspace</a>
       <a href="#editions">Editions</a>
     </div>
-    <p class="fine"><span>Phase 0. A workspace runs the demo model until an admin connects its key. Self-hosted, the server starts with the scripted model and a dev token.</span><span>Licence not yet chosen; all rights reserved.</span></p>
+    <p class="fine"><span>Pre-release. A workspace runs the demo model until an admin connects its key. Self-hosted, the server starts with the scripted model and a dev token.</span><span>Licence not yet chosen; all rights reserved.</span></p>
   </div>
 </footer>
 </body>

@@ -220,8 +220,7 @@ load the same built client, add a tray and native push, and open deep links of t
 
 ## What is not here yet
 
-Multi-process hosting, per-event signatures (sign-in is OIDC; see `07`), a GitHub adapter,
-LLM-assisted merge of context, Merkle inclusion proofs for observers, compaction of long
-session logs, semantic overlap detection for claims, adapters for third-party harnesses, and
-the host that runs a council's rounds (`19_council.md`). All are on the roadmap with the
-reasoning in `06_roadmap.md`.
+Multi-process hosting, per-event signatures (sign-in is OIDC; see `07`), LLM-assisted merge
+of context, Merkle inclusion proofs for observers, compaction of long session logs, semantic
+overlap detection for claims, and adapters for third-party harnesses. All are on the roadmap
+with the reasoning in `06_roadmap.md`.

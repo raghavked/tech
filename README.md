@@ -20,7 +20,7 @@ and a folder for the first team, an identity provider, a database and sharded se
 for the large one, the same kernel and the same product in between. The editions and what
 scales between them are in [`docs/18_editions.md`](docs/18_editions.md).
 
-Three layers, all event-sourced, all replayable:
+Four layers, all event-sourced, all replayable:
 
 - **Session**: one agent, many humans. Arbitrated steering, approvals with quorum, fork and
   merge, handoff with a computed brief. [`docs/05_kernel_design.md`](docs/05_kernel_design.md)
@@ -43,7 +43,7 @@ Claude on the web, Claude Desktop and Claude mobile are one product. Brand and m
 [`design/`](design/) and [`docs/12_brand.md`](docs/12_brand.md). Business docs start at the
 [one-pager](docs/00_thesis_one_pager.md).
 
-> Phase 0. `henosis serve` starts with dev-server authentication and the scripted model. The
+> Pre-release. `henosis serve` starts with dev-server authentication and the scripted model. The
 > one hosted deployment (landing page, app at `/app/`, server as a Vercel Function on
 > Supabase) gives each company its own workspace and runs on the key that workspace brings;
 > it is described in `docs/20_hosting.md`. See `docs/07_security_and_compliance.md` before
@@ -116,7 +116,7 @@ Environment the server reads:
 | Variable | Purpose |
 |---|---|
 | `ANTHROPIC_API_KEY` | `henosis serve` only: the operator's own key for `--model claude`. The hosted function does not read it; there each workspace connects its own key in Settings |
-| `HENOSIS_OFFLINE=1` | blocks every provider call, a workspace's key included; tests and e2e set it. `0`, `false` and `no` mean off for workspace keys; `--model claude` on the operator's key wants it unset |
+| `HENOSIS_OFFLINE=1` | blocks every provider call, the operator's key and a workspace's key alike; tests and e2e set it. Unset, empty, `0`, `false` and `no` mean off |
 | `HENOSIS_KEYS_SECRET` | the secret that seals the model key each workspace connects (16 characters or more). Unset with a folder store, `henosis serve` keeps a random one beside the store in `keys.secret`; unset with Postgres or in the hosted function, no key can be connected |
 | `HENOSIS_TENANCY` | `shared` (the default for `henosis serve`): one company's server, as before. `workspaces` (the default for the hosted function under `HENOSIS_AUTH=supabase`): each company makes its own workspace and sees only that |
 | `HENOSIS_TOKEN` | dev mode: the shared token every `join` must carry (same as `--token`) |
@@ -194,14 +194,18 @@ apps/web            the product: React client that folds the same events as the 
 apps/desktop        Tauri 2 shell around the web client: tray, native notifications, deep
                     links (henosis://), auto-update (docs/16_desktop_release.md)
 apps/mobile         Capacitor shell around the web client with native push
+api/                the hosted server: one Vercel Function (server.ts) in front of packages/server
 design/             brand tokens, logo, static mockups of every surface
-site/               the public landing page: one self-contained index.html, served static
-scripts/            e2e.sh and the scripted websocket clients it drives
+site/               the public landing page: one self-contained index.html with its card and
+                    icon, served static
+scripts/            e2e.sh and the scripted websocket clients it drives; vercel-build.sh, the
+                    hosted build; live-check.mjs, which proves a deployment; perf.mjs and
+                    perf-l7.mjs, the measurements; desktop-release-notes.mjs;
+                    supabase-setup.sql
 docs/               thesis, market, landscape, product spec, architecture, kernel design,
                     roadmap, security, business model, threat model, sources, open questions,
                     brand, fleet, memory, copy, desktop release, performance, editions,
-                    council; docs/research/
-                    holds the deep-tech memos
+                    council, hosting; docs/research/ holds the deep-tech memos
 ```
 
 ## Development
@@ -215,5 +219,5 @@ Tests and e2e run offline. CI runs the same pipeline on every push.
 
 ## Status and licence
 
-Phase 0 complete; see `docs/06_roadmap.md`. Licence not yet chosen; all rights reserved until
-the founder decides.
+Phases 0 and 0.5 are complete and phase 0.75 is in progress; see `docs/06_roadmap.md`.
+Licence not yet chosen; all rights reserved until the founder decides.

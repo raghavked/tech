@@ -1,10 +1,10 @@
 # Copy: the words in the interface
 
-Every user-facing string of the web app lives in `apps/web/src/copy.ts`, grouped by surface
-(shell, account, home, session, stream, plan, steps, approval, composer, panel, replay,
-details, usage, project, memory, viz, team, chat, teamLook, the approvals, memory and inbox
-pages, branches, queue, inbox, palette, search, sheet, toast, notify) plus the five status
-words. Views import `copy` and carry no literal of their own.
+Every user-facing string of the web app lives in `apps/web/src/copy.ts`, grouped by surface:
+one group per surface, named after it, from `shell`, `session`, `plan`, `approval` and
+`composer` to `workspace`, `council`, `agents`, `glance`, `rating`, `join`, `invite`, `tour`,
+`desktop` and `export`, plus the five status words. The file is the list; a group added there
+needs no line here. Views import `copy` and carry no literal of their own.
 Strings that take data are functions, so word order and plurals are decided once, next to
 the sentence they belong to.
 

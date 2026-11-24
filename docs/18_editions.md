@@ -15,10 +15,10 @@ verify` proves it in both.
 | Who | A founding team, a lab, one squad | A company with several teams and projects | A company with many orgs, compliance and a platform team |
 | Server | One `henosis serve` process, a folder as the store | One process per org, `henosis serve --store postgres` with the same logs in a database (`docs/04_technical_architecture.md`, "Storage"); `henosis migrate` moves a folder in and proves the copy by head hash. Or a workspace on the hosted service, where each company sees only its own (built; `20_hosting.md`, "Workspaces and keys") | Sharded session actors, a database and an object store, a control plane |
 | Identity | `users.json`, dev tokens | OIDC single sign-on, roles from the directory (`07_security_and_compliance.md`, "Identity") | SSO (OIDC or SAML), SCIM provisioning, device trust, per-event signatures |
-| Policy | Per project, set by its lead | Per team with project overrides | Org policy packs with team and project overrides; approval rules as code |
+| Policy | Per project, set by its lead | Per project (built); per team with project overrides (owed) | Org policy packs with team and project overrides; approval rules as code |
 | Models | The scripted model; one key, the operator's own or one the org admin connects in Settings | A key per workspace, the company's own, sealed on the server (built); soft budgets per project and session (built); a key per team (owed) | A credential broker, per-participant grants, model routing and spend limits |
 | Memory | One org store, the curator on a timer | One store per org, scoped to teams and projects | Tiered storage, retention rules, legal hold |
-| Surfaces | Web, CLI, desktop | Web, CLI, desktop, mobile, Slack | All, plus the PR adapter and a harness SDK |
+| Surfaces | Web, CLI, desktop | Web, CLI, desktop, Slack, the PR adapter (`henosis github`) and the leads' digest by e-mail (built); the mobile shell (built, not yet in the stores) | All, plus a harness SDK |
 | Evidence | `henosis report`, exports as markdown | Session exports from the app (built); the audit view (owed) | PROV and in-toto exports, SIEM streams, data residency |
 | Price | Free, self-hosted | Per active session-hour plus approver seats | Platform fee plus usage; a signed agreement |
 
@@ -84,7 +84,9 @@ desktop and mobile shells, the scripted model for offline work and the Claude ad
 tested offline. Team, in part: orgs, teams and projects from `orgs.json`, roles from
 `users.json`, OIDC single sign-on with groups mapped to teams (dev tokens stay the
 default), `henosis serve --store postgres` and `henosis migrate`, per-project policy on
-session creation, soft budgets and the usage API, session exports, the team look. Also in
+session creation, soft budgets and the usage API, session exports, the team look, the GitHub
+adapter (`henosis github`, one comment per attached pull request) and the leads' digest
+(`henosis digest`). Also in
 Team, and built: workspaces on the hosted server (`HENOSIS_TENANCY=workspaces`), where a
 company makes its own workspace, invites people by link, and is invisible to everyone outside
 it; and a model key per workspace, connected by an admin, sealed with a secret the server

@@ -39,6 +39,30 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
   session and its reply lands back in the group.
 - The manager's view: stat tiles, tokens by project, person and agent, tokens over turns, a
   roster of people and agents, crews.
+- The council: a team's own models deliberate on one task in a group. Each answers alone,
+  they discuss, a chair writes the plan with an owner per step, people rate it, the work is
+  assigned to the members' agents, and their reports and the dissent land in the same room.
+  The server runs the rounds and resumes every council from the log after a restart. [web]
+  Convene from any group; the council room draws the council as a table over its rounds, the
+  models on a ring with their people beside them and every word an arc to the chair's plan in
+  the centre, and one model can be instructed in private. [slack] `/henosis council <group>
+  <task>` convenes one, every round posts into its thread, and the plan carries rating
+  buttons. [cli] `henosis council <org> [<id>]` prints a council from the chat log, and
+  `henosis report` gains a Council section.
+- [web] A release gate and a plan are rated on a dial: five named stops ("4 of 5, Good") on a
+  rim that carries the rule's bar as a notch and the team's average as a needle. Arrows move,
+  Space picks, 1 to 5 pick at once, a click picks a word and a drag turns the hand; the
+  reading beside it says what your rating does to the gate. The same dial stands small on the
+  plan card, in the queue and in the inbox. It replaces the stars.
+- [web] The composer shows who drives as a baton on a lane, and a handoff as the baton
+  passing to the person offered, with Take the baton and Decline beside it. The lane folds
+  away while one person is alone.
+- [web] Token spend is drawn as a ring against its budget: in the session's breakdown and
+  Usage block, on the project's spend card and board rows, and on the manager's Budget tile.
+  The ring marks 80 percent, and past the budget it is a second lap and a word, never only a
+  colour.
+- [web] The landing page carries a card for shared links, and a theme chosen on it is the
+  theme the app opens in.
 - [web] The vibrant theme with motion (loaders, the arcs closing when something joins, cards
   rising, a granted approval drawing its check) and a team look leads can set.
 - [web] Tokens v6 from the design wave: one dark status triplet, a lifted hand in dark,
@@ -150,6 +174,11 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Fixed
 
+- [web] The landing page keeps one side gutter from 390 to 1440 px wide, its header never
+  wraps, and on a phone the section links sit in a row under it. Its buttons go where they
+  say: the repository, the quickstart, the editions. Its figures show the dial, the gate's
+  tally and the council's table as the app draws them, its dark theme is the app's, and its
+  Team edition says what is built and what is owed.
 - [server] A plain kill (`Ctrl+C`, `SIGTERM`) ends the server: every client is told and
   reconnects, the process exits, and the port is free for the next one.
 - [server] Acting from a toast no longer says a person joined the circle a second time, and
