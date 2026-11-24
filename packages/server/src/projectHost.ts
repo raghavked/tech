@@ -44,6 +44,20 @@ import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
 /** The reader a `session.briefed` names for the agent's standing brief (the runner's agent id). */
 export const AGENT_READER = "agent";
+/**
+ * The session events that change what the project's board shows of a session between turn
+ * ends: an approval asked or settled, a plan proposed, rated or decided, and a model call
+ * (its tokens). Each posts the session's report to the ledger.
+ */
+const REPORTED_ON: ReadonlySet<string> = new Set([
+  "approval.requested",
+  "approval.voted",
+  "plan.proposed",
+  "plan.rated",
+  "plan.decided",
+  "agent.model.completed",
+]);
+
 /** What the agent is told when it is alone in the project (the fleet tool says the same). */
 export const NO_OTHER_AGENTS = "no other agents in this project";
 
@@ -86,6 +100,8 @@ export class ProjectHost {
   private readonly writer: LogWriter;
   private flushTimer: NodeJS.Timeout | null = null;
   private detecting = false;
+  /** The last report posted per session, so the same report is not posted twice. */
+  private readonly reported = new Map<string, string>();
 
   constructor(private readonly opts: ProjectHostOptions) {
     this.projectId = opts.projectId;
@@ -140,6 +156,7 @@ export class ProjectHost {
   ): SessionHost {
     let h = this.hosts.get(sessionId);
     if (h) return h;
+    let made = false;
     const base = {
       root: this.opts.root,
       store: this.store,
@@ -161,8 +178,16 @@ export class ProjectHost {
       const patch = Object.fromEntries(
         Object.entries(create.policy ?? {}).filter(([, v]) => v !== undefined),
       );
+      // The agent is named after its owner, as the stream names it ("Ana's agent").
+      const ownerName =
+        create.ownerName ??
+        (create.ownerId ? this.project.state().members[create.ownerId]?.name : undefined);
+      made = true;
       h = new SessionHost({
         ...withLog,
+        ...(ownerName
+          ? { agent: { id: AGENT_READER, kind: "agent" as const, name: `${ownerName}'s agent` } }
+          : {}),
         create: {
           title: create.title,
           policy: SessionPolicy.parse({ ...this.opts.sessionPolicy, ...patch }),
@@ -190,6 +215,8 @@ export class ProjectHost {
     syncDirectives(this.project.state(), sessionId, h.session);
     h.session.onEvent((e) => this.onSessionEvent(sessionId, e));
     for (const fn of this.attachListeners) fn(sessionId, h);
+    // A new session's agent joins now, once, with everyone who listens already listening.
+    if (made) h.seatAgent();
     return h;
   }
 
@@ -345,35 +372,51 @@ export class ProjectHost {
         return renderFleetContext(project.state(), sessionId);
       },
       reportStatus() {
-        const h = host.hosts.get(sessionId);
-        if (!h || !project.state().sessions[sessionId]) return;
-        const st = h.session.state();
-        const last = st.turns[st.turns.length - 1];
-        const plan = activePlan(st);
-        project.reportStatus({
-          sessionId,
-          status: st.status,
-          goal: st.intent.goal?.text ?? null,
-          turn: st.turn,
-          summary: last?.summary ?? "",
-          activePaths: activePathsOf(st),
-          pendingApprovals: Object.values(st.approvals).filter((a) => a.status === "pending")
-            .length,
-          usage: st.usage,
-          budget: st.policy.tokenBudget ?? null,
-          ...(plan
-            ? {
-                plan: {
-                  status: plan.status,
-                  estTokens: plan.estTokens,
-                  actualTokens: planActualTokens(plan),
-                },
-              }
-            : {}),
-        });
+        host.report(sessionId);
         project.expireStale();
       },
     };
+  }
+
+  /**
+   * Post what a session is doing to the ledger: at every turn's end (the runner asks), and in
+   * between whenever what the board shows of it changed (`REPORTED_ON`), so a session that
+   * waits on an approval or a rating is not shown as it was a turn ago. Nothing is posted
+   * when nothing it would say has changed.
+   */
+  private report(sessionId: string): void {
+    const h = this.hosts.get(sessionId);
+    const known = this.project.state().sessions[sessionId];
+    if (!h || !known) return;
+    const st = h.session.state();
+    const last = st.turns[st.turns.length - 1];
+    const plan = activePlan(st);
+    const next = {
+      sessionId,
+      status: st.status,
+      goal: st.intent.goal?.text ?? null,
+      turn: st.turn,
+      // While a turn is open the last turn's summary is about something that is over.
+      summary: st.currentTurn ? "" : (last?.summary ?? ""),
+      activePaths: activePathsOf(st),
+      pendingApprovals: Object.values(st.approvals).filter((a) => a.status === "pending").length,
+      usage: st.usage,
+      budget: st.policy.tokenBudget ?? null,
+      ...(plan
+        ? {
+            plan: {
+              status: plan.status,
+              estTokens: plan.estTokens,
+              actualTokens: planActualTokens(plan),
+            },
+          }
+        : {}),
+    };
+    const was = this.reported.get(sessionId);
+    const now = JSON.stringify(next);
+    if (was === now) return;
+    this.reported.set(sessionId, now);
+    this.project.reportStatus(next);
   }
 
   /** Attributed, scoped access to the org memory for one session. */
@@ -444,7 +487,8 @@ export class ProjectHost {
       if (!st.members[e.payload.actor.id])
         this.project.join(e.payload.actor.id, e.payload.actor.name, "member");
     }
-    void sessionId;
+    // The board reads the ledger: tell it when a session starts to wait, or stops.
+    if (e.branch === MAIN_BRANCH && REPORTED_ON.has(e.kind)) this.report(sessionId);
   }
 
   private detect(): void {

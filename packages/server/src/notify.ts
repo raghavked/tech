@@ -14,6 +14,7 @@
 import type { ProjectEvent } from "@henosis/fleet";
 import { isRatingsRule, ruleFor } from "@henosis/kernel";
 import type { SessionEvent, SessionPolicy, ToolCall } from "@henosis/protocol";
+import { PLAN_WAITING_SUMMARY } from "@henosis/runner";
 import { FileStore, type LiveStore } from "./store/index.js";
 
 export type NotificationKind =
@@ -130,6 +131,36 @@ export interface SessionMeta {
   title?: string;
   ownerId?: string | null;
   projectName?: string;
+  /** The title of another session of the project, for a notice that names it. */
+  titleOf?: (sessionId: string) => string | null;
+}
+
+/** How many devices one person may subscribe; the oldest goes when one more arrives. */
+export const MAX_PUSH_PER_PERSON = 10;
+
+/** One sentence with exactly one full stop at its end. */
+function sentence(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim().slice(0, 160).trim();
+  return `${t.replace(/[.\s]+$/, "")}.`;
+}
+
+/**
+ * What a finished turn finished, from its summary: the `DONE` marker and a leading "Done:" off,
+ * so the notice reads "Ana's agent finished plan, module, tests complete."
+ */
+export function finishedWhat(summary: string): string {
+  const said = summary
+    .replace(/^DONE\b:?\s*/, "")
+    .replace(/^done\b[:,.]?\s*/i, "")
+    .trim();
+  return sentence(said || "what it was asked");
+}
+
+/** A blocked turn's summary that is the agent's own sentence, not the runner's `yielded: …` marker. */
+function isStopSentence(summary: string): boolean {
+  return (
+    summary.trim().length > 0 && summary !== PLAN_WAITING_SUMMARY && !/^yielded\b/i.test(summary)
+  );
 }
 
 export class Notifier {
@@ -161,7 +192,21 @@ export class Notifier {
     );
     if (i >= 0) this.subs[i] = sub;
     else this.subs.push(sub);
+    // A person keeps a handful of devices: past that, the oldest subscription makes room.
+    const mine = this.subs.filter((s) => s.userId === sub.userId);
+    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PUSH_PER_PERSON)))
+      this.subs.splice(this.subs.indexOf(old), 1);
     this.store.writeDoc("push", { subs: this.subs });
+  }
+
+  /** Take out of a person's inbox every item `gone` names (they left the place it came from). */
+  drop(userId: string, gone: (n: Notification) => boolean): void {
+    const box = this.inbox.get(userId);
+    if (box)
+      this.inbox.set(
+        userId,
+        box.filter((n) => !gone(n)),
+      );
   }
 
   subscriptions(userId: string): PushSubscription[] {
@@ -345,24 +390,42 @@ export class Notifier {
             verb: "is blocked on",
             what: `${e.payload.path}.`,
             code: e.payload.path,
-            body: `held by ${e.payload.holderSessionId} · retry once it is free`,
+            // The session that holds it by its title, never by its id.
+            body: `held by ${meta.titleOf?.(e.payload.holderSessionId) || "another session"} · retry once it is free`,
             link,
             tag: `blocked:${sessionId}:${e.payload.path}`,
           });
         break;
-      case "agent.turn.ended":
-        if (e.payload.summary.startsWith("DONE"))
+      case "agent.turn.ended": {
+        const summary = e.payload.summary;
+        if (e.payload.reason === "done" && summary.startsWith("DONE")) {
           for (const p of deciders)
             this.notify(p.id, {
               kind: "done",
               who: agentName,
               verb: "finished",
-              what: `${e.payload.summary.slice(5, 160).trim() || "what it was asked"}.`,
+              what: finishedWhat(summary),
               body: `${where} · nothing waits on you`,
               link,
               tag: `done:${sessionId}:${e.payload.turn}`,
             });
+        } else if (e.payload.reason === "blocked" && isStopSentence(summary)) {
+          // The agent stopped on a refusal (a denied run, a refused write): not done, and a
+          // person decides what happens next.
+          for (const p of deciders)
+            this.notify(p.id, {
+              kind: "blocked",
+              who: agentName,
+              verb: "stopped:",
+              // What stopped it; "until the team decides" is what the body goes on to say.
+              what: sentence(summary.split(/(?<=[.!?])\s+/)[0] ?? summary),
+              body: `${where} · it waits for your word`,
+              link,
+              tag: `stopped:${sessionId}:${e.payload.turn}`,
+            });
+        }
         break;
+      }
       default:
         break;
     }

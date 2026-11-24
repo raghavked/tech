@@ -129,6 +129,15 @@ export class SessionHost {
     this.flush();
   }
 
+  /**
+   * The agent takes its seat: it joins the circle once, as the session is made, under the name
+   * the stream gives it, not later as a side effect of the first thing anyone does. A no-op
+   * when it is already in.
+   */
+  seatAgent(): void {
+    this.runner(MAIN_BRANCH);
+  }
+
   /** Drive the agent on a branch until it has nothing to do (used by the project host and tests). */
   drive(branch: string = MAIN_BRANCH): Promise<void> {
     return this.runner(branch).drive();
@@ -201,7 +210,13 @@ export class SessionHost {
     const fromOpts = this.opts.roleFor?.(link.actor.id) ?? null;
     const role =
       derived ?? fromOpts ?? (existing ? existing.role : hasOwner ? "contributor" : "owner");
-    this.session.join(branch, link.actor, role);
+    // One arrival, one join line: a second socket of someone already here (a tab, a vote cast
+    // from a toast) attaches without the session saying they joined again.
+    const here =
+      existing?.present === true &&
+      existing.role === role &&
+      existing.actor.name === link.actor.name;
+    if (!here) this.session.join(branch, link.actor, role);
     this.clients.add(link);
     link.send({ type: "joined", sessionId: this.sessionId, branch });
     const events = this.eventsSince(branch, sinceSeq);
@@ -247,9 +262,12 @@ export class SessionHost {
       switch (msg.type) {
         case "join":
           throw new KernelError("invalid", "already joined");
-        case "directive":
-          s.directive(b, me, msg.input);
+        case "directive": {
+          // `ref` is a host's mark (a council's step); a client's directive carries none.
+          const { ref: _ref, ...input } = msg.input;
+          s.directive(b, me, input);
           break;
+        }
         case "withdraw":
           s.withdraw(b, me, msg.directiveId);
           break;

@@ -182,22 +182,50 @@ open an invitation. On a `shared` server such a person is given the memberships
 `HENOSIS_AUTO_JOIN` names (reusing `mergeSsoUser`), so a new sign-up lands in a working team
 with a demo project; a person users.json knows keeps what the file says.
 
+**What the server asks of a token.** An address is the person's only when the token shows
+they proved it: `email_verified` in the user or app metadata, or a session that began with a
+code or a link sent to the address (`amr`: `otp`, `magiclink`, `invite`, `recovery`). An
+address nobody confirmed names nobody, so an invitation "for this address alone" cannot be
+taken by typing the address at sign-up. A token that says `is_anonymous` is refused. The
+server enforces both whatever the project's settings are; set them to match all the same,
+in the Supabase dashboard under Authentication:
+
+- Sign In / Providers, Email: **Confirm email** on (a person without a confirmed address
+  gets no session).
+- Sign In / Providers: **Allow anonymous sign-ins** off.
+
+In oidc mode the same holds for the provider's `email_verified` claim: without it the address
+is not used (the user id still is).
+
+**No commands on the host.** On a server of workspaces an agent has no tool that starts a
+process on the machine the server runs on: `shell.run` is not registered
+(`ToolRegistry.withoutHostTools`, applied by `api/server.ts` and again by the server itself
+whenever tenancy is `workspaces`). A command there would run beside every workspace's logs,
+the database password and `HENOSIS_KEYS_SECRET`. The demo model says so in its summary
+("This server runs no commands, so the tests were not run."). `henosis serve` for one
+organisation keeps the shell, behind its approval, with none of the server's environment
+passed to the command and no path outside the scratch copy of the workspace.
+
 ## Known limits (a demo-grade deployment)
 
-- **One instance per live session.** A `HenosisServer` folds every log in memory and writes
-  through to Postgres; that is sound when one process owns the store. Vercel pins a
-  websocket to the instance that upgraded it, but a second instance (a cold start beside a
-  busy one, another region) folds from Postgres independently and the two do not see each
-  other's live events; writes from both reach the database, so a reload shows the union.
-  What several instances do share is the documents: orgs, users, agents, invitations and the
-  sealed keys are read again from the database before every write, on a websocket join or
-  subscription, and on the reads a person makes right after making or joining a workspace
-  (`MirrorStore.refreshDocs`; other reads answer from a copy at most two seconds old). So a
-  workspace made on one instance, a person who joined on another and a key connected on a
-  third are seen by all of them without a restart. Session logs are not shared that way: a
-  log is still owned by the instance that folds it, and no lease stops two instances from
-  folding the same one. The production shape is one long-lived `henosis serve --store
-  postgres` process; the Vercel function is fine for a small team and for demos.
+- **One instance serves the store.** A `HenosisServer` folds every log in memory and writes
+  through to Postgres; that is sound only while one process writes the database. So the
+  process that opens a database takes its lease first (`packages/server/src/store/lease.ts`,
+  a row in `leases`), keeps it while it serves, and gives it back when it closes. A second
+  instance that starts meanwhile (a cold start beside a busy one, another region) does not
+  open the store: it answers 503 with `Retry-After` until the first is gone, then takes the
+  lease and loads the database as it then is. An instance that was frozen past its lease
+  (15 seconds without a renewal) and finds another has taken over ends its process, since
+  what it holds in memory is older than the database. Beneath the lease the store itself
+  refuses to replace what another writer stored: an append never overwrites a different
+  event at the same place, and a log is created only where none of that id exists, so a
+  session id one workspace holds is not taken over through another instance. The documents
+  (orgs, users, agents, invitations, the sealed keys) are still read again from the database
+  before every write and before a change that waited on its body or on the provider
+  (`MirrorStore.refreshDocs`). `henosis serve --store postgres` holds the same lease;
+  `henosis digest` reads beside it without one. The production shape is one long-lived
+  `henosis serve --store postgres` process; the Vercel function is fine for a small team
+  and for demos.
 - **Blobs are ephemeral.** Blobs, the usage days file and saved searches live under
   `HENOSIS_DIR` (`/tmp`), which does not survive an instance; the logs and documents are in
   Postgres. A `blobs` table is the next step (docs/04, "Storage").

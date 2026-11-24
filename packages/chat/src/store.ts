@@ -1,16 +1,18 @@
 /**
  * Chat: the command layer over one organisation's chat log. Authority lives here:
  *
- * - any member of the organisation creates a group and is its first member;
+ * - any member of the organisation creates a group and is its first member; its scope is the
+ *   organisation, or a team or a project of the organisation, never somewhere else;
  * - a member of the group posts to it;
- * - a lead or admin of the group's scope, or the person who created the group, adds and
- *   removes members; a person may always leave;
- * - an agent is added by anyone who owns that session, or by a lead.
  * - any member of the group convenes a council in it and instructs its models in private; the
- *   convener or a lead ends one early; the host records what the models say.
+ *   convener or a lead ends one early; the host records what the models say. A council has a
+ *   bounded number of members and rounds;
  * - a lead or admin of the group's scope, the person who created the group, or a host the
- *   creator named, adds and removes members and renames the group; a person may always leave;
- * - an agent is added by anyone who owns that session, or by a lead;
+ *   creator named, adds and removes members and renames the group, while they are in it;
+ * - a person adds themself only to a group of the whole organisation; a group of a team or a
+ *   project needs an invite. A person may always leave, and a creator who leaves hands the
+ *   group to the member who has been in it longest when no host stays;
+ * - an agent is added by a member of the group who owns that session, or by a lead;
  * - a group's name is free in the organisation or the group is not created; `nameFree`
  *   answers before the fact so a sheet can say so while the name is typed.
  *
@@ -39,6 +41,9 @@ import {
   type CouncilStep,
   DEFAULT_COUNCIL_ROUNDS,
   type GroupRole,
+  MAX_COUNCIL_MEMBERS,
+  MAX_COUNCIL_ROUND_PLAN,
+  MAX_DISCUSSION_ROUNDS,
   type Mention,
   memberName,
   sameCouncilMember,
@@ -55,6 +60,7 @@ import {
   type Message,
   nameTaken,
   reduceChat,
+  successorOf,
 } from "./state.js";
 
 export type SerializedChat = SerializedChain<ChatEvent>;
@@ -85,6 +91,17 @@ export interface ChatDirectory {
    * unknown. A directory without profiles takes council members on trust.
    */
   profile?(profileId: string): { id: string; name: string; ownerId: string | null } | null;
+  /**
+   * Whether a scope names a team and a project of this organisation. A directory without it
+   * takes any scope as given; one with it refuses a group scoped to somewhere it does not know.
+   */
+  scope?(scope: ChatScope): boolean;
+  /**
+   * Whether a person is inside a scope (on the team, on the project, or simply in the
+   * organisation for an empty scope): the people who may find a group of that scope. A
+   * directory without it lets nobody find a group they are not in.
+   */
+  inScope?(userId: string, scope: ChatScope): boolean;
 }
 
 /** A directory with no identity file: everyone is in, nobody leads, sessions are taken on trust. */
@@ -182,6 +199,9 @@ export class Chat {
     if (nameTaken(this.current, name))
       throw new KernelError("conflict", `#${name} is taken; pick another name`);
     const scope = ChatScopeSchema.parse(input.scope ?? {});
+    // A group belongs to a team or a project of its own organisation, or to the organisation.
+    if (this.directory.scope && !this.directory.scope(scope))
+      throw new KernelError("not_found", "That team or project is not in this organisation.");
     const groupId = shortId("grp", this.current.orgId, name, by, this.current.seq + 1);
     this.emit(by, {
       kind: "group.created",
@@ -210,15 +230,31 @@ export class Chat {
     });
   }
 
-  /** Can this person add or remove this member? Leads, the creator and the hosts manage; a session's owner adds their own agent; anyone leaves. */
-  canManage(by: string, g: Group, member: ChatMember): boolean {
+  /**
+   * Can this person add this member? Leads, the creator and the hosts add anyone. A member of
+   * the group adds an agent whose session they own. A person adds themself only to a group of
+   * the whole organisation ("anyone can find and join it"); a group of a team or a project
+   * needs an invite from someone who manages it.
+   */
+  canAdd(by: string, g: Group, member: ChatMember): boolean {
     if (this.directory.isLead(by, g.scope) || isHost(g, by)) return true;
-    if (member.kind === "human" && member.userId === by) return true;
-    if (member.kind === "agent") {
-      const a = this.directory.agent(member.projectId, member.sessionId);
-      if (a?.ownerId === by) return true;
-    }
-    return false;
+    if (member.kind === "human")
+      return member.userId === by && !g.scope.teamId && !g.scope.projectId;
+    const a = this.directory.agent(member.projectId, member.sessionId);
+    return a?.ownerId === by && isMember(g, by);
+  }
+
+  /** Can this person remove this member? Leads, the creator and the hosts; a session's owner takes their own agent out; anyone leaves. */
+  canRemove(by: string, g: Group, member: ChatMember): boolean {
+    if (this.directory.isLead(by, g.scope) || isHost(g, by)) return true;
+    if (member.kind === "human") return member.userId === by;
+    const a = this.directory.agent(member.projectId, member.sessionId);
+    return a?.ownerId === by;
+  }
+
+  /** Can this person add or remove this member? Both, as the drawer asks before it shows its controls. */
+  canManage(by: string, g: Group, member: ChatMember): boolean {
+    return this.canAdd(by, g, member) && this.canRemove(by, g, member);
   }
 
   addMember(by: string, groupId: string, raw: ChatMember): ChatEvent | null {
@@ -245,7 +281,7 @@ export class Chat {
     }
     // The creator joins their own group; after that, authority applies.
     const creating = g.members.length === 0 && member.kind === "human" && member.userId === by;
-    if (!creating && !this.canManage(by, g, member))
+    if (!creating && !this.canAdd(by, g, member))
       throw new KernelError(
         "unauthorized",
         member.kind === "agent"
@@ -261,12 +297,21 @@ export class Chat {
     const member = ChatMemberSchema.parse(raw);
     const existing = g.members.find((m) => sameMember(m, member));
     if (!existing) throw new KernelError("not_found", `${memberName(member)} is not a member`);
-    if (!this.canManage(by, g, member))
+    if (!this.canRemove(by, g, member))
       throw new KernelError(
         "unauthorized",
         "only the group's creator, a host or a lead removes members",
       );
-    return this.emit(by, { kind: "group.member.removed", payload: { groupId, member: existing } });
+    const heir = existing.kind === "human" ? successorOf(g, existing.userId) : null;
+    const event = this.emit(by, {
+      kind: "group.member.removed",
+      payload: { groupId, member: existing },
+    });
+    // The creator hands the group on by leaving it: when they go and no host stays, the
+    // person who has been in it longest becomes its host, on the record.
+    if (heir)
+      this.emit(by, { kind: "group.role.set", payload: { groupId, userId: heir, role: "host" } });
+    return event;
   }
 
   /**
@@ -275,7 +320,10 @@ export class Chat {
    */
   setRole(by: string, groupId: string, userId: string, role: GroupRole): ChatEvent | null {
     const g = this.group(groupId);
-    if (!(this.directory.isLead(by, g.scope) || g.createdBy === by))
+    // While the creator is in the group the keys are theirs to hand on; once they have left,
+    // a host does it.
+    const holdsKeys = isMember(g, g.createdBy) ? g.createdBy === by : isHost(g, by);
+    if (!(this.directory.isLead(by, g.scope) || holdsKeys))
       throw new KernelError("unauthorized", "only the group's creator or a lead names a host");
     if (!isMember(g, userId))
       throw new KernelError("not_found", `${userId} is not a member of ${g.name}`);
@@ -374,13 +422,28 @@ export class Chat {
       if (!members.some((x) => sameCouncilMember(x, m))) members.push(m);
     }
     if (members.length === 0) throw new KernelError("invalid", "a council needs a member model");
+    if (members.length > MAX_COUNCIL_MEMBERS)
+      throw new KernelError(
+        "invalid",
+        `A council has at most ${MAX_COUNCIL_MEMBERS} member models.`,
+      );
     const chair = input.chair
       ? this.resolveModel(input.chair)
       : (members.find((m) => m.userId === by) ?? (members[0] as CouncilMember));
     const rounds = input.rounds?.length ? input.rounds : DEFAULT_COUNCIL_ROUNDS;
+    if (rounds.length > MAX_COUNCIL_ROUND_PLAN)
+      throw new KernelError(
+        "invalid",
+        `A council's plan has at most ${MAX_COUNCIL_ROUND_PLAN} rounds.`,
+      );
     const discussionRounds = input.discussionRounds ?? 1;
     if (!Number.isInteger(discussionRounds) || discussionRounds < 0)
       throw new KernelError("invalid", "discussionRounds must be a whole number");
+    if (discussionRounds > MAX_DISCUSSION_ROUNDS)
+      throw new KernelError(
+        "invalid",
+        `A council discusses for at most ${MAX_DISCUSSION_ROUNDS} rounds.`,
+      );
     const budget = input.budget ?? null;
     if (budget !== null && (!Number.isInteger(budget) || budget < 1))
       throw new KernelError("invalid", "a budget is a positive number of tokens");

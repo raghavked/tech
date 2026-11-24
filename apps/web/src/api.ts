@@ -20,6 +20,7 @@ import type {
   UsageReport,
 } from "@henosis/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { copy } from "./copy.js";
 import { authHeaders } from "./identity.js";
 import { apiUrl } from "./shell.js";
 
@@ -354,6 +355,9 @@ async function sendJson<T>(
       ...authHeaders(),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  }).catch((err: unknown) => {
+    // No answer at all (the network is down, the server is gone): say so in our own words.
+    throw err instanceof TypeError ? new Error(copy.workspace.unreachable) : err;
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
@@ -497,7 +501,8 @@ export const api = {
   /** token-usage: totals by session, user, project and turn bucket (packages/server/src/usageApi.ts). */
   usage: (q: UsageQuery = {}) => {
     const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
+    // `user` on any route says who is asking; the report's per-person filter is `owner`.
+    for (const [k, v] of Object.entries(q)) if (v) p.set(k === "user" ? "owner" : k, v);
     const qs = p.toString();
     return getJson<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
   },

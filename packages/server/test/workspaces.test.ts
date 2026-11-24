@@ -505,7 +505,7 @@ describe("workspace invitations in the registry", () => {
       expect(() =>
         orgs.acceptInvite(addressed.token, { userId: "eve", email: "eve@evil.test" }, t0),
       ).toThrow(/bo@acme.test/);
-      expect(() => orgs.acceptInvite(addressed.token, { userId: "eve" }, t0)).toThrow(/sign in/);
+      expect(() => orgs.acceptInvite(addressed.token, { userId: "eve" }, t0)).toThrow(/Sign in/);
       orgs.acceptInvite(addressed.token, { userId: "bo", name: "Bo", email: "BO@acme.test" }, t0);
       expect(orgs.orgRole("bo", org.id)).toBe("admin");
       expect(() =>

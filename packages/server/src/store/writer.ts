@@ -23,7 +23,10 @@ export class LogWriter {
   flush(log: AnyLog): "written" | "appended" | "unchanged" {
     const seen = this.seen;
     if (!seen) {
-      this.store.writeLog(this.kind, this.id, log);
+      // A log the store never held is created, not replaced: where another process made one
+      // of the same id meanwhile, theirs stays (a store one process owns just writes it).
+      if (this.store.createLog) this.store.createLog(this.kind, this.id, log);
+      else this.store.writeLog(this.kind, this.id, log);
       this.seen = counts(log);
       return "written";
     }

@@ -72,8 +72,13 @@ others' answers. Synthesis calls the chair's model with every answer and dissent
 steps with owners from the member list; the host opens the council session, proposes the
 plan, and waits for ratings. When approved, each step is assigned: a session is opened or
 reused for the owner (their member session in the project, in a crew named for the council)
-with a directive `council <id> step <n>: <title>`, and the host relays each session's next
-turn summary back as `council.reported`. When every step reports done, the host concludes.
+with a directive that is the step itself (its title and detail; which council and step it is
+rides in the directive's `ref`, never in its words), and the host relays each session's next
+turn summary back as `council.reported`: done when the turn finished, blocked when it stopped
+on a refusal. When every step reports done, the host concludes. One council has at most 8
+member models, 5 discussion rounds and a plan of 6 rounds, so one `convene` is a bounded
+number of model calls; in a workspace on its own key a council has a budget of 400,000 tokens
+when the convener names none.
 A council stops early when the budget is spent, when the convener ends it, or when a round
 has no answers.
 

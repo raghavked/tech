@@ -5,6 +5,7 @@
  */
 import { resolve } from "node:path";
 import { FileStore } from "./fileStore.js";
+import { StoreLease } from "./lease.js";
 import { MirrorStore } from "./mirror.js";
 import { PostgresStore } from "./postgresStore.js";
 import type { LiveStore, Store } from "./types.js";
@@ -17,6 +18,18 @@ export interface OpenStoreOptions {
   /** Overrides `HENOSIS_DATABASE_URL` for `postgres`. */
   databaseUrl?: string | undefined;
   log?: ((line: string) => void) | undefined;
+  /**
+   * `postgres`: called when another process took the store's lease from this one, which must
+   * then stop serving (its memory is older than the database). A server ends its process.
+   */
+  onLost?: (() => void) | undefined;
+  /** `postgres`: how long to wait for a holder that stopped renewing; see `LeaseOptions.waitMs`. */
+  leaseWaitMs?: number | undefined;
+  /**
+   * `postgres`: false opens the database beside whoever serves it, without the lease. For a
+   * short-lived reader (`henosis digest`), never for a server.
+   */
+  lease?: boolean | undefined;
 }
 
 export function storeKindOf(value: string): StoreKind {
@@ -24,12 +37,43 @@ export function storeKindOf(value: string): StoreKind {
   throw new Error(`unknown store "${value}"; use file or postgres`);
 }
 
-/** The store a server runs on. */
+/**
+ * The store a server runs on. A database is served by one process at a time: the lease is
+ * taken first (a `StoreBusyError` when a live server holds it), then everything is loaded, so
+ * what is in memory is the database as it was once nobody else could write it.
+ */
 export async function openLiveStore(kind: StoreKind, opts: OpenStoreOptions): Promise<LiveStore> {
   if (kind === "file") return new FileStore(resolve(opts.root));
   const pg = await PostgresStore.connect(opts.databaseUrl);
-  await pg.ensureSchema();
-  return MirrorStore.open(pg, { log: opts.log });
+  try {
+    await pg.ensureSchema();
+    if (opts.lease === false) return await MirrorStore.open(pg, { log: opts.log });
+    return await mirrorWithLease(pg, opts);
+  } catch (err) {
+    await pg.close().catch(() => {});
+    throw err;
+  }
+}
+
+/** Take a database's lease and mirror it; the lease is given back when the mirror closes. */
+export async function mirrorWithLease(
+  pg: PostgresStore,
+  opts: Pick<OpenStoreOptions, "log" | "onLost" | "leaseWaitMs"> & { leaseTtlMs?: number } = {},
+): Promise<MirrorStore> {
+  const stop = () => opts.onLost?.();
+  const lease = await StoreLease.acquire(pg, {
+    log: opts.log,
+    onLost: stop,
+    ...(opts.leaseWaitMs !== undefined ? { waitMs: opts.leaseWaitMs } : {}),
+    ...(opts.leaseTtlMs !== undefined ? { ttlMs: opts.leaseTtlMs } : {}),
+  });
+  try {
+    // A write the database refused means another process wrote first: the same end as a lost lease.
+    return await MirrorStore.open(pg, { log: opts.log, lease, onConflict: stop });
+  } catch (err) {
+    await lease.release().catch(() => {});
+    throw err;
+  }
 }
 
 /** One end of a migration: `postgres`, or a folder. */

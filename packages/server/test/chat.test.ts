@@ -272,8 +272,16 @@ describe("groups and chats", () => {
     expect(mention?.link).toBe(`henosis://c/nw/${group.id}`);
 
     // The state is on disk and over HTTP, and the directory lists people and live agents.
-    const state = (await (await fetch(`http://127.0.0.1:${port}/api/chat/nw`)).json()) as ChatState;
+    // Over HTTP the state is the asker's own: Ana, a member, reads the group and its messages.
+    const state = (await (
+      await fetch(`http://127.0.0.1:${port}/api/chat/nw?user=ana`)
+    ).json()) as ChatState;
     expect(state.groups[group.id]?.name).toBe("Rollout");
+    expect(state.messages[group.id]?.length).toBe(3);
+    // Nobody in particular reads no message of anyone's.
+    const anon = (await (await fetch(`http://127.0.0.1:${port}/api/chat/nw`)).json()) as ChatState;
+    expect(anon.messages).toEqual({});
+    expect(anon.groups).toEqual({});
     const onDisk = JSON.parse(readFileSync(join(root, "chat", "nw.json"), "utf8")) as {
       events: { main: ChatEvent[] };
     };

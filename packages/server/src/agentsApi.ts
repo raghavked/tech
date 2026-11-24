@@ -24,6 +24,7 @@ import {
 } from "@henosis/fleet";
 import type { ToolRegistry } from "@henosis/runner";
 import type { Auth } from "./auth.js";
+import { bearerOf, RequestError, readJson } from "./http.js";
 import { type ModelFactory, modelNameOf } from "./models.js";
 import type { OrgRegistry } from "./orgs.js";
 
@@ -40,7 +41,8 @@ export interface AgentsApiContext {
 
 type Json = (code: number, body: unknown) => boolean;
 
-const SharedAgentsInput = SharedAgentInput.array();
+/** A workspace keeps a few shared agents, not any number. */
+const SharedAgentsInput = SharedAgentInput.array().max(50);
 
 /** A profile as the API answers it: the stored fields plus the model id it runs on. */
 export function agentRow<T extends { provider: "scripted" | "claude"; model: string }>(p: T) {
@@ -53,19 +55,20 @@ function issues(what: string, err: { issues: { path: PropertyKey[]; message: str
     .join("; ");
 }
 
-function bearerOf(req: IncomingMessage, url: URL): string | null {
-  const h = req.headers.authorization;
-  if (typeof h === "string" && h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
-  return url.searchParams.get("token");
-}
-
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
+/** A body that could not be read (too large, not JSON, not an object) is answered, never thrown. */
+function withBody(
+  req: IncomingMessage,
+  json: Json,
+  work: (body: Record<string, unknown>) => unknown,
+): true {
+  void readJson(req)
+    .then(work)
+    .catch((err: unknown) =>
+      json(err instanceof RequestError ? err.status : 500, {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  return true;
 }
 
 /** Handle the agents routes; false when the URL is not one of them. */
@@ -117,14 +120,8 @@ export function handleAgentsApi(
       tools: ctx.tools.specs().map((t) => ({ name: t.name, risk: t.risk })),
     });
     if (!write) return json(200, describe());
-    void readBody(req).then((body) => {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body || "{}");
-      } catch {
-        return json(400, { error: "bad json" });
-      }
-      const raw = (parsed as { agent?: unknown } | null)?.agent;
+    return withBody(req, json, (parsed) => {
+      const raw = parsed.agent;
       if (raw === undefined || raw === null || typeof raw !== "object")
         return json(400, { error: "agent: an object is required" });
       const input = AgentProfileInput.safeParse(raw);
@@ -136,7 +133,6 @@ export function handleAgentsApi(
       }
       return json(200, describe());
     });
-    return true;
   }
 
   if (!ctx.orgs.orgs.orgs.some((o) => o.id === orgId))
@@ -152,14 +148,8 @@ export function handleAgentsApi(
     return json(403, {
       error: "only a lead or manager in the organisation can change its team agents",
     });
-  void readBody(req).then((body) => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(body || "{}");
-    } catch {
-      return json(400, { error: "bad json" });
-    }
-    const raw = (parsed as { agents?: unknown } | null)?.agents;
+  return withBody(req, json, (parsed) => {
+    const raw = parsed.agents;
     if (!Array.isArray(raw)) return json(400, { error: "agents: a list is required" });
     const input = SharedAgentsInput.safeParse(raw);
     if (!input.success) return json(400, { error: issues("agents", input.error) });
@@ -170,5 +160,4 @@ export function handleAgentsApi(
     }
     return json(200, describe());
   });
-  return true;
 }

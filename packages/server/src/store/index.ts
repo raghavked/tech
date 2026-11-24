@@ -1,4 +1,5 @@
 export * from "./fileStore.js";
+export * from "./lease.js";
 export * from "./migrate.js";
 export * from "./mirror.js";
 export * from "./open.js";

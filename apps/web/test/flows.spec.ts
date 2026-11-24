@@ -463,6 +463,11 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   await signIn(bo, "Bo", "bo");
   await bo.goto("/#/c/default");
   await expect(bo.getByRole("heading", { level: 1 })).toContainText("chats");
+  // Cy too: her agent is at the table, and its test run will wait for her word on her own page.
+  const cy = await browser.newPage();
+  await signIn(cy, "Cy", "cy");
+  await cy.goto("/#/c/default");
+  await expect(cy.getByRole("heading", { level: 1 })).toContainText("chats");
 
   // Ana starts a group in the Chat project with Bo.
   const ana = await browser.newPage();
@@ -565,16 +570,19 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   await expect(assignments.locator(".agent")).toHaveCount(5, { timeout: 30_000 });
 
   // The member sessions work under the project's policy: a test run is an exec, which waits for
-  // the owner's word and reaches Ana as a decision toast. She approves her agent's runs (and only
-  // those: the other flows' approvals stay waiting) until every step has reported back.
+  // the owner's word and reaches the owner as a decision toast. Each person approves their own
+  // agent's runs (and only those: the other flows' approvals stay waiting) until every step has
+  // reported back. A step nobody let run is not a step done, so the council waits for all three.
   const conclusion = room.getByRole("region", { name: "Conclusion" });
   await expect
     .poll(
       async () => {
-        const mine = ana.getByRole("alert").filter({ hasText: task });
-        const approveRun = mine.getByRole("button", { name: /^Approve/ }).first();
-        if (await approveRun.isVisible().catch(() => false))
-          await approveRun.click().catch(() => {});
+        for (const owner of [ana, bo, cy]) {
+          const mine = owner.getByRole("alert").filter({ hasText: task });
+          const approveRun = mine.getByRole("button", { name: /^Approve/ }).first();
+          if (await approveRun.isVisible().catch(() => false))
+            await approveRun.click().catch(() => {});
+        }
         return (await conclusion.count()) > 0 ? ((await conclusion.textContent()) ?? "") : "";
       },
       { timeout: 90_000, intervals: [1_000] },

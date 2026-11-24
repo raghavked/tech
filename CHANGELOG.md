@@ -108,10 +108,9 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
   new sign-up is placed nowhere and makes or joins a workspace.
 - [server] On a server of workspaces `GET /api/health` lists no sessions and no projects, and
   every route but `/api/auth` and health needs a signed-in person.
-- [server] Several instances over one database read the documents (orgs, users, agents,
-  invitations, keys) again before a write and on the reads a person makes right after making
-  or joining a workspace, so they see each other's workspaces, members and keys without a
-  restart. A session log is still owned by the instance that folds it.
+- [server] One instance serves a database at a time: it takes the store's lease before it
+  loads anything, a second instance answers "try again" until the first is gone, and the
+  documents (orgs, users, agents, invitations, keys) are read again before a write.
 
 ### Security
 
@@ -126,6 +125,49 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 - [server] An invitation token is shown once and stored as a hash. Only an admin connects,
   replaces or disconnects the key, invites, changes roles or removes people; a workspace
   keeps at least one admin.
+- [server] A group is read by its own people. A subscriber is sent the groups they are in
+  and nothing of the others; a council's private word reaches its author, the model's owner
+  and the chair's owner only; the HTTP state, the councils, search and kept searches follow
+  the same rule. Nobody adds themself to a group of a team or a project.
+- [server] On a server of workspaces an agent runs no command on the server's machine: the
+  shell tool is not there. `henosis serve` for one organisation keeps it, with none of the
+  server's environment passed to the command and no path outside the workspace's copy.
+- [server] A group's scope is a team or a project of its own workspace, and a council never
+  opens a project outside it. A kept search hears only what its keeper may read. People
+  search answers the people of the searched workspace. A widget's vote answers the same for
+  any project the person is not in. A workspace's shared agent ids are its own.
+- [server] Taking a person out of a workspace reaches the sockets they have open, takes them
+  out of its groups, and clears what their inbox and kept searches held of it; the open link
+  they joined by does not bring them back. An admin made a member stops leading at once.
+- [server] An invitation for an address is for a person whose sign-in proved the address;
+  an anonymous sign-in is refused.
+- [server] One process serves a database at a time (a lease), and the store never replaces
+  what another writer stored: a session id one workspace holds cannot be taken over through
+  another instance.
+- [server] Every request body is read to a fixed size and a malformed one is answered 400;
+  websocket frames, kept searches, push subscriptions, teams, projects, open invitations,
+  council members and rounds, and writes per person all have a ceiling.
+
+### Fixed
+
+- [server] A plain kill (`Ctrl+C`, `SIGTERM`) ends the server: every client is told and
+  reconnects, the process exits, and the port is free for the next one.
+- [server] Acting from a toast no longer says a person joined the circle a second time, and
+  the agent joins once, as the session is made, as "Ana's agent".
+- [server] Keep and Retract work for every signed-in person the one-org server treats as a
+  member.
+- [server] The project board shows a waiting session as it is now (its tokens, its pending
+  approval, its plan), not as it was at the end of its last turn.
+- [server] A finished notice reads "Ana's agent finished plan, module, tests complete." A
+  run the team refused is a "stopped" notice, never a finished one, and a council's step
+  that was refused reports blocked.
+- [server] Council sessions are titled with the task cut at a word, and a step's directive is
+  the step itself; a notice names the session that holds a path by its title.
+- [server] Usage shows a workspace's admin everyone's sessions; `owner=` filters by person.
+- [server] The one-org server asks for its shared token before it names members' addresses
+  or the key; addresses are for members and the key's last characters for admins.
+- [server] Workspace errors are sentences.
+- [cli] `henosis --help` lists `--host`, `HENOSIS_TENANCY` and `HENOSIS_KEYS_SECRET`.
 
 ## 0.1.0 — 2026-10-02
 

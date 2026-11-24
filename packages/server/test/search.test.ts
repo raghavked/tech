@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultTools, ScriptedModel } from "@henosis/runner";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseQuery, type SearchResult, scoreOf, searchQueryOf, snippetOf } from "../src/search.js";
+import {
+  MAX_SAVED_PER_PERSON,
+  parseQuery,
+  type SearchResult,
+  scoreOf,
+  searchQueryOf,
+  snippetOf,
+} from "../src/search.js";
 import { HenosisServer } from "../src/server.js";
 
 describe("search query", () => {
@@ -47,7 +54,11 @@ describe("search over what the team keeps", () => {
   let server: HenosisServer;
   let port: number;
   const get = async (qs: string) =>
-    (await (await fetch(`http://127.0.0.1:${port}/api/search?${qs}`)).json()) as SearchResult;
+    (await (
+      await fetch(
+        `http://127.0.0.1:${port}/api/search?${qs}${qs.includes("user=") ? "" : "&user=ana"}`,
+      )
+    ).json()) as SearchResult;
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "henosis-search-"));
@@ -125,6 +136,45 @@ describe("search over what the team keeps", () => {
     expect(nothing.total).toBe(0);
     expect(nothing.hits).toEqual([]);
     expect((await get("q=")).total).toBe(0);
+  });
+
+  it("finds what was said in a group only for the group's own people", async () => {
+    // Cy is in the organisation and not in #billing: the sessions are hers to find, the group is not.
+    const cy = await get("q=proration&kind=messages&user=cy");
+    expect(cy.hits.map((h) => h.where).sort()).toEqual([
+      "in Invoice PDF",
+      "to the team in Invoice PDF",
+    ]);
+    expect(JSON.stringify(cy)).not.toContain("rounding on Checkout");
+    // A search she keeps is not told of it either; Dee, a member, is (the next test).
+    const kept = await fetch(`http://127.0.0.1:${port}/api/search/saved?user=cy`, {
+      method: "POST",
+      body: JSON.stringify({ q: "proration" }),
+    });
+    expect(kept.status).toBe(200);
+    const chat = server.chat("default");
+    const g = Object.values(chat.state().groups)[0];
+    if (!g) throw new Error("no group");
+    chat.chat.post("bo", g.id, "The proration cap is 30 days, keep it between us.");
+    expect(server.notifier.list("cy").filter((n) => n.kind === "search")).toEqual([]);
+  });
+
+  it("keeps a short query, a few per person, and answers anything else 400", async () => {
+    const base = `http://127.0.0.1:${port}/api/search/saved?user=zed`;
+    const post = (body: string) => fetch(base, { method: "POST", body });
+    expect((await post(JSON.stringify({ q: "x".repeat(201) }))).status).toBe(400);
+    expect((await post(JSON.stringify({ q: "" }))).status).toBe(400);
+    expect((await post("{")).status).toBe(400);
+    expect((await post("null")).status).toBe(400);
+    // The whole request is bounded: a body past the limit is refused, not read to its end.
+    expect((await post(JSON.stringify({ q: "y", name: "z".repeat(80_000) }))).status).toBe(413);
+    for (let i = 0; i < MAX_SAVED_PER_PERSON; i++)
+      expect((await post(JSON.stringify({ q: `kept ${i}` }))).status).toBe(200);
+    const over = await post(JSON.stringify({ q: "one too many" }));
+    expect(over.status).toBe(400);
+    expect(((await over.json()) as { error: string }).error).toMatch(/Remove one/);
+    const list = (await (await fetch(base)).json()) as { searches: unknown[] };
+    expect(list.searches).toHaveLength(MAX_SAVED_PER_PERSON);
   });
 
   it("keeps a search per person and notifies them when something new matches", async () => {

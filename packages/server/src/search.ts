@@ -19,7 +19,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ChatState, Message } from "@henosis/chat";
+import type { ChatState, Group, Message } from "@henosis/chat";
 import { Project, type ProjectState, type SerializedLedger } from "@henosis/fleet";
 import { Session, type SessionState } from "@henosis/kernel";
 import type { EntryRecord, MemoryState } from "@henosis/memory";
@@ -116,6 +116,11 @@ export interface SearchSource {
   memory: (orgId: string) => { state(): MemoryState };
   /** Display names learned from sessions for people users.json does not know. */
   names: Map<string, string>;
+  /**
+   * Whether the person asking may read a group's messages (they are a member of it). Absent,
+   * every group is read: a caller that searches for nobody in particular (the CLI, a test).
+   */
+  readsGroup?: ((group: Group) => boolean) | undefined;
 }
 
 // ---- the query ----------------------------------------------------------------------------
@@ -421,6 +426,7 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
       for (const [groupId, messages] of Object.entries(st.messages)) {
         const group = st.groups[groupId];
         if (!group) continue;
+        if (src.readsGroup && !src.readsGroup(group)) continue;
         if (!inMatches(q, [`#${group.name}`, group.name])) continue;
         for (const msg of messages) {
           const who = chatAuthor(src, msg, sessions);
@@ -659,17 +665,31 @@ function attributionOf(e: EntryRecord): string {
 
 // ---- saved searches -----------------------------------------------------------------------
 
+/** The longest query (and name) a person may keep. */
+export const MAX_SAVED_QUERY = 200;
+/** How many searches one person may keep. */
+export const MAX_SAVED_PER_PERSON = 20;
+
 export class SavedSearches {
   private readonly path: string;
   private saved: SavedSearch[] = [];
   private counter = 0;
+  /** Each kept query parsed once, when it is kept or loaded, not again for every message. */
+  private readonly parsed = new Map<string, ReturnType<typeof parseQuery>>();
 
   constructor(root: string) {
     this.path = join(root, "searches.json");
     if (existsSync(this.path)) {
       try {
         const data = JSON.parse(readFileSync(this.path, "utf8")) as { saved: SavedSearch[] };
-        this.saved = data.saved ?? [];
+        // A file written before the limits may hold more, or longer, than a person may keep.
+        const kept = new Map<string, number>();
+        this.saved = (data.saved ?? []).filter((s) => {
+          if (typeof s.q !== "string" || !s.q || s.q.length > MAX_SAVED_QUERY) return false;
+          const n = (kept.get(s.userId) ?? 0) + 1;
+          kept.set(s.userId, n);
+          return n <= MAX_SAVED_PER_PERSON;
+        });
       } catch {
         this.saved = [];
       }
@@ -683,14 +703,20 @@ export class SavedSearches {
   /** Keep a search; the same query kept twice by one person is one saved search. */
   save(userId: string, input: { name?: string; q: string; org?: string }): SavedSearch {
     const q = input.q.trim();
-    if (!q) throw new Error("a saved search needs a query");
+    if (!q) throw new Error("A saved search needs a query.");
+    if (q.length > MAX_SAVED_QUERY)
+      throw new Error(`A saved search is at most ${MAX_SAVED_QUERY} characters.`);
     const have = this.saved.find((s) => s.userId === userId && s.q === q && s.org === input.org);
     if (have) return have;
+    if (this.list(userId).length >= MAX_SAVED_PER_PERSON)
+      throw new Error(
+        `You keep ${MAX_SAVED_PER_PERSON} searches. Remove one before you keep another.`,
+      );
     this.counter += 1;
     const s: SavedSearch = {
       id: `ss${Date.now()}_${this.counter}`,
       userId,
-      name: (input.name ?? "").trim() || q,
+      name: ((input.name ?? "").trim() || q).slice(0, MAX_SAVED_QUERY),
       q,
       ...(input.org ? { org: input.org } : {}),
       at: Date.now(),
@@ -704,27 +730,56 @@ export class SavedSearches {
     const before = this.saved.length;
     this.saved = this.saved.filter((s) => !(s.userId === userId && s.id === id));
     if (this.saved.length === before) return false;
+    this.parsed.delete(id);
     this.persist();
     return true;
   }
 
   /**
-   * The saved searches a new text matches, for everyone but its author: the notification
-   * path behind "Keep this search · tells you when something new matches".
+   * A person left an organisation: the searches they kept for it go, and with `all` (they are
+   * in no organisation any more) the ones kept for none in particular go too.
    */
-  matching(text: string, meta: { author: string; place: string; orgId: string }): SavedSearch[] {
+  forget(userId: string, orgId: string, all = false): void {
+    const before = this.saved.length;
+    this.saved = this.saved.filter(
+      (s) => !(s.userId === userId && (s.org === orgId || (all && !s.org))),
+    );
+    if (this.saved.length !== before) this.persist();
+  }
+
+  /**
+   * The saved searches a new text matches, for everyone but its author: the notification
+   * path behind "Keep this search · tells you when something new matches". `hears` says
+   * whether a keeper may read the place the text was said in; a search is never told of text
+   * its keeper could not open.
+   */
+  matching(
+    text: string,
+    meta: { author: string; place: string; orgId: string },
+    hears: (userId: string) => boolean = () => true,
+  ): SavedSearch[] {
     const hay = text.toLowerCase();
     return this.saved.filter((s) => {
       if (s.userId === meta.author) return false;
       if (s.org && s.org !== meta.orgId) return false;
-      const parsed = parseQuery(s.q);
+      const parsed = this.parsedOf(s);
       if (parsed.kind && parsed.kind !== "message") return false;
       if (parsed.text && !hay.includes(parsed.text.toLowerCase())) return false;
       if (parsed.from && !same(parsed.from.replace(/^@/, ""), meta.author)) return false;
       if (parsed.in && !same(parsed.in.replace(/^#/, ""), meta.place.replace(/^#/, "")))
         return false;
-      return Boolean(parsed.text || parsed.from || parsed.in);
+      if (!(parsed.text || parsed.from || parsed.in)) return false;
+      return hears(s.userId);
     });
+  }
+
+  private parsedOf(s: SavedSearch): ReturnType<typeof parseQuery> {
+    let p = this.parsed.get(s.id);
+    if (!p) {
+      p = parseQuery(s.q);
+      this.parsed.set(s.id, p);
+    }
+    return p;
   }
 
   private persist(): void {

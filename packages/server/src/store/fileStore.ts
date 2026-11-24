@@ -24,6 +24,7 @@ import {
   type LiveStore,
   type LogKind,
   type Store,
+  StoreConflictError,
 } from "./types.js";
 
 /** Hand-edited documents keep the pretty layout they always had; the rest are compact. */
@@ -66,6 +67,13 @@ export class FileStore implements Store, LiveStore {
     const kept = copyLog(log);
     this.logs.set(`${kind}/${id}`, kept);
     this.persist(kind, id, kept);
+  }
+
+  /** Write a log the folder must not hold yet; one that is already there is left as it is. */
+  createLog(kind: LogKind, id: string, log: AnyLog): void {
+    if (existsSync(this.logPath(kind, id)))
+      throw new StoreConflictError(`the store already holds a ${kind} log called ${id}`);
+    this.writeLog(kind, id, log);
   }
 
   appendEvents(kind: LogKind, id: string, events: ChainEvent[], branches?: BranchMeta[]): void {

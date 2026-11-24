@@ -5,13 +5,15 @@
  *   branches (kind, log_id, name, parent, fork_point, created_seq, ord)   one row per branch
  *   events   (kind, log_id, branch, seq, event jsonb)                     one row per event
  *   docs     (name, json jsonb)                                           orgs, users, push
+ *   leases   (name, holder, expires_at)                                   which process serves it
  *
- * A log exists when it has a branch row. `appendEvents` inserts rows; `writeLog` replaces the
- * log in one transaction. The connection comes from `HENOSIS_DATABASE_URL` (`connect()`), or
+ * A log exists when it has a branch row. `appendEvents` inserts rows and never replaces a
+ * different event at a seq the log already holds; `createLog` writes a log only where none
+ * exists; `writeLog` replaces the log in one transaction. The connection comes from `HENOSIS_DATABASE_URL` (`connect()`), or
  * any pool with the `pg` shape, which is how the tests run it on pg-mem without a server.
  */
 import type { BranchMeta, ChainEvent } from "@henosis/kernel";
-import { type AnyLog, checkId, type LogKind, type Store } from "./types.js";
+import { type AnyLog, checkId, type LogKind, type Store, StoreConflictError } from "./types.js";
 
 export interface PgQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
@@ -46,7 +48,19 @@ const SCHEMA = [
     name text primary key,
     json jsonb not null
   )`,
+  `create table if not exists leases (
+    name text primary key,
+    holder text not null,
+    expires_at bigint not null
+  )`,
 ];
+
+/** Who holds a lease after an attempt to take it, and until when (ms since the epoch). */
+export interface LeaseState {
+  held: boolean;
+  holder: string;
+  until: number;
+}
 
 const UPSERT_BRANCH = `insert into branches (kind, log_id, name, parent, fork_point, created_seq, ord)
   values ($1, $2, $3, $4, $5, $6, $7)
@@ -144,8 +158,74 @@ export class PostgresStore implements Store {
           missing.map((name) => ({ name, parent: null, forkPoint: null, createdSeq: 0 })),
           known.size,
         );
-      await this.putEvents(c, kind, id, events);
+      await this.putEvents(c, kind, id, events, true);
+      await this.refuseOverwrite(c, kind, id, events);
     });
+  }
+
+  /** Write a log the database must not hold yet; one that is already there is left as it is. */
+  async createLog(kind: LogKind, id: string, log: AnyLog): Promise<void> {
+    checkId(kind, id);
+    await this.transaction(async (c) => {
+      const have = await c.query(
+        "select name from branches where kind = $1 and log_id = $2 limit 1",
+        [kind, id],
+      );
+      if (have.rows.length)
+        throw new StoreConflictError(`the store already holds a ${kind} log called ${id}`);
+      const all: ChainEvent[] = [];
+      for (const b of log.branches) all.push(...(log.events[b.name] ?? []));
+      await this.putBranches(c, kind, id, log.branches);
+      await this.putEvents(c, kind, id, all, true);
+      await this.refuseOverwrite(c, kind, id, all);
+    });
+  }
+
+  // ---- the lease: one process serves a database at a time (lease.ts) ---------------------
+
+  /**
+   * Take the lease when nobody holds it or the holder let it run out. Answers who holds it
+   * after the attempt and until when; `held` says whether that is `holder`.
+   */
+  async tryLease(name: string, holder: string, ttlMs: number, now = Date.now()): Promise<LeaseState> {
+    const until = now + ttlMs;
+    // Nobody ever held it: the row is made here. Somebody did and let it run out (or gave it
+    // back): the row changes hands in one statement, so two takers cannot both have it.
+    await this.pool.query(
+      `insert into leases (name, holder, expires_at) values ($1, $2, $3)
+       on conflict (name) do nothing`,
+      [name, holder, until],
+    );
+    await this.pool.query(
+      "update leases set holder = $2, expires_at = $3 where name = $1 and expires_at < $4",
+      [name, holder, until, now],
+    );
+    const r = await this.pool.query("select holder, expires_at from leases where name = $1", [
+      name,
+    ]);
+    const row = r.rows[0];
+    const current = String(row?.holder ?? "");
+    return { held: current === holder, holder: current, until: Number(row?.expires_at ?? 0) };
+  }
+
+  /**
+   * Keep the lease: true while it is still this holder's (in date or not: nobody took it).
+   * False once another process took it, however long ago, and whatever it did with it since.
+   */
+  async renewLease(name: string, holder: string, ttlMs: number, now = Date.now()): Promise<boolean> {
+    const r = await this.pool.query(
+      "update leases set expires_at = $3 where name = $1 and holder = $2 returning name",
+      [name, holder, now + ttlMs],
+    );
+    return r.rows.length > 0;
+  }
+
+  /** Give the lease back, so the next process need not wait for it to run out. */
+  async releaseLease(name: string, holder: string): Promise<void> {
+    await this.pool.query("update leases set expires_at = 0 where name = $1 and holder = $2", [
+      name,
+      holder,
+    ]);
   }
 
   async listLogs(kind: LogKind): Promise<string[]> {
@@ -198,6 +278,40 @@ export class PostgresStore implements Store {
     }
   }
 
+  /**
+   * An append never replaces another writer's event. The insert itself leaves a different
+   * event at the same seq alone (`putEvents`, guarded), so two writers cannot both win; this
+   * then reads back what the log holds at these seqs, and when it is not what was sent the
+   * whole append is refused (the transaction rolls back) and what was stored first stays.
+   * The same event sent again (a second flush of the same tail) is not a conflict.
+   */
+  private async refuseOverwrite(
+    c: PgQueryable,
+    kind: LogKind,
+    id: string,
+    events: ChainEvent[],
+  ): Promise<void> {
+    const firstSeq = new Map<string, number>();
+    for (const e of events)
+      firstSeq.set(e.branch, Math.min(firstSeq.get(e.branch) ?? e.seq, e.seq));
+    for (const [branch, seq] of firstSeq) {
+      const held = await c.query(
+        `select seq, event from events
+         where kind = $1 and log_id = $2 and branch = $3 and seq >= $4`,
+        [kind, id, branch, seq],
+      );
+      const ids = new Map(held.rows.map((r) => [Number(r.seq), (r.event as ChainEvent).id]));
+      for (const e of events) {
+        if (e.branch !== branch) continue;
+        const was = ids.get(e.seq);
+        if (was !== undefined && was !== e.id)
+          throw new StoreConflictError(
+            `another writer already stored event ${e.seq} of branch ${branch} in ${kind} ${id}`,
+          );
+      }
+    }
+  }
+
   private async putBranches(
     c: PgQueryable,
     kind: LogKind,
@@ -222,7 +336,10 @@ export class PostgresStore implements Store {
     kind: LogKind,
     id: string,
     events: ChainEvent[],
+    /** An append: an event already at a seq is replaced only by itself, never by another. */
+    guarded = false,
   ): Promise<void> {
+    const only = guarded ? " where events.event->>'id' = excluded.event->>'id'" : "";
     for (let at = 0; at < events.length; at += CHUNK) {
       const chunk = events.slice(at, at + CHUNK);
       const values: unknown[] = [];
@@ -233,7 +350,7 @@ export class PostgresStore implements Store {
       });
       await c.query(
         `insert into events (kind, log_id, branch, seq, event) values ${tuples.join(", ")}
-         on conflict (kind, log_id, branch, seq) do update set event = excluded.event`,
+         on conflict (kind, log_id, branch, seq) do update set event = excluded.event${only}`,
         values,
       );
     }

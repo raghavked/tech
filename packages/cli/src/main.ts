@@ -38,7 +38,8 @@ import { renderReport } from "./report.js";
 
 const USAGE = `henosis <command> [options]
 
-  serve    [--port 7700] [--dir ./store] [--model scripted|claude] [--token T]   run the session server
+  serve    [--port 7700] [--host 127.0.0.1] [--dir ./store] [--token T]         run the session server
+           [--model scripted|claude]                                            (--host: the address to listen on)
            [--store file|postgres] [--database-url URL]                         (postgres: the Team edition's store)
   migrate  --from <dir>|postgres --to <dir>|postgres [--database-url URL]      copy every log and document, verify head hashes
   demo     [--dir ./store-demo]                                                 offline multiplayer scenario
@@ -49,8 +50,8 @@ const USAGE = `henosis <command> [options]
                                                                                 a chat log reports its groups and councils (Council section)
   council  <org> [<id>] [--dir ./store]                                         a council's rounds and conclusion from the org's chat log; no id lists them
   fleet    <ledger.json>                                                        fleet brief from a project ledger
-  slack    --config slack.json [--port 7700] [--dir ./store] [--model ...]     serve plus the Slack adapter (socket mode)
-  github   --config github.json [--port 7700] [--dir ./store] [--model ...]    serve plus the GitHub adapter (one comment per pull request)
+  slack    --config slack.json [--port 7700] [--host ...] [--dir ./store] [--model ...]    serve plus the Slack adapter (socket mode)
+  github   --config github.json [--port 7700] [--host ...] [--dir ./store] [--model ...]   serve plus the GitHub adapter (one comment per pull request)
   digest   [--dir ./store] [--out ./digests | --smtp smtp://u:p@host:587]      the leads' digests: .eml files, SMTP, or the text to stdout
            [--from "Henosis <digest@example.com>"] [--cadence weekly|daily] [--to <user>] [--app-url URL]
 
@@ -59,7 +60,12 @@ slack.json: { "botToken": "xoxb-...", "appToken": "xapp-...", "map": { "teams": 
 github.json: { "token": "ghp_...", "prs": { "<sessionId>": "owner/repo#418" }, "projects": ["billing"],
              "appBaseUrl": "https://henosis.example.com", "apiBaseUrl": "https://henosis.example.com" }
 
-Environment: HENOSIS_OFFLINE=1 blocks the Claude adapter; ANTHROPIC_API_KEY enables it.
+Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys included; ANTHROPIC_API_KEY
+             is the key --model claude runs on.
+             HENOSIS_TENANCY=shared|workspaces: one organisation (the default), or a server of workspaces
+             where each company makes its own, sees only that, and its agents run no commands on this machine.
+             HENOSIS_KEYS_SECRET seals the model key each workspace connects (16 characters or more). A folder
+             store keeps one beside itself when it is unset; with --store postgres no key can be connected without it.
              HENOSIS_TOKEN is the dev-mode shared token; HENOSIS_OIDC_ISSUER, HENOSIS_OIDC_CLIENT_ID
              and (optional) HENOSIS_OIDC_AUDIENCE switch serve to single sign-on (docs/07, "Identity").
              HENOSIS_AUTH=supabase with SUPABASE_URL and SUPABASE_ANON_KEY (optional SUPABASE_JWT_SECRET,
@@ -108,14 +114,22 @@ function chatOrUsage<T>(load: () => T): T {
 }
 
 /** The store `serve` and `slack` run on: a folder (the default) or postgres (`--store postgres`). */
-async function pickStore(flags: Record<string, string | true>, root: string) {
+async function pickStore(flags: Record<string, string | true>, root: string, serving = true) {
   const databaseUrl = typeof flags["database-url"] === "string" ? flags["database-url"] : undefined;
   try {
     const kind = storeKindOf(flag(flags, "store", "file"));
     const store = await openLiveStore(kind, {
       root,
       databaseUrl,
+      // A command that only reads (the digest) opens the database beside the server.
+      lease: serving,
       log: (l) => process.stderr.write(`${l}\n`),
+      // One server serves a database at a time. Should another take it over from this one
+      // (it stopped renewing its hold for a while), this one ends rather than serve old data.
+      onLost: () => {
+        process.stderr.write("henosis: another server now serves this database; stopping\n");
+        process.exit(1);
+      },
     });
     return { kind, store };
   } catch (err) {
@@ -126,6 +140,44 @@ async function pickStore(flags: Record<string, string | true>, root: string) {
 /** The settings page's E-mail row: a mailer is configured when `henosis digest` has somewhere to send. */
 function mailConfigured(env: NodeJS.ProcessEnv): boolean {
   return Boolean(env.HENOSIS_SMTP_URL?.trim());
+}
+
+/** How long a stop may take before the process ends anyway. */
+const STOP_GRACE_MS = 5000;
+
+/**
+ * SIGINT and SIGTERM close the server and end the process. A close that does not finish in a
+ * few seconds does not keep a half-dead server on the port: the process ends regardless, and a
+ * second signal ends it at once.
+ */
+function stopOnSignal(close: () => Promise<void>): void {
+  let stopping = false;
+  const stop = () => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    setTimeout(() => {
+      process.stderr.write("henosis: the server did not close in time; stopping now\n");
+      process.exit(1);
+    }, STOP_GRACE_MS).unref();
+    close().then(
+      () => process.exit(0),
+      (err: unknown) => {
+        process.stderr.write(`henosis: ${err instanceof Error ? err.message : String(err)}\n`);
+        process.exit(1);
+      },
+    );
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
+
+/** A promise nobody caught is written down, not left to end the process without a word. */
+function logUnhandled(): void {
+  process.on("unhandledRejection", (reason) => {
+    process.stderr.write(
+      `henosis: unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}\n`,
+    );
+  });
 }
 
 function pickModel(name: string): Model {
@@ -144,6 +196,8 @@ function pickModel(name: string): Model {
 async function main(): Promise<number> {
   const [cmd, ...rest] = process.argv.slice(2);
   const { positional, flags } = parseArgs(rest);
+  // A server that stays up keeps going past a promise nobody caught, and says what it was.
+  if (cmd === "serve" || cmd === "slack" || cmd === "github") logUnhandled();
   switch (cmd) {
     case "serve": {
       const port = Number(flag(flags, "port", "7700"));
@@ -180,12 +234,7 @@ async function main(): Promise<number> {
       process.stdout.write(
         `henosis server on ws://127.0.0.1:${bound}/ws (model ${model.name}, store ${kind === "file" ? root : `postgres, blobs under ${root}`}${identity})\n`,
       );
-      const stop = async () => {
-        await server.close();
-        process.exit(0);
-      };
-      process.on("SIGINT", stop);
-      process.on("SIGTERM", stop);
+      stopOnSignal(() => server.close());
       return new Promise(() => {});
     }
     case "slack": {
@@ -228,13 +277,10 @@ async function main(): Promise<number> {
       process.stdout.write(
         `henosis server on ws://127.0.0.1:${bound}/ws with Slack adapter (socket mode)\n`,
       );
-      const stop = async () => {
+      stopOnSignal(async () => {
         await adapter.stop();
         await server.close();
-        process.exit(0);
-      };
-      process.on("SIGINT", stop);
-      process.on("SIGTERM", stop);
+      });
       return new Promise(() => {});
     }
     case "github": {
@@ -278,19 +324,16 @@ async function main(): Promise<number> {
       process.stdout.write(
         `henosis server on ws://127.0.0.1:${bound}/ws with GitHub adapter (${Object.keys(cfg.prs).length} pull request(s))\n`,
       );
-      const stop = async () => {
+      stopOnSignal(async () => {
         adapter.stop();
         await server.close();
-        process.exit(0);
-      };
-      process.on("SIGINT", stop);
-      process.on("SIGTERM", stop);
+      });
       return new Promise(() => {});
     }
     case "digest": {
       const { EmailDigest, FileMailer, parseSmtpUrl, SmtpMailer } = await import("@henosis/email");
       const root = resolve(flag(flags, "dir", "./store"));
-      const { store } = await pickStore(flags, root);
+      const { store } = await pickStore(flags, root, false);
       const server = new HenosisServer({
         root,
         store,

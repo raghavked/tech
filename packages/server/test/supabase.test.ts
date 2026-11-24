@@ -192,7 +192,7 @@ describe("supabase identity", () => {
     const token = await project.token({
       sub: ANA,
       email: "ana@acme.test",
-      user_metadata: { full_name: "Ana Lovelace", name: "ana" },
+      user_metadata: { full_name: "Ana Lovelace", name: "ana", email_verified: true },
       app_metadata: { provider: "email", groups: ["acme-everyone"] },
     });
     expect(await auth.verify(token)).toEqual({
@@ -205,8 +205,24 @@ describe("supabase identity", () => {
     // The name falls back to `name`, then the email.
     const bo = await project.token({ sub: BO, user_metadata: { name: "Bo" } });
     expect((await auth.verify(bo)).name).toBe("Bo");
-    const cy = await project.token({ sub: CY, email: "cy@acme.test" });
+    // A session that began with a code sent to the address proves the address.
+    const cy = await project.token({
+      sub: CY,
+      email: "cy@acme.test",
+      amr: [{ method: "otp", timestamp: 1 }],
+    });
     expect((await auth.verify(cy)).name).toBe("cy@acme.test");
+    // An address nobody confirmed names nobody: the person is known by their id alone, so an
+    // invitation "for this address" cannot be taken by typing the address at sign-up.
+    const claimed = await project.token({
+      sub: CY,
+      email: "cfo@acme.test",
+      user_metadata: { email_verified: false },
+    });
+    expect(await auth.verify(claimed)).toMatchObject({ userId: CY, email: null, name: null });
+    // An anonymous sign-in is nobody in particular.
+    const anon = await project.token({ sub: "anon-1", is_anonymous: true });
+    await expect(auth.verify(anon)).rejects.toThrow(/sign in with your email/);
     // The key set was fetched once and kept.
     expect(project.hits).toBe(1);
   });

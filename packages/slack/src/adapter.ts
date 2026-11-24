@@ -182,7 +182,7 @@ export class SlackAdapter {
     );
   }
 
-  private attachSession(host: ProjectHost, sessionId: string): void {
+  private attachSession(host: ProjectHost, sessionId: string, isNew = false): void {
     if (this.threads.has(sessionId)) return;
     const channel = this.channelFor(host);
     if (!channel) return;
@@ -204,6 +204,12 @@ export class SlackAdapter {
     void this.opts.client.post({ channel, ...r }).then((posted) => {
       this.threads.set(sessionId, posted);
       sh?.session.onEvent((e) => void this.onSessionEvent(host, sessionId, e));
+      // The agent takes its seat as the session is made, before this thread exists: a new
+      // session's thread says so here, once.
+      const seated = Object.values(sh?.session.state().participants ?? {}).some(
+        (p) => p.actor.kind === "agent",
+      );
+      if (isNew && seated) this.queue(sessionId, joinLine(this.nameOf(host, ownerId), true));
       this.flushLater(sessionId);
     });
   }
@@ -211,7 +217,7 @@ export class SlackAdapter {
   private onProjectEvent(host: ProjectHost, e: ProjectEvent): void {
     switch (e.kind) {
       case "session.registered":
-        this.attachSession(host, e.payload.sessionId);
+        this.attachSession(host, e.payload.sessionId, true);
         break;
       case "fleet.contention.opened": {
         const r = this.renderContention(host, e.payload.contentionId);

@@ -8,6 +8,9 @@ import {
   CouncilRound,
   DEFAULT_COUNCIL_ROUNDS,
   GroupRole,
+  MAX_COUNCIL_MEMBERS,
+  MAX_COUNCIL_ROUND_PLAN,
+  MAX_DISCUSSION_ROUNDS,
 } from "./events.js";
 
 export const ChatClientMessage = z.discriminatedUnion("type", [
@@ -49,11 +52,15 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
     type: z.literal("chat.council.convene"),
     groupId: z.string().min(1),
     task: z.string().min(1).max(4000),
-    members: z.array(CouncilMember).min(1),
+    members: z.array(CouncilMember).min(1).max(MAX_COUNCIL_MEMBERS),
     /** Defaults to the convener's own model among the members, else the first member. */
     chair: CouncilMember.optional(),
-    rounds: z.array(CouncilRound).min(1).default(DEFAULT_COUNCIL_ROUNDS),
-    discussionRounds: z.number().int().min(0).default(1),
+    rounds: z
+      .array(CouncilRound)
+      .min(1)
+      .max(MAX_COUNCIL_ROUND_PLAN)
+      .default(DEFAULT_COUNCIL_ROUNDS),
+    discussionRounds: z.number().int().min(0).max(MAX_DISCUSSION_ROUNDS).default(1),
     budget: z.number().int().min(1).nullable().default(null),
   }),
   /** A private word to one member model, by its profile id. */

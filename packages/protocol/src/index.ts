@@ -74,6 +74,11 @@ export const DirectiveInput = z.object({
   supersedes: z.array(z.string()).default([]),
   /** Ask the runner to abandon the current turn at the next safe point and re-plan. */
   interrupt: z.boolean().default(false),
+  /**
+   * What sent the directive, for a host that relays its outcome (a council's step is
+   * `council:<id>:<step>`). Never shown: the text is what people and the agent read.
+   */
+  ref: z.string().min(1).max(160).optional(),
 });
 export type DirectiveInput = z.infer<typeof DirectiveInput>;
 

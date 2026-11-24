@@ -1,7 +1,9 @@
 /**
  * Token usage across the store, for GET /api/usage.
  *
- *   GET /api/usage?org=&team=&project=&user=&since=<seq>  -> UsageReport
+ *   GET /api/usage?org=&team=&project=&owner=&since=<seq>  -> UsageReport
+ *
+ * `owner` narrows the report to one person's sessions; `user` is only who is asking.
  *
  * The numbers come from the session logs: every `agent.model.completed` event carries the
  * usage the model reported, summed over the own events of every branch (inherited history is
@@ -68,10 +70,14 @@ export interface UsageSource {
 
 export function usageQueryOf(params: URLSearchParams): UsageQuery {
   const out: UsageQuery = {};
-  for (const k of ["org", "team", "project", "user"] as const) {
+  for (const k of ["org", "team", "project"] as const) {
     const v = params.get(k)?.trim();
     if (v) out[k] = v;
   }
+  // `owner` filters by the person whose sessions are counted. `user` is who is asking (every
+  // route's identity parameter) and never narrows the report: an admin reads the whole workspace.
+  const owner = params.get("owner")?.trim();
+  if (owner) out.user = owner;
   const since = params.get("since")?.trim();
   if (since) out.since = since;
   const turns = params.get("turns")?.trim();

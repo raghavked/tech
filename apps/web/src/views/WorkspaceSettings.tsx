@@ -184,10 +184,12 @@ function ModelKey({ workspace, identity }: { workspace: Workspace; identity: Ide
       {m.connected ? (
         <>
           <p className="ws-key">
-            <span className="mono">{c.connected(m.last4 ?? "")}</span>
-            <span className="small muted">
-              {c.connectedBy(m.addedByName ?? m.addedBy ?? "", shortDate(m.addedAt))}
-            </span>
+            <span className="mono">{m.last4 ? c.connected(m.last4) : c.connectedPlain}</span>
+            {(m.addedByName ?? m.addedBy) && (
+              <span className="small muted">
+                {c.connectedBy(m.addedByName ?? m.addedBy ?? "", shortDate(m.addedAt))}
+              </span>
+            )}
           </p>
           {m.status === "refused" && <p className="small danger">{c.refusedLine}</p>}
           {m.status === "unreadable" && <p className="small danger">{c.unreadableLine}</p>}

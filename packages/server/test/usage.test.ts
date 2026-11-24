@@ -103,10 +103,14 @@ describe("GET /api/usage", () => {
   });
 
   it("filters by user and project; an ISO since is named, not applied", async () => {
-    const mine = (await (await fetch(`${base}/api/usage?user=ana`)).json()) as UsageReport;
+    const mine = (await (await fetch(`${base}/api/usage?owner=ana`)).json()) as UsageReport;
     expect(mine.bySession.map((x) => x.sessionId)).toEqual(["s-ana"]);
     expect(mine.totals).toEqual(summed(server, "s-ana").usage);
     expect(mine.byUser.map((u) => u.userId)).toEqual(["ana"]);
+    // `user` is who is asking, on this route as on every other: it narrows nothing, so a
+    // person reads the whole report and not only their own sessions.
+    const asAna = (await (await fetch(`${base}/api/usage?user=ana`)).json()) as UsageReport;
+    expect(asAna.bySession.map((x) => x.sessionId).sort()).toEqual(["s-ana", "s-bo"]);
     const none = (await (await fetch(`${base}/api/usage?project=nope`)).json()) as UsageReport;
     expect(none.bySession).toEqual([]);
     expect(none.totals).toEqual(ZERO_USAGE);
@@ -126,7 +130,7 @@ describe("GET /api/usage", () => {
     const s = server.host("s-ana").session;
     const head = s.state().seq;
     const after = (await (
-      await fetch(`${base}/api/usage?user=ana&since=${head}`)
+      await fetch(`${base}/api/usage?owner=ana&since=${head}`)
     ).json()) as UsageReport;
     expect(after.since).toBe(head);
     expect(after.totals).toEqual(ZERO_USAGE);
@@ -134,7 +138,7 @@ describe("GET /api/usage", () => {
     const firstCall = s.events().find((e) => e.kind === "agent.model.completed");
     expect(firstCall).toBeDefined();
     const fromFirst = (await (
-      await fetch(`${base}/api/usage?user=ana&since=${firstCall?.seq ?? 0}`)
+      await fetch(`${base}/api/usage?owner=ana&since=${firstCall?.seq ?? 0}`)
     ).json()) as UsageReport;
     const firstUsage = firstCall?.kind === "agent.model.completed" ? firstCall.payload.usage : null;
     expect(firstUsage).toBeTruthy();
@@ -144,7 +148,7 @@ describe("GET /api/usage", () => {
   });
 
   it("turns=N counts the last N turns of every session; cache, forecast and budgets ride along", async () => {
-    const all = (await (await fetch(`${base}/api/usage?user=ana`)).json()) as UsageReport;
+    const all = (await (await fetch(`${base}/api/usage?owner=ana`)).json()) as UsageReport;
     const s = server.host("s-ana").session.state();
     expect(all.turns).toBeNull();
     // Every row keeps its in/out split; cache is reported beside the budget, never in it.
@@ -170,14 +174,14 @@ describe("GET /api/usage", () => {
     expect(all.forecast.turnsToWarn).toBeLessThanOrEqual(all.forecast.turnsToBudget ?? 0);
     expect(all.forecast.method).toContain("nothing stops");
     // The last turn only: the usage of the model calls in that turn, one turn ended.
-    const last = (await (await fetch(`${base}/api/usage?user=ana&turns=1`)).json()) as UsageReport;
+    const last = (await (await fetch(`${base}/api/usage?owner=ana&turns=1`)).json()) as UsageReport;
     expect(last.turns).toBe(1);
     expect(last.bySession[0]?.turns).toBe(1);
     const lastTurn = s.turns[s.turns.length - 1];
     expect(last.totals).toEqual(lastTurn?.usage);
     // More turns than the session has: everything, same as no range.
     const wide = (await (
-      await fetch(`${base}/api/usage?user=ana&turns=999`)
+      await fetch(`${base}/api/usage?owner=ana&turns=999`)
     ).json()) as UsageReport;
     expect(wide.totals).toEqual(all.totals);
     const bad = (await (await fetch(`${base}/api/usage?turns=soon`)).json()) as UsageReport;

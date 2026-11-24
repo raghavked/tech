@@ -15,6 +15,7 @@ import {
   councilLabel,
   councilsOf,
   type Group,
+  isMember as isGroupMember,
   memberName,
   memberOfMention,
   unreadIn,
@@ -48,11 +49,12 @@ import {
   type ToolRegistry,
 } from "@henosis/runner";
 import { type RawData, type WebSocket, WebSocketServer } from "ws";
+import { z } from "zod";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
-import { CouncilHost } from "./councilHost.js";
+import { CouncilHost, plainStepText } from "./councilHost.js";
 import { EXPORT_PATH, exportHeaders, exportSessionMarkdown } from "./export.js";
 import {
   castGlanceVote,
@@ -65,14 +67,28 @@ import {
   UsageDays,
 } from "./glance.js";
 import type { ClientLink, SessionHost } from "./host.js";
+import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
 import { KeyVault } from "./keys.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
 import { ModelFactory, offlineFromEnv } from "./models.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
-import { SAVED_SEARCH_PATH, SavedSearches, SEARCH_PATH, search, searchQueryOf } from "./search.js";
-import { FileStore, type LiveStore, LogWriter, MirrorStore } from "./store/index.js";
+import {
+  MAX_SAVED_QUERY,
+  SAVED_SEARCH_PATH,
+  SavedSearches,
+  SEARCH_PATH,
+  search,
+  searchQueryOf,
+} from "./search.js";
+import {
+  FileStore,
+  type LiveStore,
+  LogWriter,
+  MirrorStore,
+  StoreBusyError,
+} from "./store/index.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 
@@ -151,6 +167,61 @@ const DEFAULT_POLICY: SessionPolicy = { ...DEFAULT_SESSION_POLICY };
 
 /** How old the documents of a shared database may be before a read refreshes them. */
 const FRESH_FOR_MS = 2000;
+/** How many messages that are not messages a socket may send before it is closed. */
+const MAX_BAD_MESSAGES = 5;
+/** How long `close()` waits for the http server before it stops waiting. */
+const CLOSE_GRACE_MS = 2000;
+
+const issuesOf = (err: z.ZodError): string =>
+  err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+
+/** `POST /api/search/saved`: a query to keep, at most 200 characters. */
+const SavedSearchInput = z.object({
+  q: z.string().trim().min(1).max(MAX_SAVED_QUERY),
+  name: z.string().trim().max(MAX_SAVED_QUERY).optional(),
+  org: z.string().min(1).max(64).optional(),
+});
+/** `POST /api/notifications`: the ids to mark read. */
+const ReadInput = z.object({ read: z.array(z.string().max(64)).max(500).default([]) });
+/** `POST /api/push/subscribe`: one device of one person. */
+const PushSubscriptionInput = z.object({
+  userId: z.string().min(1).max(128),
+  platform: z.enum(["web", "ios", "android", "desktop"]),
+  token: z.string().min(1).max(4096),
+  endpoint: z.string().max(2048).optional(),
+});
+/** `POST /api/memory/:org/keep` and `/retract`. */
+const MemoryActionInput = z.object({
+  conflictId: z.string().max(128).optional(),
+  winnerId: z.string().max(128).nullable().optional(),
+  entryId: z.string().max(128).optional(),
+  reason: z.string().max(2000).optional(),
+  note: z.string().max(2000).optional(),
+});
+
+function isHealthPath(path: string): boolean {
+  return path === "/health" || path === "/api/health";
+}
+
+/** Ids the system writes under (the curator, an agent, a model, a session): never a person's. */
+const NOT_A_PERSON = /^(curator|agent|system|council|anonymous|unknown)$|^(model|session|agent):/;
+
+/** The header a client names the signed-in person in, beside (or instead of) `?user=`. */
+export const USER_HEADER = "x-henosis-user";
+
+/** What a socket is told when its person was taken out of the workspace it was reading. */
+const NO_LONGER_IN = "unauthorized: you are no longer in this workspace";
+/** The token ceiling of a council in a workspace on its own key, when the convener named none. */
+export const DEFAULT_KEYED_COUNCIL_BUDGET = 400_000;
+/** How many councils one person may have open at once in a workspace of the hosted service. */
+export const MAX_OPEN_COUNCILS_PER_PERSON = 5;
+
+/** One open socket, as the server needs it when a person is taken out of a workspace. */
+interface Connection {
+  userId(): string | null;
+  /** Drop everything the socket holds of an organisation and say why. */
+  dropOrg(orgId: string, why: string): void;
+}
 
 type AnyClientMessage = ClientMessage | ProjectClientMessage | ChatClientMessage;
 const AnyClientMessageSchema = ClientMessage.or(ProjectClientMessage).or(ChatClientMessage);
@@ -196,9 +267,17 @@ export class HenosisServer {
   readonly integrations: Integrations;
   /** Member models (docs/19_council.md): the `Model` a profile runs on, by provider and model id. */
   readonly models: ModelFactory;
+  /** The tools an agent may call here: every one given, less those a server of workspaces must not run. */
+  readonly tools: ToolRegistry;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
   private readonly pendingReplies = new Map<string, PendingReply[]>();
+  /** Writes per person: a burst, then a steady few a second (http.ts `RateLimit`). */
+  private readonly writes = new RateLimit(120, 20);
+  /** Forced reads of the shared documents: a burst, then four a second. */
+  private readonly refreshes = new RateLimit(8, 4);
+  /** Every open socket with what it is subscribed to, so a removal reaches it (`evict`). */
+  private readonly connections = new Set<Connection>();
   private http: Server | null = null;
   private wss: WebSocketServer | null = null;
 
@@ -219,9 +298,16 @@ export class HenosisServer {
       ...(opts.envKey === false ? { claude: () => false } : {}),
       ...(opts.offline ? { offline: opts.offline } : {}),
       ...(opts.buildKeyed ? { buildKeyed: opts.buildKeyed } : {}),
+      // A store other processes write: what the provider says of a key is recorded on the
+      // keys as the store holds them at that moment.
+      ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
       log: opts.log,
     });
     this.orgs.tenancy = opts.tenancy ?? "shared";
+    // A server of workspaces runs nothing on its own machine for anyone: a tool that starts a
+    // process here (the shell) would run with this process's files and environment, which hold
+    // every workspace's logs and the secret their keys are sealed with.
+    this.tools = this.orgs.strict ? opts.tools.withoutHostTools() : opts.tools;
     // supabase mode on a one-org server: a verified stranger is placed by the auto-join rules
     // (orgs.ts). On a server of workspaces nobody is placed: people make or join a workspace.
     this.orgs.autoJoin =
@@ -265,8 +351,13 @@ export class HenosisServer {
    * `DEFAULT_RATING`. The session is driven on, as after a vote over the socket.
    */
   glanceVote(userId: string, input: GlanceVote): GlanceVoteResult {
+    const source = this.glanceSource(userId);
+    // On a server of workspaces a vote reaches only a project of the person's own workspaces;
+    // any other project answers as a project that does not exist, whatever it holds.
+    if (this.orgs.strict && ![...source.projects].some((p) => p.projectId === input.projectId))
+      throw new GlanceVoteError(404, "not found");
     const src: GlanceVoteSource = {
-      ...this.glanceSource(userId),
+      ...source,
       find: (projectId, sessionId) => {
         const host = this.projects.get(projectId) ?? null;
         if (!host) return null;
@@ -318,7 +409,7 @@ export class HenosisServer {
       name: ref.name,
       // The workspace's own key when it connected one, else the server's model (models.ts).
       model: this.models.sessionModel(ref.orgId),
-      tools: this.opts.tools,
+      tools: this.tools,
       sessionPolicy: this.opts.defaultPolicy ?? DEFAULT_POLICY,
       memory: this.memory(ref.orgId),
     };
@@ -334,17 +425,27 @@ export class HenosisServer {
     host.onSessionAttached((sessionId, sh) => {
       sh.session.onEvent((e) => {
         const st = sh.session.state(e.branch);
-        const participants = Object.values(st.participants).map((pp) => ({
-          id: pp.actor.id,
-          name: pp.actor.name,
-          role: pp.role,
-          isDriver: st.driver === pp.actor.id,
-          kind: pp.actor.kind,
-        }));
+        const participants = Object.values(st.participants)
+          // On a server of workspaces a person taken out of the workspace is told nothing more
+          // of a session they once joined.
+          .filter(
+            (pp) =>
+              pp.actor.kind !== "human" ||
+              !this.orgs.strict ||
+              this.orgs.isMember(pp.actor.id, ref.orgId),
+          )
+          .map((pp) => ({
+            id: pp.actor.id,
+            name: pp.actor.name,
+            role: pp.role,
+            isDriver: st.driver === pp.actor.id,
+            kind: pp.actor.kind,
+          }));
         this.notifier.onSessionEvent(projectId, sessionId, e, participants, st.policy, {
           title: st.title,
           ownerId: st.ownerId,
           projectName: host.state().name || ref.name,
+          titleOf: (id) => host.state().sessions[id]?.title ?? null,
         });
         if (e.kind === "agent.model.completed" && e.payload.usage)
           this.usageDays.record(st.ownerId ?? "unknown", e.payload.usage);
@@ -381,7 +482,7 @@ export class HenosisServer {
       orgId,
       chat: host.chat,
       projectFor: (group) => this.projectForGroup(orgId, group),
-      profile: (profileId) => this.orgs.agentProfile(profileId),
+      profile: (profileId) => this.orgs.agentProfile(profileId, orgId),
       modelFor: (profile) => this.memberModel(orgId, profile),
       personName: (userId) => this.orgs.user(userId)?.name ?? this.names.get(userId) ?? userId,
       onUsage: (userId, usage) => this.usageDays.record(userId, usage),
@@ -407,10 +508,40 @@ export class HenosisServer {
   private projectForGroup(orgId: string, group: Group): ProjectHost | null {
     const org = this.orgs.orgs.orgs.find((o) => o.id === orgId);
     if (!org) return null;
+    const own = org.teams.flatMap((t) => t.projects);
     const team = group.scope.teamId ? org.teams.find((t) => t.id === group.scope.teamId) : null;
-    const projectId =
-      group.scope.projectId ?? team?.projects[0]?.id ?? org.teams.flatMap((t) => t.projects)[0]?.id;
+    // A scope naming a project of another organisation (a group in an older log) is not
+    // followed: a council never opens a project outside its own organisation.
+    const scoped = own.find((p) => p.id === group.scope.projectId)?.id;
+    const projectId = scoped ?? team?.projects[0]?.id ?? own[0]?.id;
     return projectId ? this.project(projectId) : null;
+  }
+
+  /**
+   * Whether a group's scope names a team and a project of this organisation (and the project
+   * is in the team, when both are named). An empty scope is the organisation itself.
+   */
+  private scopeInOrg(orgId: string, scope: ChatScope): boolean {
+    const org = this.orgs.orgs.orgs.find((o) => o.id === orgId);
+    if (!org) return false;
+    const team = scope.teamId ? org.teams.find((t) => t.id === scope.teamId) : null;
+    if (scope.teamId && !team) return false;
+    if (!scope.projectId) return true;
+    const within = team ? [team] : org.teams;
+    return within.some((t) => t.projects.some((p) => p.id === scope.projectId));
+  }
+
+  /** On the hosted service a person keeps a few councils open at once, not any number. */
+  private admitCouncil(host: ChatHost, userId: string): void {
+    if (!this.orgs.strict) return;
+    const open = Object.values(host.state().councils).filter(
+      (c) => c.by === userId && c.status !== "concluded",
+    ).length;
+    if (open >= MAX_OPEN_COUNCILS_PER_PERSON)
+      throw new KernelError(
+        "invalid",
+        `You have ${open} councils open. End one before you convene another.`,
+      );
   }
 
   /**
@@ -458,11 +589,29 @@ export class HenosisServer {
         return { projectId, sessionId, title: st.title, ownerId: st.ownerId };
       },
       isLead: (userId, scope) => this.isLead(userId, orgId, scope),
+      scope: (scope) => this.scopeInOrg(orgId, scope),
+      inScope: (userId, scope) => {
+        if (!inOrg(userId) || !this.scopeInOrg(orgId, scope)) return false;
+        const u = this.orgs.user(userId);
+        // A person on trust is in every team and project of the organisation, as for sessions.
+        if (!u || (!scope.teamId && !scope.projectId)) return true;
+        if (u.orgs.some((o) => o.orgId === orgId && o.role === "admin")) return true;
+        if (scope.projectId) {
+          const ref = this.orgs.project(scope.projectId);
+          return ref ? deriveProjectRole(u, ref) !== null : false;
+        }
+        const team = org()?.teams.find((t) => t.id === scope.teamId);
+        return (
+          u.teams.some((t) => t.teamId === scope.teamId) ||
+          u.orgs.some((o) => o.orgId === orgId) ||
+          Boolean(team?.projects.some((p) => u.projects.some((m) => m.projectId === p.id)))
+        );
+      },
       // Phase-0 identity (no users.json, no agents.json) takes member models on trust.
       ...(this.orgs.strict || this.orgs.users.size > 0 || this.orgs.agents.agents.length > 0
         ? {
             profile: (profileId: string) => {
-              const p = this.orgs.agentProfile(profileId);
+              const p = this.orgs.agentProfile(profileId, orgId);
               if (!p || !this.orgs.agentInOrg(p, orgId)) return null;
               return { id: p.id, name: p.name, ownerId: p.ownerId };
             },
@@ -476,11 +625,18 @@ export class HenosisServer {
     const u = this.orgs.user(userId);
     if (!u) return false;
     if (u.orgs.some((o) => o.orgId === orgId && o.role === "admin")) return true;
+    // A scope outside the organisation gives nobody authority here.
+    if (!this.scopeInOrg(orgId, scope)) return false;
     if (scope.projectId) {
       const ref = this.orgs.project(scope.projectId);
       const role = ref ? deriveProjectRole(u, ref) : null;
       if (role === "lead" || role === "admin") return true;
-      if ((this.projects.get(scope.projectId)?.project.rankOf(userId) ?? 0) >= PROJECT_RANK.lead)
+      // On a server of workspaces authority is the role identity gives now, never a rank the
+      // project's ledger remembers from before.
+      if (
+        !this.orgs.strict &&
+        (this.projects.get(scope.projectId)?.project.rankOf(userId) ?? 0) >= PROJECT_RANK.lead
+      )
         return true;
     }
     if (scope.teamId && u.teams.some((t) => t.teamId === scope.teamId && t.role !== "member"))
@@ -531,9 +687,17 @@ export class HenosisServer {
       orgId: string;
       link: string;
       ref: string;
+      /** A group's message: only the group's own people are told. */
+      group?: Group;
     },
   ): void {
-    for (const s of this.searches.matching(text, meta))
+    // A kept search hears only what its keeper may read at this moment: on a server of
+    // workspaces, text said in a workspace they are in now; in a group, only as its member.
+    const hears = (userId: string): boolean => {
+      if (this.orgs.strict && !this.orgs.isMember(userId, meta.orgId)) return false;
+      return meta.group ? isGroupMember(meta.group, userId) : true;
+    };
+    for (const s of this.searches.matching(text, meta, hears))
       this.notifier.notify(s.userId, {
         kind: "search",
         who: meta.authorName,
@@ -561,6 +725,7 @@ export class HenosisServer {
       orgId: host.orgId,
       link: `henosis://c/${host.orgId}/${group.id}`,
       ref: e.payload.messageId,
+      group,
     });
     for (const mention of e.payload.mentions) {
       const member = memberOfMention(group, mention);
@@ -724,7 +889,9 @@ export class HenosisServer {
             title: s.title,
             ownerId: s.ownerId,
             live: live?.status ?? null,
-            doing: goalText(live?.intent.goal) ?? s.report?.goal ?? s.report?.summary ?? null,
+            doing: doingLine(
+              goalText(live?.intent.goal) ?? s.report?.goal ?? s.report?.summary ?? null,
+            ),
             tokens: usageTotal(live?.usage ?? s.report?.usage),
             crew: s.crew,
           });
@@ -779,17 +946,71 @@ export class HenosisServer {
    * of a project is recorded in that project's ledger with the same role the first time they
    * join one of its sessions or subscribe to it, so the project directives and fleet
    * resolutions the web client offers them are accepted. Unknown users keep the member role
-   * they get when they join a session; a ledger role is never lowered here.
+   * they get when they join a session. On a one-org server a ledger role is never lowered
+   * here; on a server of workspaces the ledger follows the workspace role both ways, so an
+   * admin made a member stops leading the moment they are.
    */
   private ensureLedgerRole(projectHost: ProjectHost, userId: string | null): void {
     const user = this.orgs.user(userId);
     const ref = this.orgs.project(projectHost.projectId);
     if (!user || !ref) return;
     const role = deriveProjectRole(user, ref);
-    if (!role || role === "member") return;
     const current = projectHost.state().members[user.id];
+    if (this.orgs.strict) {
+      // A person no longer placed here keeps no rank above a member's.
+      const now = role ?? "member";
+      if (current ? current.role === now : now === "member") return;
+      projectHost.project.join(user.id, user.name, now);
+      return;
+    }
+    if (!role || role === "member") return;
     if (current && PROJECT_RANK[current.role] >= PROJECT_RANK[role]) return;
     projectHost.project.join(user.id, user.name, role);
+  }
+
+  /** The workspace role of a person changed: every open project of the workspace follows. */
+  private syncLedgerRoles(orgId: string, userId: string): void {
+    for (const p of this.projects.values())
+      if (this.orgs.project(p.projectId)?.orgId === orgId) this.ensureLedgerRole(p, userId);
+  }
+
+  /**
+   * A person was taken out of a workspace, or left it: every socket of theirs lets go of it,
+   * they leave its groups, and what their inbox and their kept searches held of it goes. Their
+   * rank in its projects falls to a member's, and their sessions keep their history.
+   */
+  private evict(orgId: string, userId: string): void {
+    for (const c of this.connections) if (c.userId() === userId) c.dropOrg(orgId, NO_LONGER_IN);
+    const chat = this.chats.get(orgId)?.chat;
+    if (chat)
+      for (const g of Object.values(chat.state().groups)) {
+        if (!isGroupMember(g, userId)) continue;
+        try {
+          chat.removeMember(userId, g.id, { kind: "human", userId });
+        } catch (err) {
+          this.opts.log?.(
+            `chat: ${userId} not removed from ${g.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    const projectIds = new Set(
+      this.orgs.orgs.orgs
+        .find((o) => o.id === orgId)
+        ?.teams.flatMap((t) => t.projects.map((p) => p.id)) ?? [],
+    );
+    this.notifier.drop(userId, (n) => {
+      const c = n.link.match(/^henosis:\/\/c\/([^/?#]+)/);
+      if (c) return c[1] === orgId;
+      const p = n.link.match(/^henosis:\/\/p\/([^/?#]+)/);
+      return Boolean(p && projectIds.has(p[1] as string));
+    });
+    this.searches.forget(userId, orgId, this.orgs.orgsFor(userId).length === 0);
+    for (const p of this.projects.values()) {
+      if (!projectIds.has(p.projectId)) continue;
+      const m = p.state().members[userId];
+      if (m && m.role !== "member") p.project.join(userId, m.name, "member");
+      if (m?.present) p.project.leave(userId);
+    }
   }
 
   /** Pending debounced memory writes by org; cleared on `close()`. */
@@ -843,7 +1064,11 @@ export class HenosisServer {
   private freshen(force = false): Promise<void> {
     const refresh = this.store.refreshDocs?.bind(this.store);
     if (!refresh) return Promise.resolve();
-    if (!force && Date.now() - this.freshAt < FRESH_FOR_MS) return Promise.resolve();
+    // A forced read happens at once a few times in a row and then a few times a second, so a
+    // flood of writes is not a flood of reads of every document; past that it waits its turn
+    // like any other read.
+    const now = force && this.refreshes.take("documents");
+    if (!now && Date.now() - this.freshAt < FRESH_FOR_MS) return Promise.resolve();
     if (this.freshening) return this.freshening;
     this.freshening = refresh()
       .then((changed) => {
@@ -881,15 +1106,18 @@ export class HenosisServer {
    * workspaces, and a session id that already lives in another project, since a session is
    * opened by its id and one workspace must never open another's.
    */
-  private admit(userId: string | null, projectId: string, sessionId?: string): void {
+  private async admit(userId: string | null, projectId: string, sessionId?: string): Promise<void> {
     if (!this.orgs.strict) return;
     const ref = this.orgs.project(projectId);
     if (!userId || !ref || !this.orgs.isMember(userId, ref.orgId))
       throw new KernelError("not_found", `unknown project ${projectId}`);
     if (sessionId) {
+      // A session this process has never seen may still exist in the durable store (another
+      // process made it): ask the store itself before the id is taken for a new session.
+      if (!this.sessionHome(sessionId)) await this.store.adoptLog?.("session", sessionId);
       const home = this.sessionHome(sessionId);
       if (home && home !== projectId)
-        throw new KernelError("invalid", "that session id is taken; pick another");
+        throw new KernelError("invalid", "That session id is taken. Pick another.");
     }
   }
 
@@ -946,7 +1174,12 @@ export class HenosisServer {
     const prefix = (opts.apiPrefix ?? "").replace(/\/+$/, "");
     http.on("request", (req, res) => this.handleHttp(req, res, prefix));
     const wsPath = opts.wsPath === undefined ? "/ws" : opts.wsPath;
-    const wss = new WebSocketServer({ server: http, ...(wsPath ? { path: wsPath } : {}) });
+    // A frame larger than any message the protocol has is refused before it is parsed.
+    const wss = new WebSocketServer({
+      server: http,
+      maxPayload: MAX_FRAME_BYTES,
+      ...(wsPath ? { path: wsPath } : {}),
+    });
     wss.on("connection", (ws, req) => this.connection(ws, req));
     this.http = http;
     this.wss = wss;
@@ -979,8 +1212,27 @@ export class HenosisServer {
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
     for (const [org, m] of this.memories) this.memoryWriters.get(org)?.flush(m.ledger.serialize());
-    this.wss?.close();
-    await new Promise<void>((r) => (this.http ? this.http.close(() => r()) : r()));
+    // Closing the websocket server does not close the sockets it holds, and the http server
+    // does not finish closing while one is open: end them, so every client sees the server go
+    // (and says "Reconnecting") and the port is free when this resolves.
+    const http = this.http;
+    const wss = this.wss;
+    this.http = null;
+    this.wss = null;
+    if (wss) {
+      for (const c of wss.clients) c.terminate();
+      wss.close();
+    }
+    if (http) {
+      await new Promise<void>((resolve) => {
+        const giveUp = setTimeout(resolve, CLOSE_GRACE_MS);
+        http.close(() => {
+          clearTimeout(giveUp);
+          resolve();
+        });
+        http.closeAllConnections();
+      });
+    }
     await this.store.close();
   }
 
@@ -1004,8 +1256,8 @@ export class HenosisServer {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "access-control-allow-origin": "*",
-        "access-control-allow-headers": "authorization, content-type",
-        "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+        "access-control-allow-headers": `authorization, content-type, ${USER_HEADER}`,
+        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
       });
       res.end();
       return;
@@ -1018,23 +1270,63 @@ export class HenosisServer {
     // answer from documents read this instant; other reads from ones a moment old at most.
     const fresh =
       req.method !== "GET" || url.pathname === "/api/me" || url.pathname === "/api/workspaces";
-    void this.freshen(fresh)
-      .then(() =>
-        this.auth.authenticate({ token: bearerOf(req, url), userId: url.searchParams.get("user") }),
-      )
-      .then(
-        (who) => {
-          if (who?.verified) {
-            this.orgs.resolve(who);
-            if (!url.searchParams.get("user")) url.searchParams.set("user", who.userId);
-          }
-          this.route(req, res, url, who);
-        },
-        (err: unknown) =>
-          json(err instanceof AuthError ? 401 : 500, {
-            error: err instanceof Error ? err.message : String(err),
-          }),
-      );
+    // Identity first: a request nobody signed is refused before the store is asked anything.
+    // The web app names the person on every request (`x-henosis-user`); `?user=` says the same.
+    const named = req.headers[USER_HEADER];
+    const asserted = url.searchParams.get("user") ?? (typeof named === "string" ? named : null);
+    void this.serving()
+      .then((mine) => {
+        if (!mine) throw new StoreBusyError("", 0);
+        return this.auth.authenticate({ token: bearerOf(req, url), userId: asserted });
+      })
+      .then(async (who) => {
+        if (this.orgs.strict && !who && !isHealthPath(url.pathname))
+          return json(401, { error: "unauthorized: sign in first" });
+        if (req.method !== "GET" && !this.writes.take(who?.userId ?? "anonymous"))
+          return json(429, { error: "Too many requests. Wait a moment and try again." });
+        await this.freshen(fresh);
+        if (who?.verified) this.orgs.resolve(who);
+        if (who && !url.searchParams.get("user")) url.searchParams.set("user", who.userId);
+        return this.route(req, res, url, who);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof StoreBusyError) {
+          res.setHeader("retry-after", "2");
+          return json(503, { error: err.message });
+        }
+        return json(err instanceof AuthError ? 401 : 500, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+
+  /**
+   * Whether this process may answer: it holds the store's lease (a database is served by one
+   * process at a time, store/lease.ts). A store without a lease is this process's own.
+   */
+  private serving(): Promise<boolean> {
+    return this.store.holds ? this.store.holds() : Promise.resolve(true);
+  }
+
+  /**
+   * Read a request's JSON body (bounded, an object) and hand it to `work`. A body that is too
+   * large or not JSON is answered 413 or 400, and nothing `work` throws leaves the route: a
+   * malformed request never ends the process.
+   */
+  private withBody(
+    req: IncomingMessage,
+    json: (code: number, body: unknown) => boolean,
+    work: (body: Record<string, unknown>) => unknown,
+  ): true {
+    void readJson(req)
+      .then(work)
+      .catch((err: unknown) => {
+        if (err instanceof RequestError) return json(err.status, { error: err.message });
+        return json(err instanceof KernelError && err.code === "not_found" ? 404 : 500, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    return true;
   }
 
   private route(
@@ -1098,6 +1390,9 @@ export class HenosisServer {
             offline: this.opts.offline ?? offlineFromEnv,
             nameOf: (id) => this.names.get(id) ?? null,
             onCreated: (orgId) => void this.chat(orgId),
+            onRemoved: (orgId, userId) => this.evict(orgId, userId),
+            onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+            fresh: () => this.freshen(true),
             log: this.opts.log,
           },
           json,
@@ -1116,14 +1411,8 @@ export class HenosisServer {
           const userId = url.searchParams.get("user");
           if (!this.orgs.canStyleTeam(userId, teamId))
             return json(403, { error: "only a lead or manager of the team can change its look" });
-          void readBody(req).then((body) => {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(body || "{}");
-            } catch {
-              return json(400, { error: "bad json" });
-            }
-            const raw = (parsed as { theme?: unknown }).theme;
+          return this.withBody(req, json, (parsed) => {
+            const raw = parsed.theme;
             if (raw === null) {
               this.orgs.setTeamTheme(teamId, null);
               return json(200, { teamId, name: found.team.name, theme: null });
@@ -1138,7 +1427,6 @@ export class HenosisServer {
             this.orgs.setTeamTheme(teamId, theme.data);
             return json(200, { teamId, name: found.team.name, theme: found.team.theme ?? null });
           });
-          return true;
         }
         return json(200, { teamId, name: found.team.name, theme: found.team.theme ?? null });
       }
@@ -1155,7 +1443,7 @@ export class HenosisServer {
           {
             orgs: this.orgs,
             auth: this.auth,
-            tools: this.opts.tools,
+            tools: this.tools,
             models: this.models,
             nameOf: (id) => this.names.get(id) ?? null,
           },
@@ -1189,13 +1477,7 @@ export class HenosisServer {
           return json(401, { error: "unauthorized" });
         const user = url.searchParams.get("user") ?? "";
         if (!user) return json(400, { error: "user is required" });
-        void readBody(req).then((body) => {
-          let raw: unknown;
-          try {
-            raw = JSON.parse(body || "{}");
-          } catch {
-            return json(400, { error: "bad json" });
-          }
+        return this.withBody(req, json, (raw) => {
           const input = GlanceVote.safeParse(raw);
           if (!input.success)
             return json(400, {
@@ -1213,10 +1495,11 @@ export class HenosisServer {
             return json(status, { error: err instanceof Error ? err.message : String(err) });
           }
         });
-        return true;
       }
       // search: one query over sessions, messages, memory, people and agents (search.ts).
-      if (url.pathname === SEARCH_PATH)
+      if (url.pathname === SEARCH_PATH) {
+        const viewer = url.searchParams.get("user");
+        const org = url.searchParams.get("org");
         return json(
           200,
           search(
@@ -1225,32 +1508,44 @@ export class HenosisServer {
               projects: this.projects,
               orgs: this.orgs,
               chats: this.chats,
-              memory: (org) => this.memory(org),
-              names: this.names,
+              memory: (o) => this.memory(o),
+              // On a server of workspaces a learned name is a person of the searched workspace
+              // or nobody: names are learned from every session of every workspace.
+              names: strict
+                ? new Map([...this.names].filter(([id]) => org && this.orgs.isMember(id, org)))
+                : this.names,
+              // What was said in a group is found by the group's own people.
+              readsGroup: (group) => Boolean(viewer) && isGroupMember(group, viewer as string),
             },
             searchQueryOf(url.searchParams),
           ),
         );
+      }
       // "Keep this search": a person's saved queries; a new match becomes a notification.
       const ss = url.pathname.match(SAVED_SEARCH_PATH);
       if (ss) {
         const user = url.searchParams.get("user") ?? "";
         if (!user) return json(400, { error: "user is required" });
         if (req.method === "POST") {
-          void readBody(req).then((body) => {
+          return this.withBody(req, json, (body) => {
+            const input = SavedSearchInput.safeParse(body);
+            if (!input.success) return json(400, { error: issuesOf(input.error) });
+            // A search is kept for a workspace the person is in; on a server of workspaces a
+            // search that names none is for their own workspaces, never for everyone's.
+            const org = input.data.org;
+            if (org && !this.orgs.canSee(user, org))
+              return json(404, { error: "That workspace does not exist." });
             try {
-              const input = JSON.parse(body || "{}") as { name?: string; q?: string; org?: string };
               const saved = this.searches.save(user, {
-                q: input.q ?? "",
-                ...(input.name ? { name: input.name } : {}),
-                ...(input.org ? { org: input.org } : {}),
+                q: input.data.q,
+                ...(input.data.name ? { name: input.data.name } : {}),
+                ...(org ? { org } : {}),
               });
-              json(200, { saved, searches: this.searches.list(user) });
+              return json(200, { saved, searches: this.searches.list(user) });
             } catch (err) {
-              json(400, { error: err instanceof Error ? err.message : String(err) });
+              return json(400, { error: err instanceof Error ? err.message : String(err) });
             }
           });
-          return true;
         }
         if (req.method === "DELETE" && ss[1]) {
           const removed = this.searches.remove(user, decodeURIComponent(ss[1]));
@@ -1261,12 +1556,12 @@ export class HenosisServer {
       if (url.pathname === "/api/notifications") {
         const user = url.searchParams.get("user") ?? "";
         if (req.method === "POST") {
-          void readBody(req).then((body) => {
-            const ids = (JSON.parse(body || "{}") as { read?: string[] }).read ?? [];
-            this.notifier.markRead(user, ids);
-            json(200, { ok: true });
+          return this.withBody(req, json, (body) => {
+            const input = ReadInput.safeParse(body);
+            if (!input.success) return json(400, { error: issuesOf(input.error) });
+            this.notifier.markRead(user, input.data.read);
+            return json(200, { ok: true });
           });
-          return true;
         }
         return json(200, {
           notifications: this.notifier.list(user, url.searchParams.get("unread") === "1"),
@@ -1274,19 +1569,24 @@ export class HenosisServer {
         });
       }
       if (url.pathname === "/api/push/subscribe" && req.method === "POST") {
-        void readBody(req).then((body) => {
-          const sub = JSON.parse(body) as PushSubscription;
-          if (!sub.userId || !sub.platform || !sub.token)
+        return this.withBody(req, json, (body) => {
+          const input = PushSubscriptionInput.safeParse(body);
+          if (!input.success)
             return json(400, { error: "userId, platform and token are required" });
+          const sub: PushSubscription = {
+            userId: input.data.userId,
+            platform: input.data.platform,
+            token: input.data.token,
+            ...(input.data.endpoint ? { endpoint: input.data.endpoint } : {}),
+          };
           if (strict && sub.userId !== who?.userId)
-            return json(403, { error: "a device subscribes for the person signed in on it" });
+            return json(403, { error: "A device subscribes for the person signed in on it." });
           this.notifier.subscribe(sub);
           return json(200, {
             ok: true,
             subscriptions: this.notifier.subscriptions(sub.userId).length,
           });
         });
-        return true;
       }
       // export-session hook: GET /api/sessions/:id/export.md renders the session as markdown.
       const ex = url.pathname.match(EXPORT_PATH);
@@ -1312,33 +1612,38 @@ export class HenosisServer {
           if (this.opts.token && bearerOf(req, url) !== this.opts.token)
             return json(401, { error: "unauthorized" });
           const userId = url.searchParams.get("user") ?? "";
-          const user = this.orgs.user(userId);
-          if (!user) return json(403, { error: "sign in as a person to change team memory" });
-          const standing = this.orgs.memoryRole(user.id, mm[1] as string, {
-            ...(url.searchParams.get("team") ? { teamId: url.searchParams.get("team") ?? "" } : {}),
-            ...(url.searchParams.get("project")
-              ? { projectId: url.searchParams.get("project") ?? "" }
-              : {}),
-          });
+          if (!userId) return json(403, { error: "Sign in as a person to change team memory." });
+          // The same identity as everywhere else: a person users.json does not know is a
+          // member on trust on a one-org server (as they are for sessions and chat), and
+          // nobody is on trust on a server of workspaces.
+          const known = this.orgs.user(userId);
+          // A person changes what the team remembers; the curator and the agents never do.
+          if (!known && (strict || NOT_A_PERSON.test(userId)))
+            return json(403, { error: "Sign in as a person to change team memory." });
+          const user = {
+            id: userId,
+            name: known?.name ?? this.names.get(userId) ?? userId,
+          };
+          const standing = known
+            ? this.orgs.memoryRole(user.id, mm[1] as string, {
+                ...(url.searchParams.get("team")
+                  ? { teamId: url.searchParams.get("team") ?? "" }
+                  : {}),
+                ...(url.searchParams.get("project")
+                  ? { projectId: url.searchParams.get("project") ?? "" }
+                  : {}),
+              })
+            : "contributor";
           if (standing === "observer")
             return json(403, {
               error:
-                "only a contributor to this team's memory can keep or retract what it remembers",
+                "Only a contributor to this team's memory can keep or retract what it remembers.",
             });
           const act = mm[2];
-          void readBody(req).then((body) => {
-            let parsed: {
-              conflictId?: string;
-              winnerId?: string | null;
-              entryId?: string;
-              reason?: string;
-              note?: string;
-            };
-            try {
-              parsed = JSON.parse(body || "{}") as typeof parsed;
-            } catch {
-              return json(400, { error: "bad json" });
-            }
+          return this.withBody(req, json, (body) => {
+            const input = MemoryActionInput.safeParse(body);
+            if (!input.success) return json(400, { error: issuesOf(input.error) });
+            const parsed = input.data;
             try {
               if (act === "keep") {
                 if (!parsed.conflictId) return json(400, { error: "conflictId" });
@@ -1372,7 +1677,6 @@ export class HenosisServer {
               return json(400, { error: err instanceof Error ? err.message : String(err) });
             }
           });
-          return true;
         }
         if (mm[2] === "context") {
           const scope = {
@@ -1396,11 +1700,20 @@ export class HenosisServer {
       if (cc) {
         const orgId = decodeURIComponent(cc[1] as string);
         const council = this.council(orgId);
-        if (cc[2]) return json(200, council.view(decodeURIComponent(cc[2])));
+        // A council is read by the people of its group, each with the private instructions
+        // that are theirs to see; to anyone else it does not exist.
+        const viewer = url.searchParams.get("user");
+        const seen = this.chat(orgId).stateFor(viewer).councils;
+        if (cc[2]) {
+          const id = decodeURIComponent(cc[2]);
+          const mine = seen[id];
+          if (!mine) return json(404, { error: `unknown council ${id}` });
+          return json(200, { ...council.view(id), council: mine });
+        }
         return json(200, {
-          councils: Object.values(council.chat.state().councils)
+          councils: Object.values(seen)
             .sort((a, b) => b.lastSeq - a.lastSeq)
-            .map((c) => council.view(c.id)),
+            .map((c) => ({ ...council.view(c.id), council: c })),
         });
       }
       // Groups and chats: the folded state, a person's unread counts, and who can be a member.
@@ -1437,7 +1750,8 @@ export class HenosisServer {
             }));
           return json(200, { total: groups.reduce((n, g) => n + g.unread, 0), groups });
         }
-        return json(200, host.state());
+        // The folded state as this person may read it: their groups, nothing of the others.
+        return json(200, host.stateFor(url.searchParams.get("user")));
       }
       // Branch compare and file read (branchApi.ts) sit under /api/projects/:p/sessions/:s/.
       if (handleBranchApi(url, (id) => this.project(id), json)) return true;
@@ -1486,16 +1800,52 @@ export class HenosisServer {
   private connection(ws: WebSocket, req?: IncomingMessage): void {
     let host: SessionHost | null = null;
     let link: ClientLink | null = null;
+    /** The project the joined session lives in (the socket may subscribe to another). */
+    let hostProject: ProjectHost | null = null;
     let projectHost: ProjectHost | null = null;
     let subscriber: ProjectSubscriber | null = null;
     let chatHost: ChatHost | null = null;
     let chatSub: ChatSubscriber | null = null;
     let userId: string | null = null;
+    let badMessages = 0;
+    let goodMessages = 0;
     /** A token on the upgrade request (`authorization` header or `?token=`) covers every message without one. */
     const connToken = req ? bearerOf(req, new URL(req.url ?? "/", "http://localhost")) : null;
     const send = (msg: OutgoingMessage) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
     };
+    const orgOf = (p: ProjectHost | null): string | null =>
+      p ? (this.orgs.project(p.projectId)?.orgId ?? null) : null;
+    /** On a server of workspaces every message is from a person who is in the workspace now. */
+    const stillIn = (orgId: string | null): boolean =>
+      !this.orgs.strict || (userId !== null && orgId !== null && this.orgs.isMember(userId, orgId));
+    const conn: Connection = {
+      userId: () => userId,
+      dropOrg: (orgId, why) => {
+        let dropped = false;
+        if (chatHost && chatHost.orgId === orgId) {
+          if (chatSub) chatHost.unsubscribe(chatSub);
+          chatSub = null;
+          chatHost = null;
+          dropped = true;
+        }
+        if (host && orgOf(hostProject) === orgId) {
+          if (link) host.leave(link);
+          host = null;
+          link = null;
+          hostProject = null;
+          dropped = true;
+        }
+        if (projectHost && orgOf(projectHost) === orgId) {
+          if (subscriber) projectHost.unsubscribe(subscriber);
+          subscriber = null;
+          projectHost = null;
+          dropped = true;
+        }
+        if (dropped) send({ type: "error", message: why });
+      },
+    };
+    this.connections.add(conn);
     /**
      * Identity: who this message is from. A refusal is sent as an `unauthorized…` error (the
      * web client stops re-dialling on it); in oidc mode the verified person is remembered in
@@ -1522,17 +1872,29 @@ export class HenosisServer {
     ws.on("message", (raw) => {
       chain = chain.then(() => handle(raw));
     });
+    // A frame past the size limit (or any other protocol error) closes the socket; nothing to do.
+    ws.on("error", () => {});
     const handle = async (raw: RawData): Promise<void> => {
+      if (this.closed) return;
+      if (!(await this.serving())) {
+        // Another process serves the store now: this socket reconnects and finds it.
+        ws.close(1013, "try again");
+        return;
+      }
       let msg: AnyClientMessage;
       try {
         msg = AnyClientMessageSchema.parse(JSON.parse(raw.toString()));
       } catch (err) {
+        badMessages += 1;
         send({
           type: "error",
-          message: `bad message: ${err instanceof Error ? err.message : String(err)}`,
+          message: `bad message: ${err instanceof Error ? err.message.slice(0, 400) : String(err)}`,
         });
+        // A socket that never said anything the protocol knows is not a client.
+        if (goodMessages === 0 && badMessages >= MAX_BAD_MESSAGES) ws.close(1008, "bad messages");
         return;
       }
+      goodMessages += 1;
       try {
         // Joining and subscribing decide by membership: read it fresh where it is shared.
         if (
@@ -1560,8 +1922,9 @@ export class HenosisServer {
             : msg.actor;
           userId = msg.userId ?? actor.id;
           const pid = msg.projectId ?? this.projectOfSession(msg.sessionId);
-          this.admit(who ? userId : null, pid, msg.sessionId);
+          await this.admit(who ? userId : null, pid, msg.sessionId);
           projectHost = this.project(pid);
+          hostProject = projectHost;
           this.ensureLedgerRole(projectHost, userId);
           const ref = this.orgs.project(pid);
           const existing = projectHost.hosts.get(msg.sessionId);
@@ -1579,7 +1942,7 @@ export class HenosisServer {
         }
         if (msg.type === "project.subscribe") {
           const who = await identify(msg.token, msg.userId ?? userId);
-          this.admit(who?.userId ?? null, msg.projectId);
+          await this.admit(who?.userId ?? null, msg.projectId);
           if (subscriber && projectHost) projectHost.unsubscribe(subscriber);
           projectHost = this.project(msg.projectId);
           userId = msg.userId ?? userId;
@@ -1599,7 +1962,8 @@ export class HenosisServer {
             throw new KernelError("not_found", `unknown organisation ${msg.orgId}`);
           if (chatSub && chatHost) chatHost.unsubscribe(chatSub);
           userId = msg.userId;
-          if (msg.name && !this.orgs.user(msg.userId)) this.names.set(msg.userId, msg.name);
+          if (msg.name && !this.orgs.user(msg.userId))
+            this.names.set(msg.userId, msg.name.slice(0, 80));
           chatHost = this.chat(msg.orgId);
           chatSub = { userId, send };
           chatHost.subscribe(chatSub);
@@ -1612,6 +1976,10 @@ export class HenosisServer {
         }
         if (isChatMessage(msg)) {
           if (!chatHost) throw new KernelError("invalid", "subscribe to an organisation first");
+          if (!stillIn(chatHost.orgId)) {
+            conn.dropOrg(chatHost.orgId, NO_LONGER_IN);
+            return;
+          }
           const me = userId ?? "anonymous";
           const chat = chatHost.chat;
           switch (msg.type) {
@@ -1641,13 +2009,18 @@ export class HenosisServer {
             // The council (docs/19_council.md): the log records it here; the rounds run in
             // the council host.
             case "chat.council.convene":
+              this.admitCouncil(chatHost, me);
               chat.convene(me, msg.groupId, {
                 task: msg.task,
                 members: msg.members,
                 ...(msg.chair ? { chair: msg.chair } : {}),
                 rounds: msg.rounds,
                 discussionRounds: msg.discussionRounds,
-                budget: msg.budget,
+                // A workspace on its own key spends its own money: a council there has a
+                // ceiling even when the convener named none.
+                budget:
+                  msg.budget ??
+                  (this.models.keyed(chatHost.orgId) ? DEFAULT_KEYED_COUNCIL_BUDGET : null),
               });
               break;
             case "chat.council.instruct":
@@ -1667,6 +2040,13 @@ export class HenosisServer {
         }
         if (isProjectMessage(msg)) {
           if (!projectHost) throw new KernelError("invalid", "subscribe to a project first");
+          if (!stillIn(orgOf(projectHost))) {
+            const gone = orgOf(projectHost);
+            if (gone) conn.dropOrg(gone, NO_LONGER_IN);
+            return;
+          }
+          // Authority in the project follows the person's role as it is now.
+          if (this.orgs.strict) this.ensureLedgerRole(projectHost, userId);
           const me = userId ?? "anonymous";
           switch (msg.type) {
             case "claim":
@@ -1702,7 +2082,7 @@ export class HenosisServer {
               projectHost.project.setPolicy(me, msg.policy);
               break;
             case "session.create":
-              this.admit(me, projectHost.projectId, msg.sessionId);
+              await this.admit(me, projectHost.projectId, msg.sessionId);
               projectHost.session(msg.sessionId, {
                 title: msg.title,
                 ownerId: me,
@@ -1717,17 +2097,32 @@ export class HenosisServer {
           send({ type: "error", message: "join first" });
           return;
         }
+        if (!stillIn(orgOf(hostProject))) {
+          const gone = orgOf(hostProject);
+          if (gone) conn.dropOrg(gone, NO_LONGER_IN);
+          return;
+        }
         host.handle(link, msg);
       } catch (err) {
         send({ type: "error", message: err instanceof Error ? err.message : String(err) });
       }
     };
     ws.on("close", () => {
+      this.connections.delete(conn);
       if (host && link) host.leave(link);
       if (subscriber && projectHost) projectHost.unsubscribe(subscriber);
       if (chatSub && chatHost) chatHost.unsubscribe(chatSub);
     });
   }
+}
+
+/** What an agent is on, as a picker prints it: one line, no host markers (`DONE`, a council's step prefix). */
+function doingLine(text: string | null): string | null {
+  if (!text) return null;
+  const line = plainStepText(text.replace(/^(DONE|continuing):?\s*/i, ""))
+    .split("\n")[0]
+    ?.trim();
+  return line || null;
 }
 
 /** The goal as one line, whatever shape the intent keeps it in. */
@@ -1762,20 +2157,16 @@ function isProjectMessage(m: AnyClientMessage): m is ProjectClientMessage {
 /** A JSON reply with the CORS header the web app's dev server and the shells rely on. */
 function jsonOn(res: ServerResponse): (code: number, body: unknown) => boolean {
   return (code, body) => {
+    if (res.headersSent) return true;
     res.writeHead(code, {
       "content-type": "application/json",
       "access-control-allow-origin": "*",
+      // A body that was refused for its size: the connection is not kept for another request.
+      ...(code === 413 ? { connection: "close" } : {}),
     });
     res.end(JSON.stringify(body));
     return true;
   };
-}
-
-/** The token a request carries: `authorization: Bearer <token>` or `?token=` (dev: the shared token; oidc: the ID token). */
-function bearerOf(req: IncomingMessage, url: URL): string | null {
-  const h = req.headers.authorization;
-  if (typeof h === "string" && h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
-  return url.searchParams.get("token");
 }
 
 /** The notification tags a session event settles: the thing behind them is no longer waiting. */
@@ -1799,13 +2190,4 @@ function settledTags(
     default:
       return [];
   }
-}
-
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
 }

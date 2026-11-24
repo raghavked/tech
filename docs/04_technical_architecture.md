@@ -137,11 +137,13 @@ file (atomic temp-and-rename, debounced 20 ms as before); the Postgres store ins
 root (the first two stay pretty-printed, as they are hand-edited). `henosis replay`, `verify`,
 `report` and `fleet` keep reading these files directly.
 
-**`PostgresStore`** (Team, Enterprise) is three tables, created by `ensureSchema()`:
+**`PostgresStore`** (Team, Enterprise) is four tables, created by `ensureSchema()`:
 `branches (kind, log_id, name, parent, fork_point, created_seq, ord)`, one row per branch;
 `events (kind, log_id, branch, seq, event jsonb)`, one row per event; `docs (name, json
-jsonb)`. A log exists when it has a branch row; `writeLog` replaces it in one transaction and
-`appendEvents` inserts. The connection string is `HENOSIS_DATABASE_URL` (or
+jsonb)`; `leases (name, holder, expires_at)`, the one row that says which process serves the
+database (`store/lease.ts`: one at a time). A log exists when it has a branch row; `writeLog`
+replaces it in one transaction, `createLog` writes one only where none exists, and
+`appendEvents` inserts and never replaces a different event at a seq the log already holds. The connection string is `HENOSIS_DATABASE_URL` (or
 `--database-url`); `henosis serve --store postgres` opens it, ensures the schema and runs the
 server on a mirror of it. The `pg` driver is the only runtime dependency; the tests run the
 same suite on `pg-mem`, so no database is needed to develop. Blobs stay on disk under the
@@ -170,7 +172,7 @@ brief, the report, the web client and `budgetStatus()` one source. At every turn
 runner's status report puts the session's usage on the project ledger, so the fleet brief and
 the agents rail read it without opening the session.
 
-`GET /api/usage?org=&team=&project=&user=&since=` rolls the store up: totals, by session, by
+`GET /api/usage?org=&team=&project=&owner=&since=` rolls the store up: totals, by session, by
 owner, by project. The logs are the source of the numbers (own events of every branch, so a
 fork's inherited history counts once); the ledgers supply registrations, names and the last
 report of a session whose log is gone. Events carry `ts` as a Lamport clock and nothing in

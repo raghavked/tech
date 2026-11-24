@@ -64,6 +64,14 @@ export const DEFAULT_COUNCIL_ROUNDS: CouncilRound[] = [
   "vote",
 ];
 
+/**
+ * How large one council may be. Every round calls every member's model once, so these three
+ * bound what a single `convene` can spend on a workspace's key, whoever sends it.
+ */
+export const MAX_COUNCIL_MEMBERS = 8;
+export const MAX_DISCUSSION_ROUNDS = 5;
+export const MAX_COUNCIL_ROUND_PLAN = 6;
+
 export const CouncilStance = z.enum(["agree", "differ", "add"]);
 export type CouncilStance = z.infer<typeof CouncilStance>;
 

@@ -22,7 +22,7 @@ import {
 } from "@henosis/runner";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import type { CouncilView } from "../src/councilHost.js";
+import { type CouncilView, plainStepText, titleOfTask } from "../src/councilHost.js";
 import { HenosisServer } from "../src/server.js";
 
 const sessionPolicy = {
@@ -171,8 +171,11 @@ describe("the council host", () => {
   const url = () => `ws://127.0.0.1:${port}/ws`;
   const http = () => `http://127.0.0.1:${port}`;
   const council = (id: string): Council => server.chat("nw").chat.council(id);
-  const view = async (id: string) =>
-    (await (await fetch(`${http()}/api/chat/nw/councils/${id}`)).json()) as CouncilView;
+  // A council is read by the people of its group: Ana, as the web app names her on a request.
+  const view = async (id: string, user = "ana") =>
+    (await (
+      await fetch(`${http()}/api/chat/nw/councils/${id}`, { headers: { "x-henosis-user": user } })
+    ).json()) as CouncilView;
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "henosis-council-"));
@@ -281,7 +284,24 @@ describe("the council host", () => {
       profileId: "agent:bo",
       text: "Push for the smallest slice",
     });
-    await anaWs.until((s) => (s.councils[id]?.instructions.length ?? 0) === 1);
+    // A private word reaches its author, the model's owner and the chair's owner, and nobody
+    // else: Bo wrote it for his own model, Dee owns the chair, and Ana, who convened, is neither.
+    await boWs.until((s) => (s.councils[id]?.instructions.length ?? 0) === 1);
+    await waitFor(() => council(id).instructions.length === 1);
+    expect(anaWs.state?.councils[id]?.instructions ?? []).toEqual([]);
+    expect((await view(id, "ana")).council.instructions).toEqual([]);
+    expect((await view(id, "bo")).council.instructions.map((i) => i.text)).toEqual([
+      "Push for the smallest slice",
+    ]);
+    expect((await view(id, "dee")).council.instructions).toHaveLength(1);
+    // Someone outside the group reads no council at all.
+    expect(
+      (
+        await fetch(`${http()}/api/chat/nw/councils/${id}`, {
+          headers: { "x-henosis-user": "zed" },
+        })
+      ).status,
+    ).toBe(404);
     expect(council(id).rounds[0]?.said).toEqual([]);
     release();
 
@@ -415,13 +435,20 @@ describe("the council host", () => {
     }
     const boHost = ph.hosts.get(byStep.s2?.sessionId ?? "");
     if (!boHost) throw new Error("no member session for Bo's model");
-    const boDirective = Object.values(boHost.session.state().directives).find((d) =>
-      d.input.text.startsWith("council "),
+    // The step reads as itself: which council and step it is rides in `ref`, never in the words.
+    const boDirective = Object.values(boHost.session.state().directives).find(
+      (d) => d.input.ref === `council:${id}:s2`,
     );
     expect(boDirective?.author).toBe("bo");
     expect(boDirective?.input.text).toBe(
-      `council ${id} step 2: ${synthesis.steps[1]?.title}\n${synthesis.steps[1]?.detail}`,
+      `${synthesis.steps[1]?.title}\n${synthesis.steps[1]?.detail}`,
     );
+    expect(boDirective?.input.text).not.toContain(id);
+    const listed = (await (await fetch(`${http()}/api/chat/nw/directory`)).json()) as {
+      agents: { sessionId: string; doing: string | null }[];
+    };
+    const doing = listed.agents.find((a) => a.sessionId === boHost.sessionId)?.doing;
+    expect(doing).toBe(synthesis.steps[1]?.title);
     expect(boHost.session.state().participants.bo?.role).toBe("owner");
     // A private instruction now lands as a steer in the member's session as well.
     boWs.send({
@@ -465,10 +492,15 @@ describe("the council host", () => {
     expect(Object.keys(final.sessions).sort()).toEqual(["agent:ana", "agent:bo", "team:pay"]);
     expect(final.sessions["agent:bo"]?.status).toBe("idle");
     expect(server.council("nw").active()).toEqual([]);
-    const list = (await (await fetch(`${http()}/api/chat/nw/councils`)).json()) as {
+    const list = (await (await fetch(`${http()}/api/chat/nw/councils?user=ana`)).json()) as {
       councils: CouncilView[];
     };
     expect(list.councils.map((v) => v.council.id)).toEqual([id]);
+    // Asked by nobody in particular, the list is empty: a council is its group's own.
+    const anon = (await (await fetch(`${http()}/api/chat/nw/councils`)).json()) as {
+      councils: CouncilView[];
+    };
+    expect(anon.councils).toEqual([]);
     expect(server.chat("nw").chat.log.verify()).toEqual({ ok: true });
 
     // Usage: a council row per person (Ana pays for the shared agent she convened), in the totals.
@@ -492,7 +524,7 @@ describe("the council host", () => {
     );
     const deeRow = report.byUser.find((u) => u.userId === "dee");
     expect(deeRow?.usage).toEqual(saidOf("dee"));
-    const mine = (await (await fetch(`${http()}/api/usage?user=bo`)).json()) as UsageReport;
+    const mine = (await (await fetch(`${http()}/api/usage?owner=bo`)).json()) as UsageReport;
     expect(mine.byCouncil.map((r) => r.userId)).toEqual(["bo"]);
     const scoped = (await (
       await fetch(`${http()}/api/usage?project=billing`)
@@ -612,5 +644,72 @@ describe("the council host", () => {
     expect(council(c.id).outcome).toBe("done");
     expect(Object.values(council(c.id).reports).every((r) => r.status === "done")).toBe(true);
     expect(server.council("nw").active()).toEqual([]);
+    // Its work is over: the member sessions hold no path any more, so the next council (the
+    // same demo steps, the same files) is not refused what this one wrote.
+    const billing = server.project("billing").state();
+    const members = new Set(Object.values(council(c.id).assignments).map((a) => a.sessionId));
+    expect(
+      Object.values(billing.claims).filter(
+        (x) => x.status === "active" && members.has(x.sessionId),
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports a step whose work was refused as blocked, not done, and does not conclude", async () => {
+    const chat = server.chat("nw").chat;
+    const group = Object.values(chat.state().groups).find((g) => g.name === "Rollout");
+    if (!group) throw new Error("no group");
+    // Someone else's session holds the source tree: this council's members are refused their writes.
+    const ph = server.project("billing");
+    ph.session("holds-src", { title: "Refactor", ownerId: "dee" });
+    expect(
+      ph.project.claim("holds-src", { type: "path", pattern: "src" }, "exclusive", "mine").granted,
+    ).toBe(true);
+    const c = chat.convene("ana", group.id, {
+      task: "Add the audit trail again",
+      members: [ana, bo],
+      chair: dee,
+      discussionRounds: 0,
+    });
+    await waitFor(() => council(c.id).synthesis);
+    const v = await view(c.id);
+    if (!v.plan) throw new Error("no plan");
+    const sh = server.project("billing").hosts.get(v.plan.sessionId);
+    if (!sh) throw new Error("no council session");
+    for (const who of ["ana", "bo"]) {
+      sh.session.join(M, { id: who, kind: "human", name: who }, "contributor");
+      sh.session.ratePlan(M, who, v.plan.planId, 4);
+    }
+    const steps = council(c.id).synthesis?.steps.length ?? 0;
+    await waitFor(() => Object.keys(council(c.id).reports).length === steps && steps > 0);
+    const reports = Object.values(council(c.id).reports);
+    const refused = reports.filter((r) => /refused/.test(r.text));
+    expect(refused.length).toBeGreaterThan(0);
+    // A step that was refused is blocked, never done.
+    expect(refused.map((r) => r.status)).toEqual(refused.map(() => "blocked"));
+    // Not every step was done, so the council is not called done: it waits for a person.
+    expect(council(c.id).status).toBe("working");
+    // The owner of a refused step is told the agent stopped, and nobody is told it finished.
+    const owner = refused[0]?.owner.userId ?? "";
+    const inbox = server.notifier.list(owner);
+    expect(inbox.some((n) => n.kind === "blocked" && n.verb === "stopped:")).toBe(true);
+    for (const who of ["ana", "bo", "dee"])
+      expect(
+        server.notifier.list(who).some((n) => n.kind === "done" && /refused/.test(n.title)),
+      ).toBe(false);
+    chat.endCouncil("ana", c.id, "the paths are held");
+    await waitFor(() => server.council("nw").active().length === 0);
+    expect(council(c.id).outcome).toBe("abandoned");
+  });
+
+  it("cuts a long task at a word for a session title, and keeps a short one whole", () => {
+    expect(titleOfTask("Ship the invoice rollout")).toBe("Ship the invoice rollout");
+    const long = "Ship the invoice rollout to every region by Friday and tell the account teams";
+    const cut = titleOfTask(long, 48);
+    expect(cut.endsWith("…")).toBe(true);
+    expect(long.startsWith(cut.slice(0, -1))).toBe(true);
+    expect(long.charAt(cut.length - 1)).toBe(" ");
+    expect(plainStepText("council cnc_e9dc2ae612f3 step 5: Run the tests")).toBe("Run the tests");
+    expect(plainStepText("Run the tests")).toBe("Run the tests");
   });
 });

@@ -5,4 +5,5 @@ export * from "./events.js";
 export * from "./mentions.js";
 export * from "./state.js";
 export * from "./store.js";
+export * from "./visibility.js";
 export * from "./wire.js";

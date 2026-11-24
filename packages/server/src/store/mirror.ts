@@ -9,6 +9,7 @@
  * load-on-start mirror sound.
  */
 import type { BranchMeta, ChainEvent } from "@henosis/kernel";
+import type { StoreLease } from "./lease.js";
 import {
   type AnyLog,
   applyAppend,
@@ -18,10 +19,18 @@ import {
   LOG_KINDS,
   type LogKind,
   type Store,
+  StoreConflictError,
 } from "./types.js";
 
 export interface MirrorOptions {
   log?: ((line: string) => void) | undefined;
+  /**
+   * The lease this process holds on the database (lease.ts). With one, the mirror answers
+   * `holds()` from it and gives it back on close; without, the mirror assumes it is alone.
+   */
+  lease?: StoreLease | undefined;
+  /** Called when the database refused a write because another process wrote there first. */
+  onConflict?: ((err: StoreConflictError) => void) | undefined;
 }
 
 export class MirrorStore implements LiveStore {
@@ -32,12 +41,16 @@ export class MirrorStore implements LiveStore {
   private tail: Promise<void> = Promise.resolve();
   private failed: Error | null = null;
   private readonly log: (line: string) => void;
+  private readonly lease: StoreLease | null;
+  private readonly onConflict: ((err: StoreConflictError) => void) | null;
 
   private constructor(
     readonly inner: Store,
     opts: MirrorOptions,
   ) {
     this.log = opts.log ?? (() => {});
+    this.lease = opts.lease ?? null;
+    this.onConflict = opts.onConflict ?? null;
   }
 
   /** Load the whole store and return the mirror. */
@@ -61,6 +74,39 @@ export class MirrorStore implements LiveStore {
     this.logs.set(`${kind}/${id}`, copyLog(log));
     const snapshot = copyLog(log);
     this.enqueue(() => this.inner.writeLog(kind, id, snapshot));
+  }
+
+  /**
+   * A log this process is making for the first time. The database refuses it when it already
+   * holds a log of that kind and id (another process made it), so theirs is never replaced.
+   */
+  createLog(kind: LogKind, id: string, log: AnyLog): void {
+    this.logs.set(`${kind}/${id}`, copyLog(log));
+    const snapshot = copyLog(log);
+    this.enqueue(() =>
+      this.inner.createLog
+        ? this.inner.createLog(kind, id, snapshot)
+        : this.inner.writeLog(kind, id, snapshot),
+    );
+  }
+
+  /**
+   * A log the mirror does not hold may still be in the database (another process made it after
+   * this one loaded): read it there and take it in. True when the database had it.
+   */
+  async adoptLog(kind: LogKind, id: string): Promise<boolean> {
+    const key = `${kind}/${id}`;
+    if (this.logs.has(key)) return true;
+    await this.tail;
+    const log = await this.inner.readLog(kind, id);
+    if (!log) return false;
+    if (!this.logs.has(key)) this.logs.set(key, log);
+    return true;
+  }
+
+  /** Whether this process still holds the store's lease; a store opened without one always does. */
+  holds(): Promise<boolean> {
+    return this.lease ? this.lease.holds() : Promise.resolve(true);
   }
 
   appendEvents(kind: LogKind, id: string, events: ChainEvent[], branches?: BranchMeta[]): void {
@@ -134,6 +180,8 @@ export class MirrorStore implements LiveStore {
     try {
       await this.flush();
     } finally {
+      // The lease goes last, after every write: the next process loads what this one wrote.
+      await this.lease?.release().catch(() => {});
       await this.inner.close();
     }
   }
@@ -141,6 +189,14 @@ export class MirrorStore implements LiveStore {
   private enqueue(fn: () => Promise<void> | void): void {
     this.tail = this.tail.then(fn).catch((err: unknown) => {
       const e = err instanceof Error ? err : new Error(String(err));
+      // Another process wrote the same place first: theirs stays in the database, what this
+      // one holds in memory is no longer what the database holds, and whoever runs it is
+      // told (a server stops serving). It is not a failure of the database to report at close.
+      if (e instanceof StoreConflictError) {
+        this.log(`store: write refused: ${e.message}`);
+        this.onConflict?.(e);
+        return;
+      }
       this.failed ??= e;
       this.log(`store: write failed: ${e.message}`);
     });

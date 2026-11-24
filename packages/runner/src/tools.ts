@@ -59,6 +59,12 @@ export interface ToolContext {
 
 export interface ToolImpl {
   spec: ToolSpec;
+  /**
+   * True when the tool starts a process on the machine the server runs on. Such a tool is for
+   * a server a person runs for themselves; a server that holds several workspaces drops it
+   * (`withoutHostTools`), since the process would run beside every workspace's data.
+   */
+  host?: boolean;
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
 }
 
@@ -67,6 +73,12 @@ export class ToolRegistry {
   register(tool: ToolImpl): this {
     this.tools.set(tool.spec.name, tool);
     return this;
+  }
+  /** The same tools less every one that runs a process on the host. */
+  withoutHostTools(): ToolRegistry {
+    const out = new ToolRegistry();
+    for (const t of this.tools.values()) if (!t.host) out.register(t);
+    return out;
   }
   get(name: string): ToolImpl | undefined {
     return this.tools.get(name);
@@ -310,10 +322,37 @@ const SHELL_ALLOWLIST = new Set([
   "tail",
   "sort",
   "python3",
-  "sh",
 ]);
 
+/** The variables a command needs to start at all; nothing else of the server's environment is passed. */
+const SHELL_ENV_KEYS = ["PATH", "LANG", "LC_ALL", "TZ", "SystemRoot"] as const;
+
+/** The environment a command runs in: the few variables above, with the scratch copy as its home. */
+export function shellEnv(
+  dir: string,
+  from: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = { HOME: dir, TMPDIR: dir };
+  for (const k of SHELL_ENV_KEYS) {
+    const v = from[k];
+    if (v !== undefined) env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * An argument that names a place outside the scratch copy: an absolute path, a parent path, a
+ * home path, or one of those behind a flag (`--file=/etc/passwd`, `-f/etc/passwd`).
+ */
+export function escapesWorkspace(arg: string): boolean {
+  const value = arg.startsWith("-") ? arg.replace(/^-+[^=/~.]*=?/, "") : arg;
+  if (!value) return false;
+  if (value.startsWith("/") || value.startsWith("~") || /^[A-Za-z]:[\\/]/.test(value)) return true;
+  return value.split(/[\\/]/).includes("..");
+}
+
 export const shellRun: ToolImpl = {
+  host: true,
   spec: {
     name: "shell.run",
     description:
@@ -333,6 +372,9 @@ export const shellRun: ToolImpl = {
     const command = str(args.command, "command");
     if (!SHELL_ALLOWLIST.has(command)) throw new Error(`command not allowed: ${command}`);
     const argv = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];
+    const outside = argv.find(escapesWorkspace);
+    if (outside !== undefined)
+      throw new Error(`argument not allowed: ${outside} is outside the workspace`);
     const dir = mkdtempSync(join(tmpdir(), "henosis-ws-"));
     try {
       const ws = ctx.session.state(ctx.branch).workspace;
@@ -343,6 +385,8 @@ export const shellRun: ToolImpl = {
       }
       const r = spawnSync(command, argv, {
         cwd: dir,
+        // The server's own environment (keys, the database, the vault's secret) stays here.
+        env: shellEnv(dir),
         encoding: "utf8",
         timeout: 20_000,
         maxBuffer: 1 << 20,

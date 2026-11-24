@@ -196,14 +196,30 @@ export function isMember(g: Group, userId: string): boolean {
 
 /** Creator, host or member: the word the drawer's role chip shows; null for someone outside. */
 export function roleOf(g: Group, userId: string): "creator" | "host" | "member" | null {
+  if (!isMember(g, userId)) return null;
   if (g.createdBy === userId) return "creator";
-  if (g.hosts.includes(userId)) return "host";
-  return isMember(g, userId) ? "member" : null;
+  return g.hosts.includes(userId) ? "host" : "member";
 }
 
-/** The creator and the hosts: who may add, remove and rename inside the group itself. */
+/**
+ * The creator and the hosts: who may add, remove and rename inside the group itself. Only
+ * while they are in it: a creator who left manages nothing from outside.
+ */
 export function isHost(g: Group, userId: string): boolean {
-  return g.createdBy === userId || g.hosts.includes(userId);
+  return isMember(g, userId) && (g.createdBy === userId || g.hosts.includes(userId));
+}
+
+/**
+ * Who the group is handed to when `leaving` goes: nobody while a creator or a host stays;
+ * otherwise the person who has been in it longest. Null when nobody needs naming.
+ */
+export function successorOf(g: Group, leaving: string): string | null {
+  if (!isHost(g, leaving)) return null;
+  const rest = g.members.flatMap((m) =>
+    m.kind === "human" && m.userId !== leaving ? [m.userId] : [],
+  );
+  if (rest.some((id) => id === g.createdBy || g.hosts.includes(id))) return null;
+  return rest[0] ?? null;
 }
 
 /** Is this name already a group's name in the organisation? Case and surrounding space do not count. */

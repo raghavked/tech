@@ -13,9 +13,10 @@
  *   apply; `council.synthesised` names the plan;
  * - the vote is the plan's status in that session: approved assigns, revise reopens synthesis,
  *   rejected concludes;
- * - every step becomes a directive `council <id> step <n>: <title>` in its owner's member
- *   session (one per owner per council, in the crew named for the council), and each turn that
- *   ends there after the directive is relayed back as `council.reported`;
+ * - every step becomes a directive in its owner's member session (one per owner per council,
+ *   in the crew named for the council): the step's own words, with the council and the step in
+ *   the directive's `ref`. Each turn that ends there after the directive is relayed back as
+ *   `council.reported`: done when it finished, blocked when it stopped on a refusal;
  * - the council concludes when every step reports done, when the budget is spent, when a
  *   round has no answers, when the plan is rejected, or when the convener ends it.
  *
@@ -100,7 +101,27 @@ export interface CouncilView {
   sessions: Record<string, { projectId: string; sessionId: string; status: string | null }>;
 }
 
-const DIRECTIVE_PREFIX = "council ";
+/** How a step's directive began before it carried a `ref`; still read, so an older log resumes. */
+const LEGACY_PREFIX = "council ";
+
+/** What a step's directive is known by: the council and the step, never shown to anyone. */
+function stepRef(councilId: string, stepId: string): string {
+  return `council:${councilId}:${stepId}`.slice(0, 160);
+}
+
+/** A directive written before steps carried a `ref`, without its `council <id> step <n>:` prefix. */
+export function plainStepText(text: string): string {
+  return text.replace(/^council \S+ step \d+:\s*/, "");
+}
+
+/** A task as a title: whole when it is short, else cut at a word with an ellipsis. */
+export function titleOfTask(task: string, max = 72): string {
+  const one = task.replace(/\s+/g, " ").trim();
+  if (one.length <= max) return one;
+  const cut = one.slice(0, max);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.]+$/, "")}…`;
+}
 
 /** The sentence a report carries, from a turn summary: the DONE and "continuing" markers off. */
 function reportText(summary: string, reason: string): string {
@@ -340,7 +361,7 @@ export class CouncilHost {
     if (councilNext(this.chat.council(c.id)).kind === "stop") return;
     const ph = this.requireProject(c);
     const sh = ph.session(this.councilSessionId(c), {
-      title: `Council: ${c.task.slice(0, 60)}`,
+      title: `Council: ${titleOfTask(c.task)}`,
       ownerId: chair.userId ?? c.by,
       policy: { planFirst: true },
     });
@@ -367,25 +388,25 @@ export class CouncilHost {
   /** Each step becomes a directive in its owner's member session, in the council's crew. */
   private assign(c: Council, steps: CouncilStep[]): void {
     const ph = this.requireProject(c);
-    const all = c.synthesis?.steps ?? [];
     for (const step of steps) {
       const owner = step.owner;
       const ownerId = owner.userId ?? c.by;
       const sh = ph.session(this.memberSessionId(c, owner), {
-        title: `${owner.name}: ${c.task.slice(0, 48)}`,
+        title: `${owner.name}: ${titleOfTask(c.task)}`,
         ownerId,
         policy: { planFirst: false },
       });
       this.watch(c.id, sh);
       this.crew(ph, sh.sessionId, c);
-      const n = all.findIndex((s) => s.id === step.id) + 1;
       const author: Actor = { id: ownerId, kind: "human", name: this.opts.personName(ownerId) };
       const joined = !sh.session.state().participants[ownerId];
       if (joined) sh.session.join(MAIN_BRANCH, author, "owner");
+      // The directive reads as the step itself; which council and step it is rides in `ref`.
       sh.session.directive(MAIN_BRANCH, ownerId, {
-        text: `${DIRECTIVE_PREFIX}${c.id} step ${n}: ${step.title}${step.detail ? `\n${step.detail}` : ""}`,
+        text: `${step.title}${step.detail ? `\n${step.detail}` : ""}`,
         mode: "steer",
         scope: GOAL_SCOPE,
+        ref: stepRef(c.id, step.id),
       });
       if (joined) sh.session.leave(MAIN_BRANCH, ownerId);
       this.chat.assign(c.id, step.id, ph.projectId, sh.sessionId);
@@ -410,9 +431,10 @@ export class CouncilHost {
       const sh = a ? ph.hosts.get(a.sessionId) : undefined;
       if (!a || !sh) continue;
       const st = sh.session.state();
-      const prefix = `${DIRECTIVE_PREFIX}${c.id} step ${n + 1}:`;
+      const ref = stepRef(c.id, step.id);
+      const legacy = `${LEGACY_PREFIX}${c.id} step ${n + 1}:`;
       const directive = Object.values(st.directives)
-        .filter((d) => d.input.text.startsWith(prefix))
+        .filter((d) => d.input.ref === ref || d.input.text.startsWith(legacy))
         .sort((x, y) => y.seq - x.seq)[0];
       if (!directive) continue;
       const turn = [...st.turns]
@@ -477,16 +499,39 @@ export class CouncilHost {
         this.relayInstruction(e.payload.councilId, e.payload.member, e.actor, e.payload.text);
         this.wake(e.payload.councilId);
         break;
+      case "council.concluded":
+        this.letGo(e.payload.councilId);
+        this.wake(e.payload.councilId);
+        break;
       case "council.round.started":
       case "council.said":
       case "council.synthesised":
       case "council.assigned":
       case "council.reported":
-      case "council.concluded":
         this.wake(e.payload.councilId);
         break;
       default:
         break;
+    }
+  }
+
+  /**
+   * A concluded council's work is over: its member sessions let go of the paths they held, so
+   * the next council (or anyone) may write there. The sessions and what they wrote stay.
+   */
+  private letGo(councilId: string): void {
+    try {
+      const c = this.chat.council(councilId);
+      const ph = this.projectOf(c);
+      if (!ph) return;
+      const sessions = new Set(Object.values(c.assignments).map((a) => a.sessionId));
+      for (const claim of Object.values(ph.state().claims))
+        if (claim.status === "active" && sessions.has(claim.sessionId))
+          ph.project.release(claim.sessionId, claim.id);
+    } catch (err) {
+      this.opts.log?.(
+        `council ${councilId}: claims not released: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -571,7 +616,7 @@ export class CouncilHost {
   }
 
   private crewName(c: Council): string {
-    return `Council: ${c.task.slice(0, 48)}`;
+    return `Council: ${titleOfTask(c.task, 48)}`;
   }
 
   private crew(ph: ProjectHost, sessionId: string, c: Council): void {

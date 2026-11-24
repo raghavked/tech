@@ -2,7 +2,7 @@
 -- after replacing :password with the password the server will connect with. Everything here
 -- is idempotent, so running it again is harmless.
 --
--- The store lives in its own schema, `henosis`, as the three tables PostgresStore's
+-- The store lives in its own schema, `henosis`, as the four tables PostgresStore's
 -- ensureSchema() creates (packages/server/src/store/postgresStore.ts); the server connects
 -- as the login role `henosis_app`, whose search_path puts that schema first, so the store's
 -- unqualified table names land there and nothing is created in `public`.
@@ -34,6 +34,13 @@ create table if not exists henosis.docs (
   json jsonb not null
 );
 
+-- One server serves the store at a time: the row here names which, and until when.
+create table if not exists henosis.leases (
+  name text primary key,
+  holder text not null,
+  expires_at bigint not null
+);
+
 -- The role the server connects as. Replace :password before running.
 do $$
 begin
@@ -58,3 +65,4 @@ alter default privileges in schema henosis grant usage, select on sequences to h
 alter table henosis.branches owner to henosis_app;
 alter table henosis.events owner to henosis_app;
 alter table henosis.docs owner to henosis_app;
+alter table henosis.leases owner to henosis_app;

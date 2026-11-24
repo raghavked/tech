@@ -117,12 +117,29 @@ function councilDecision(ctx: CouncilContext): Decision {
     case "synthesis": {
       const members = ctx.members;
       const n = members.length;
+      // One step per member, from that member's approach. Where two members named the same
+      // approach the later one is dealt the next that nobody has, so no two steps are the
+      // same piece of work (two agents would otherwise write the same files).
+      const dealt = new Set<string>();
+      const stepFor = (approach: string): string => {
+        const start = Math.max(0, APPROACHES.indexOf(approach));
+        for (let k = 0; ; k++) {
+          const next = APPROACHES[(start + k) % APPROACHES.length] ?? approach;
+          const pass = Math.floor(k / APPROACHES.length);
+          const title = pass === 0 ? next : `pass ${pass + 1}: ${next}`;
+          if (!dealt.has(title)) {
+            dealt.add(title);
+            return title;
+          }
+        }
+      };
       const steps = [
         ...members.map((m, i) => {
           const a = scriptedApproach(ctx.task, m);
+          const title = stepFor(a.approach);
           return {
             id: `s${i + 1}`,
-            title: `${a.approach[0]?.toUpperCase()}${a.approach.slice(1)}`,
+            title: `${title[0]?.toUpperCase()}${title.slice(1)}`,
             detail: `From ${m.name}'s answer; watch that ${a.risk}.`,
             estTokens: 400 + (councilSeed(ctx.task, m, "est") % 5) * 100,
             risk: "write",
@@ -329,17 +346,37 @@ function decide(req: ModelRequest): Decision {
     });
     return { text: `Writing ${test}.`, toolCalls: calls, done: false };
   }
-  const ranTests =
-    req.history.some((h) => h.includes(`tests ${intentKey}`)) ||
-    didThisTurn.has("shell.run:node") ||
-    didThisTurn.has("shell.run:python3");
-  if (!ranTests) {
-    if (lastFailed)
-      return {
-        text: "The test run was refused; stopping here until the team decides.",
-        toolCalls: [],
-        done: true,
-      };
+  const askedForTests = didThisTurn.has("shell.run:node") || didThisTurn.has("shell.run:python3");
+  // A test run the team denied (or that could not start) is not a test run: the turn stops
+  // and says so, and the goal is not called done.
+  if (askedForTests && testRunFailed(req.transcript))
+    return {
+      text: "The test run did not go ahead. Stopping here until the team decides.",
+      toolCalls: [],
+      done: false,
+      stopped: true,
+    };
+  // A server that runs no commands (one that holds several workspaces) has no test run to ask for.
+  const canRun = req.tools.some((t) => t.name === "shell.run");
+  const ranTests = req.history.some((h) => h.includes(`tests ${intentKey}`)) || askedForTests;
+  // The module or its test is not in the workspace although this turn tried to write it:
+  // another session holds the path. (A plan file held elsewhere stops nothing: the work does
+  // not need it.) There is nothing to test, and the team decides who works there.
+  const unwritten = ranTests ? undefined : [src, test].find((p) => !files.has(p));
+  if (unwritten)
+    return {
+      text: `The write to ${unwritten} was refused. Stopping here until the team decides.`,
+      toolCalls: [],
+      done: false,
+      stopped: true,
+    };
+  if (!ranTests && !canRun && !(wantsDeploy && !files.has(".deployments/production.log")))
+    return {
+      text: `Done: plan ${intentKey}, module, tests ${intentKey} written. This server runs no commands, so the tests were not run.`,
+      toolCalls: [],
+      done: true,
+    };
+  if (!ranTests && canRun) {
     calls.push(...stepCall("s2"));
     calls.push(
       python
@@ -360,18 +397,21 @@ function decide(req: ModelRequest): Decision {
   }
   if (wantsDeploy && !files.has(".deployments/production.log")) {
     if (didThisTurn.has("deploy:production")) {
-      return {
-        text: lastFailed
-          ? "Deployment was denied by the team; not retrying."
-          : "Deployment finished.",
-        toolCalls: [],
-        done: true,
-      };
+      if (lastFailed)
+        return {
+          text: "Deployment was denied by the team. Not retrying.",
+          toolCalls: [],
+          done: false,
+          stopped: true,
+        };
+      return { text: "Deployment finished.", toolCalls: [], done: true };
     }
     calls.push(...stepCall("s3"));
     calls.push({ id: id(6), name: "deploy", args: { env: "production" }, risk: "irreversible" });
     return {
-      text: "Tests pass; deploying to production as directed.",
+      text: ranTests
+        ? "Tests pass; deploying to production as directed."
+        : "Deploying to production as directed. This server runs no commands, so the tests were not run.",
       toolCalls: calls,
       done: false,
     };
@@ -381,6 +421,17 @@ function decide(req: ModelRequest): Decision {
     toolCalls: [],
     done: true,
   };
+}
+
+/** Whether the test run this turn asked for came back refused: denied by the team, or not started. */
+function testRunFailed(transcript: ModelRequest["transcript"]): boolean {
+  const asked = new Set<string>();
+  for (const e of transcript)
+    if (e.role === "assistant")
+      for (const c of e.toolCalls) if (c.name === "shell.run") asked.add(c.id);
+  return transcript.some(
+    (e) => e.role === "tool" && e.results.some((r) => asked.has(r.callId) && !r.ok),
+  );
 }
 
 function moduleSource(python: boolean, module: string, req: ModelRequest): string {

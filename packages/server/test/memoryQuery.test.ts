@@ -262,4 +262,39 @@ describe("GET /api/memory/:org with filters", () => {
     expect(feed2.entries.find((e) => e.id === winner)?.status).toBe("retracted");
     expect((await post(`/api/memory/northwind/retract?user=${who}`, {})).status).toBe(400);
   });
+
+  it("lets a signed-in person users.json does not know retract, as they are a member everywhere else", async () => {
+    const post = (path: string, body: unknown) =>
+      fetch(base + path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    // Bo is not in users.json. On a one-org server he is a member on trust: he joins sessions,
+    // his agent's entries are signed with his name, and he may retract what the team remembers.
+    const feed = await get("/api/memory/northwind");
+    const mine = feed.entries.find((e) => e.key === "signup.flow" && e.status === "active");
+    expect(mine).toBeTruthy();
+    const res = await post("/api/memory/northwind/retract?user=bo", {
+      entryId: mine?.id,
+      reason: "we take passwords now",
+    });
+    expect(res.status).toBe(200);
+    const after = (await res.json()) as ReturnType<typeof memoryFeed>;
+    expect(after.entries.find((e) => e.id === mine?.id)?.status).toBe("retracted");
+    const tombstone = after.entries.find((e) => e.kind === "retraction" && e.retracts === mine?.id);
+    expect(tombstone?.attribution.userId).toBe("bo");
+    // The system's own names are not people: the curator and an agent never retract.
+    for (const id of ["curator", "agent", "model:agent:bo", "session:s1"])
+      expect(
+        (await post(`/api/memory/northwind/retract?user=${id}`, { entryId: mine?.id })).status,
+      ).toBe(403);
+    // A body that is not JSON is a 400, and the server is still there for the next request.
+    const bad = await fetch(`${base}/api/memory/northwind/retract?user=bo`, {
+      method: "POST",
+      body: "{",
+    });
+    expect(bad.status).toBe(400);
+    expect((await fetch(`${base}/api/health`)).status).toBe(200);
+  });
 });

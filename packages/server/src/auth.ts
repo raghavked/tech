@@ -311,7 +311,8 @@ export class Auth {
     const claim = cfg.userIdClaim ?? "sub";
     const userId = stringClaim(payload, claim);
     if (!userId) throw new AuthError(`the token has no ${claim} claim`);
-    const email = stringClaim(payload, "email");
+    // The address is used only when the provider says the person proved it (`email_verified`).
+    const email = isTrue(payload.email_verified) ? stringClaim(payload, "email") : null;
     const name =
       stringClaim(payload, "name") ?? stringClaim(payload, "preferred_username") ?? email;
     return {
@@ -346,9 +347,14 @@ export class Auth {
     }
     const userId = stringClaim(payload, "sub");
     if (!userId) throw new AuthError("the token has no sub claim");
-    const email = stringClaim(payload, "email");
+    // An anonymous sign-in is nobody in particular: it makes no workspace and joins none.
+    if (payload.is_anonymous === true) throw new AuthError("sign in with your email");
     const meta = objectClaim(payload, "user_metadata");
     const app = objectClaim(payload, "app_metadata");
+    // The address is the person's only when the token shows they proved it: Supabase marks it
+    // confirmed, or the session itself began with a code or a link sent to it. An address
+    // nobody confirmed names nobody (an invitation "for this address alone" rests on this).
+    const email = supabaseEmailProven(payload, meta, app) ? stringClaim(payload, "email") : null;
     const name =
       stringClaim(meta, "full_name") ??
       stringClaim(meta, "name") ??
@@ -385,6 +391,38 @@ export class Auth {
 function stringClaim(payload: Record<string, unknown>, name: string): string | null {
   const v = payload[name];
   return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** A claim that says yes: `true`, or the string some providers send for it. */
+function isTrue(v: unknown): boolean {
+  return v === true || v === "true";
+}
+
+/**
+ * Whether a Supabase access token shows its address was proved: `email_verified` in the user
+ * or app metadata, a confirmation time, or a session that began with a code or a link sent to
+ * the address (`amr`: `otp`, `magiclink`, `email/signup`, `invite`, `recovery`).
+ */
+function supabaseEmailProven(
+  payload: JWTPayload,
+  meta: Record<string, unknown>,
+  app: Record<string, unknown>,
+): boolean {
+  if (isTrue(meta.email_verified) || isTrue(app.email_verified)) return true;
+  if (typeof payload.email_confirmed_at === "string" && payload.email_confirmed_at) return true;
+  const amr = Array.isArray(payload.amr) ? payload.amr : [];
+  return amr.some((m: unknown) => {
+    const method =
+      typeof m === "string"
+        ? m
+        : m && typeof m === "object"
+          ? (m as { method?: unknown }).method
+          : null;
+    return (
+      typeof method === "string" &&
+      ["otp", "magiclink", "email/signup", "invite", "recovery"].includes(method)
+    );
+  });
 }
 
 /** A nested object claim (`user_metadata`, `app_metadata`), or an empty one. */

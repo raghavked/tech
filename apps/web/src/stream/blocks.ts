@@ -376,6 +376,8 @@ export class BlockFolder {
         divider(copy.stream.declined(name(e.actor)), false, "returned");
         break;
       case "participant.joined":
+        // The session's own agent arrives with the session: the arrival card says so once.
+        if (e.payload.actor.kind === "agent" && e.payload.actor.id === "agent") break;
         out.push({
           kind: "join",
           id: e.id,

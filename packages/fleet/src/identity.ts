@@ -35,6 +35,24 @@ export const AgentProfile = z.object({
 });
 export type AgentProfile = z.infer<typeof AgentProfile>;
 
+/** A provider's model id as the provider writes one: letters, digits and `. _ : @ -`. */
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/;
+
+/**
+ * A model id a person may write on a profile: empty for the provider's default, else an id of
+ * the provider's shape. The stored profile (`AgentProfile`) reads whatever a file holds; what
+ * comes in over the API is held to this.
+ */
+const AgentModelId = z
+  .string()
+  .max(120)
+  .refine((v) => v === "" || MODEL_ID_PATTERN.test(v), {
+    message: "a model id, or empty for the default",
+  })
+  .default("");
+/** The tools a profile may name: a short list of tool names. */
+const AgentTools = z.array(z.string().min(1).max(64)).max(32).default([]);
+
 /**
  * What a person sets on their own agent in Settings → My agent, and what a lead sets on a
  * shared one: everything but the id and the owner, which the store decides. Every field is
@@ -44,11 +62,17 @@ export const AgentProfileInput = AgentProfile.omit({
   id: true,
   ownerId: true,
   orgId: true,
-}).partial();
+})
+  .extend({ model: AgentModelId, tools: AgentTools })
+  .partial();
 export type AgentProfileInput = z.infer<typeof AgentProfileInput>;
 
 /** A shared team agent as a lead writes it: a profile with its id and no owner. */
-export const SharedAgentInput = AgentProfile.omit({ ownerId: true, orgId: true });
+export const SharedAgentInput = AgentProfile.omit({ ownerId: true, orgId: true }).extend({
+  id: z.string().min(1).max(64),
+  model: AgentModelId,
+  tools: AgentTools,
+});
 export type SharedAgentInput = z.infer<typeof SharedAgentInput>;
 
 export const User = z.object({

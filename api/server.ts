@@ -34,6 +34,7 @@ import {
   HenosisServer,
   keysSecretFrom,
   openLiveStore,
+  StoreBusyError,
   storeKindOf,
   tenancyFromEnv,
 } from "@henosis/server";
@@ -56,10 +57,18 @@ async function build(): Promise<HenosisServer> {
   const root = resolve(process.env.HENOSIS_DIR || "/tmp/henosis-store");
   mkdirSync(root, { recursive: true });
   const kind = storeKindOf(process.env.HENOSIS_STORE || "file");
+  // One instance serves the database at a time (packages/server/src/store/lease.ts). An
+  // instance that starts while another is serving answers "try again" and takes over when that
+  // one is gone; one that had the store taken from it (it was frozen past its lease) holds
+  // memory older than the database, so it ends and the platform starts a fresh one.
   const store = await openLiveStore(kind, {
     root,
     databaseUrl: process.env.HENOSIS_DATABASE_URL,
     log,
+    onLost: () => {
+      log("henosis function: another instance now serves the store; this one ends");
+      process.exit(1);
+    },
   });
   const token = process.env.HENOSIS_TOKEN;
   const auth = authConfigFromEnv(process.env, token);
@@ -73,7 +82,9 @@ async function build(): Promise<HenosisServer> {
     envKey: false,
     keysSecret,
     tenancy,
-    tools: defaultTools(),
+    // No tool that starts a process on this machine: an agent's command would run beside
+    // every workspace's logs and the secret their keys are sealed with.
+    tools: defaultTools().withoutHostTools(),
     token,
     auth,
     log,
@@ -112,9 +123,20 @@ function normalize(req: IncomingMessage): void {
 }
 
 function fail(res: ServerResponse, err: unknown): void {
-  res.writeHead(503, { "content-type": "application/json" });
+  res.writeHead(503, {
+    "content-type": "application/json",
+    // Another instance is serving (or this one could not start): a client tries again shortly.
+    ...(err instanceof StoreBusyError ? { "retry-after": "2" } : {}),
+  });
   res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
 }
+
+// A promise nobody caught is written down; it does not end the instance without a word.
+process.on("unhandledRejection", (reason) => {
+  log(
+    `henosis function: unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`,
+  );
+});
 
 // Until the server is attached, every request waits for the build and is then replayed to it;
 // after that these listeners do nothing and the server's own take over.

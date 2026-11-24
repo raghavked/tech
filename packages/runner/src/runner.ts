@@ -173,6 +173,8 @@ export class Runner {
           res.usage,
         );
         if (res.toolCalls.length === 0) {
+          // Stopped on a refusal: the turn is blocked until a person says how to go on.
+          if (res.stopped) return this.end("blocked", res.text || "stopped");
           // The goal is complete: the step the agent was on completes with it.
           if (res.done) this.completeRunningStep();
           return this.end("done", res.done ? `DONE ${res.text}` : res.text || "(no output)");

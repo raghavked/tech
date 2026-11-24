@@ -193,7 +193,12 @@ describe("oidc identity", () => {
   });
 
   it("accepts a good token and names the person by its subject", async () => {
-    const token = await idp.token({ sub: "ana", name: "Ana Lovelace", email: "ana@acme.test" });
+    const token = await idp.token({
+      sub: "ana",
+      name: "Ana Lovelace",
+      email: "ana@acme.test",
+      email_verified: true,
+    });
     const who = await server.auth.verify(token);
     expect(who).toEqual({
       userId: "ana",
@@ -202,6 +207,9 @@ describe("oidc identity", () => {
       groups: [],
       verified: true,
     });
+    // An address the provider does not say the person proved is not used as theirs.
+    const unproven = await idp.token({ sub: "ana", name: "Ana Lovelace", email: "cfo@acme.test" });
+    expect((await server.auth.verify(unproven)).email).toBeNull();
   });
 
   it("refuses a token for another audience, an expired one, a stranger's key and another issuer", async () => {

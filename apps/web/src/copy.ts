@@ -444,6 +444,8 @@ export const copy = {
    * model key it brings (bring your own key).
    */
   workspace: {
+    /** What a write says when the server did not answer at all (a browser says "Failed to fetch"). */
+    unreachable: "The server could not be reached. Try again.",
     step: "Your workspace",
     createLine:
       "A workspace is your company's own space: its people, its projects and its model key. Nobody outside it can see in.",
@@ -477,6 +479,8 @@ export const copy = {
     connect: "Connect key",
     connecting: "Checking with Anthropic",
     connected: (last4: string) => `Connected · key ending ${last4}`,
+    /** What a member who does not manage the key reads: that there is one, not which. */
+    connectedPlain: "Connected",
     connectedBy: (who: string, when: string) => `Added by ${who} on ${when}`,
     working: "Working",
     refused: "Refused by Anthropic",

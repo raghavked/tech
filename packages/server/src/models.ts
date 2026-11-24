@@ -16,7 +16,7 @@
  * Models are shared between profiles that name the same provider, key and model, since a
  * `Model` holds no per-member state: the persona rides on every request.
  */
-import type { AgentProfile } from "@henosis/fleet";
+import { type AgentProfile, MODEL_ID_PATTERN } from "@henosis/fleet";
 import {
   ClaudeModel,
   claudeAvailable,
@@ -54,8 +54,13 @@ export interface ModelFactoryOptions {
   offline?: (() => boolean) | undefined;
   /** Whether an error is the provider turning the key itself down (tests inject). */
   refused?: ((err: unknown) => boolean) | undefined;
+  /** Read the shared documents again before the vault is written; absent on a store one process owns. */
+  fresh?: (() => Promise<void>) | undefined;
   log?: ((line: string) => void) | undefined;
 }
+
+/** How many built models the factory keeps; the least recently built go first. */
+const MAX_CACHED_MODELS = 64;
 
 /** What a workspace's work runs on: its own key, the server's own model, or the demo stand-in. */
 export type ModelSource = "workspace" | "server" | "demo";
@@ -93,8 +98,10 @@ export class ModelFactory {
   private readonly log: (line: string) => void;
   private readonly vault: KeyVault | null;
   private readonly fallback: Model | null;
+  private readonly fresh: (() => Promise<void>) | null;
 
   constructor(opts: ModelFactoryOptions = {}) {
+    this.fresh = opts.fresh ?? null;
     this.isClaude = opts.claude ?? claudeAvailable;
     this.buildClaude = opts.buildClaude ?? ((id) => new ClaudeModel(id));
     this.buildKeyed = opts.buildKeyed ?? ((key, id) => claudeModelFor(key, id));
@@ -144,10 +151,15 @@ export class ModelFactory {
   resolve(orgId: string | null, p: ProfileRef | null): Model {
     const key = orgId ? this.keyOf(orgId) : null;
     if (orgId && key) {
-      const id = p?.model || this.vault?.describe(orgId).model || DEFAULT_CLAUDE_MODEL;
-      return this.cached(`key:${orgId}:${this.vault?.version(orgId) ?? 0}:${id}`, () =>
-        this.buildKeyed(key, id),
-      );
+      // A profile's own model id is used when it is one (a stored profile may hold anything);
+      // otherwise the workspace's default, which its admin chose.
+      const own = p?.model && MODEL_ID_PATTERN.test(p.model) ? p.model : "";
+      const id = own || this.vault?.describe(orgId).model || DEFAULT_CLAUDE_MODEL;
+      const version = `key:${orgId}:${this.vault?.version(orgId) ?? 0}:`;
+      // What was built with an earlier key of this workspace is of no use any more.
+      for (const k of this.cache.keys())
+        if (k.startsWith(`key:${orgId}:`) && !k.startsWith(version)) this.cache.delete(k);
+      return this.cached(`${version}${id}`, () => this.buildKeyed(key, id));
     }
     const own = (): Model => this.fallback ?? this.cached("scripted", () => new ScriptedModel());
     if (!p) return own();
@@ -166,11 +178,30 @@ export class ModelFactory {
 
   /** The provider said what it thinks of a workspace's key; keep it for Settings to show. */
   noteKey(orgId: string, status: "ok" | "refused"): void {
-    const now = this.vault?.describe(orgId);
-    if (!now?.connected || now.status === status) return;
-    this.vault?.mark(orgId, status);
-    if (status === "refused")
-      this.log(`models: the provider refused the key of workspace ${orgId}`);
+    const vault = this.vault;
+    const before = vault?.describe(orgId);
+    if (!vault || !before?.connected || before.status === status) return;
+    const record = (): void => {
+      const now = vault.describe(orgId);
+      // Only if the key the verdict is about is still the workspace's key.
+      if (!now.connected || now.status === status || now.addedAt !== before.addedAt) return;
+      vault.mark(orgId, status);
+      if (status === "refused")
+        this.log(`models: the provider refused the key of workspace ${orgId}`);
+    };
+    if (!this.fresh) {
+      record();
+      return;
+    }
+    // A store other processes write: the verdict goes on the keys as the store holds them
+    // now, so a key another workspace connected since this process last read is not undone.
+    void this.fresh()
+      .then(record)
+      .catch((err: unknown) => {
+        this.log(
+          `models: key status not recorded: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
   }
 
   /** Whether the model behind this work is on the workspace's own key. */
@@ -187,6 +218,12 @@ export class ModelFactory {
     let m = this.cache.get(key);
     if (!m) {
       m = build();
+      // A model holds no state of its own, so one that is dropped is simply built again.
+      while (this.cache.size >= MAX_CACHED_MODELS) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest === undefined) break;
+        this.cache.delete(oldest);
+      }
       this.cache.set(key, m);
     }
     return m;

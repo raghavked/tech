@@ -64,6 +64,10 @@ export const INVITES_DOC = "invites";
 export const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 /** How many workspaces one person may make; a guard against a script making thousands. */
 export const MAX_WORKSPACES_PER_PERSON = 5;
+/** How many teams, projects and open invitations one workspace holds. */
+export const MAX_TEAMS_PER_WORKSPACE = 50;
+export const MAX_PROJECTS_PER_WORKSPACE = 200;
+export const MAX_OPEN_INVITES_PER_WORKSPACE = 100;
 
 const Invite = z.object({
   id: z.string(),
@@ -80,7 +84,13 @@ const Invite = z.object({
   revoked: z.boolean().default(false),
 });
 export type Invite = z.infer<typeof Invite>;
-const InvitesFile = z.object({ invites: z.array(Invite).default([]) });
+/** A person taken out of a workspace: an invitation made before `at` no longer lets them in. */
+const Removal = z.object({ orgId: z.string(), userId: z.string(), at: z.string() });
+type Removal = z.infer<typeof Removal>;
+const InvitesFile = z.object({
+  invites: z.array(Invite).default([]),
+  removed: z.array(Removal).default([]),
+});
 
 /** An invitation as the API shows it: never the token or its hash. */
 export interface InviteView {
@@ -193,6 +203,8 @@ export class OrgRegistry {
   tenancy: Tenancy = "shared";
   /** Invitation links to workspaces: the `invites` document. */
   private readonly invites: Invite[];
+  /** Who was taken out of which workspace, and when: kept in the `invites` document too. */
+  private readonly removals: Removal[];
   private readonly store: LiveStore;
   /** Whether the `orgs` document exists in the store (the defaults are not written until needed). */
   private orgsPersisted: boolean;
@@ -209,7 +221,9 @@ export class OrgRegistry {
     this.users = new Map(users.users.map((u) => [u.id, u]));
     this.agents = agentsDoc ? AgentsFile.parse(agentsDoc) : { agents: [] };
     const invitesDoc = this.store.readDoc(INVITES_DOC);
-    this.invites = invitesDoc ? InvitesFile.parse(invitesDoc).invites : [];
+    const invites = invitesDoc ? InvitesFile.parse(invitesDoc) : { invites: [], removed: [] };
+    this.invites = invites.invites;
+    this.removals = invites.removed;
   }
 
   /**
@@ -234,8 +248,11 @@ export class OrgRegistry {
     const agentsDoc = this.store.readDoc("agents");
     if (agentsDoc) this.agents.agents = AgentsFile.parse(agentsDoc).agents;
     const invitesDoc = this.store.readDoc(INVITES_DOC);
-    if (invitesDoc)
-      this.invites.splice(0, this.invites.length, ...InvitesFile.parse(invitesDoc).invites);
+    if (invitesDoc) {
+      const next = InvitesFile.parse(invitesDoc);
+      this.invites.splice(0, this.invites.length, ...next.invites);
+      this.removals.splice(0, this.removals.length, ...next.removed);
+    }
     this.resolved.clear();
   }
 
@@ -248,9 +265,18 @@ export class OrgRegistry {
     return findProject(this.orgs, projectId);
   }
 
-  /** A member model by profile id: a person's agent or a shared one; null when unknown. */
-  agentProfile(profileId: string): AgentProfile | null {
-    return resolveAgentProfile(this.users.values(), this.agents, profileId);
+  /**
+   * A member model by profile id: a person's agent or a shared one; null when unknown. On a
+   * server of workspaces a shared agent's id is its own workspace's (two workspaces may each
+   * have a "reviewer"), so the lookup names the workspace it is made for.
+   */
+  agentProfile(profileId: string, orgId?: string): AgentProfile | null {
+    if (!this.strict || !orgId)
+      return resolveAgentProfile(this.users.values(), this.agents, profileId);
+    const own = {
+      agents: this.agents.agents.filter((a) => a.ownerId !== null || a.orgId === orgId),
+    };
+    return resolveAgentProfile(this.users.values(), own, profileId);
   }
 
   /**
@@ -356,17 +382,28 @@ export class OrgRegistry {
     const shared: AgentProfile[] = [];
     for (const raw of list) {
       const p = AgentProfile.parse({ ...raw, ownerId: null, ...(scoped ? { orgId: scoped } : {}) });
-      if (seen.has(p.id)) throw new Error(`two shared agents are called ${p.id}`);
-      if (scoped && this.agents.agents.some((a) => a.id === p.id && a.orgId !== scoped))
-        throw new Error(`${p.id} is taken; pick another id`);
+      if (seen.has(p.id)) throw new Error(`Two shared agents are called ${p.id}.`);
       seen.add(p.id);
-      for (const u of this.users.values()) {
-        const own = personalAgentProfile(u);
-        if (own.id === p.id || personalAgentId(u.id) === p.id)
-          throw new Error(`${p.id} is ${u.name}'s own agent`);
+      if (scoped) {
+        // A workspace's shared ids are its own: nothing another workspace holds can collide
+        // with them, so the answer never says what exists elsewhere. The ids people's own
+        // agents take are kept apart for everyone alike.
+        if (p.id.startsWith(personalAgentId("")))
+          throw new Error(
+            `${p.id} is not available: ids that start with ${personalAgentId("")} are for people's own agents.`,
+          );
+        for (const u of this.users.values())
+          if (this.isMember(u.id, scoped) && personalAgentProfile(u).id === p.id)
+            throw new Error(`${p.id} is ${u.name}'s own agent.`);
+      } else {
+        for (const u of this.users.values()) {
+          const own = personalAgentProfile(u);
+          if (own.id === p.id || personalAgentId(u.id) === p.id)
+            throw new Error(`${p.id} is ${u.name}'s own agent.`);
+        }
+        if (this.agents.agents.some((a) => a.ownerId !== null && a.id === p.id))
+          throw new Error(`${p.id} is a person's own agent.`);
       }
-      if (this.agents.agents.some((a) => a.ownerId !== null && a.id === p.id))
-        throw new Error(`${p.id} is a person's own agent`);
       shared.push(p);
     }
     // Kept: the rows people own, and on a server of workspaces every other workspace's agents.
@@ -622,7 +659,13 @@ export class OrgRegistry {
       const id = `${root.slice(0, 27)}-${n}`;
       if (!taken(id)) return id;
     }
-    throw new WorkspaceError("conflict", "no free id for that name; pick another name");
+    throw new WorkspaceError("conflict", "No id is free for that name. Pick another name.");
+  }
+
+  private orgOr404(orgId: string): OrgsFile["orgs"][number] {
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    if (!org) throw new WorkspaceError("not_found", "That workspace does not exist.");
+    return org;
   }
 
   private orgTaken = (id: string): boolean =>
@@ -641,12 +684,12 @@ export class OrgRegistry {
   ): OrgsFile["orgs"][number] {
     const name = rawName.trim().replace(/\s+/g, " ");
     if (name.length < 2 || name.length > 60)
-      throw new WorkspaceError("invalid", "a workspace name is 2 to 60 characters");
+      throw new WorkspaceError("invalid", "A workspace name is 2 to 60 characters.");
     const made = this.orgs.orgs.filter((o) => o.createdBy === by.userId).length;
     if (made >= MAX_WORKSPACES_PER_PERSON)
       throw new WorkspaceError(
         "conflict",
-        `one person can make ${MAX_WORKSPACES_PER_PERSON} workspaces; ask for an invitation to another`,
+        `One person can make ${MAX_WORKSPACES_PER_PERSON} workspaces. Ask for an invitation to another.`,
       );
     const id = this.freeId(slugOf(name), this.orgTaken);
     const teamId = this.freeId(`${id}-team`.slice(0, 32), this.teamTaken);
@@ -668,24 +711,27 @@ export class OrgRegistry {
 
   /** Rename a workspace. */
   renameWorkspace(orgId: string, rawName: string): void {
-    const org = this.orgs.orgs.find((o) => o.id === orgId);
-    if (!org) throw new WorkspaceError("not_found", `unknown workspace ${orgId}`);
+    const org = this.orgOr404(orgId);
     const name = rawName.trim().replace(/\s+/g, " ");
     if (name.length < 2 || name.length > 60)
-      throw new WorkspaceError("invalid", "a workspace name is 2 to 60 characters");
+      throw new WorkspaceError("invalid", "A workspace name is 2 to 60 characters.");
     org.name = name;
     this.persistOrgs();
   }
 
   /** Add a team to a workspace. */
   createTeam(orgId: string, rawName: string): { id: string; name: string } {
-    const org = this.orgs.orgs.find((o) => o.id === orgId);
-    if (!org) throw new WorkspaceError("not_found", `unknown workspace ${orgId}`);
+    const org = this.orgOr404(orgId);
     const name = rawName.trim().replace(/\s+/g, " ");
     if (!name || name.length > 60)
-      throw new WorkspaceError("invalid", "a team name is 1 to 60 characters");
+      throw new WorkspaceError("invalid", "A team name is 1 to 60 characters.");
     if (org.teams.some((t) => t.name.toLowerCase() === name.toLowerCase()))
-      throw new WorkspaceError("conflict", `there is already a team called ${name}`);
+      throw new WorkspaceError("conflict", `There is already a team called ${name}.`);
+    if (org.teams.length >= MAX_TEAMS_PER_WORKSPACE)
+      throw new WorkspaceError(
+        "conflict",
+        `A workspace holds ${MAX_TEAMS_PER_WORKSPACE} teams. This one is full.`,
+      );
     const id = this.freeId(
       `${orgId}-${slugOf(name)}`.slice(0, 32).replace(/-+$/, ""),
       this.teamTaken,
@@ -701,19 +747,23 @@ export class OrgRegistry {
     rawName: string,
     teamId?: string | null,
   ): { id: string; name: string; teamId: string } {
-    const org = this.orgs.orgs.find((o) => o.id === orgId);
-    if (!org) throw new WorkspaceError("not_found", `unknown workspace ${orgId}`);
+    const org = this.orgOr404(orgId);
     const team = teamId ? org.teams.find((t) => t.id === teamId) : org.teams[0];
     if (!team)
       throw new WorkspaceError(
         "not_found",
-        teamId ? `unknown team ${teamId}` : "the workspace has no team",
+        teamId ? "That team is not in this workspace." : "The workspace has no team yet.",
       );
     const name = rawName.trim().replace(/\s+/g, " ");
     if (!name || name.length > 60)
-      throw new WorkspaceError("invalid", "a project name is 1 to 60 characters");
+      throw new WorkspaceError("invalid", "A project name is 1 to 60 characters.");
     if (team.projects.some((p) => p.name.toLowerCase() === name.toLowerCase()))
-      throw new WorkspaceError("conflict", `${team.name} already has a project called ${name}`);
+      throw new WorkspaceError("conflict", `${team.name} already has a project called ${name}.`);
+    if (org.teams.reduce((n, t) => n + t.projects.length, 0) >= MAX_PROJECTS_PER_WORKSPACE)
+      throw new WorkspaceError(
+        "conflict",
+        `A workspace holds ${MAX_PROJECTS_PER_WORKSPACE} projects. This one is full.`,
+      );
     const id = this.freeId(
       `${orgId}-${slugOf(name)}`.slice(0, 32).replace(/-+$/, ""),
       this.projectTaken,
@@ -771,23 +821,40 @@ export class OrgRegistry {
   /** Make a member an admin or an admin a member; the last admin stays one. */
   setOrgRole(orgId: string, userId: string, role: WorkspaceRole): void {
     const current = this.orgRole(userId, orgId);
-    if (!current) throw new WorkspaceError("not_found", "that person is not in this workspace");
+    if (!current) throw new WorkspaceError("not_found", "That person is not in this workspace.");
     if (current === role) return;
     if (current === "admin" && this.adminCount(orgId) <= 1)
-      throw new WorkspaceError("conflict", "a workspace keeps at least one admin");
+      throw new WorkspaceError("conflict", "A workspace keeps at least one admin.");
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    const teamIds = new Set(org?.teams.map((t) => t.id) ?? []);
+    const projectIds = new Set(org?.teams.flatMap((t) => t.projects.map((p) => p.id)) ?? []);
     this.place({ userId }, (u) => {
       u.orgs = [...u.orgs.filter((m) => m.orgId !== orgId), { orgId, role }];
+      // On a server of workspaces a member is a member everywhere in the workspace: a rank a
+      // team or a project of it gave them before does not outlive the change.
+      if (role === "member" && this.strict) {
+        u.teams = u.teams.map((m) =>
+          teamIds.has(m.teamId) ? { ...m, role: "member" as const } : m,
+        );
+        u.projects = u.projects.map((m) =>
+          projectIds.has(m.projectId) ? { ...m, role: "member" as const } : m,
+        );
+      }
     });
   }
 
-  /** Take a person out of an org: its org, team and project memberships go; the last admin stays. */
-  removeMember(orgId: string, userId: string): void {
+  /**
+   * Take a person out of an org: its org, team and project memberships go; the last admin
+   * stays. The removal is remembered, so an invitation made before it does not let them back
+   * in, and the open links they made themselves are withdrawn with them.
+   */
+  removeMember(orgId: string, userId: string, now: Date = new Date()): void {
     const org = this.orgs.orgs.find((o) => o.id === orgId);
     const current = this.orgRole(userId, orgId);
     if (!org || !current)
-      throw new WorkspaceError("not_found", "that person is not in this workspace");
+      throw new WorkspaceError("not_found", "That person is not in this workspace.");
     if (current === "admin" && this.adminCount(orgId) <= 1)
-      throw new WorkspaceError("conflict", "a workspace keeps at least one admin");
+      throw new WorkspaceError("conflict", "A workspace keeps at least one admin.");
     const teamIds = new Set(org.teams.map((t) => t.id));
     const projectIds = new Set(org.teams.flatMap((t) => t.projects.map((p) => p.id)));
     this.place({ userId }, (u) => {
@@ -795,6 +862,16 @@ export class OrgRegistry {
       u.teams = u.teams.filter((m) => !teamIds.has(m.teamId));
       u.projects = u.projects.filter((m) => !projectIds.has(m.projectId));
     });
+    const kept = this.removals.filter((r) => !(r.orgId === orgId && r.userId === userId));
+    this.removals.splice(0, this.removals.length, ...kept, {
+      orgId,
+      userId,
+      at: now.toISOString(),
+    });
+    for (const i of this.invites)
+      if (i.orgId === orgId && i.createdBy === userId && this.inviteView(i, now).state === "open")
+        i.revoked = true;
+    this.persistInvites();
   }
 
   private inviteView(i: Invite, now: Date): InviteView {
@@ -819,7 +896,7 @@ export class OrgRegistry {
   }
 
   private persistInvites(): void {
-    this.store.writeDoc(INVITES_DOC, { invites: this.invites });
+    this.store.writeDoc(INVITES_DOC, { invites: this.invites, removed: this.removals });
   }
 
   /**
@@ -833,11 +910,18 @@ export class OrgRegistry {
     opts: { role?: WorkspaceRole | undefined; email?: string | undefined } = {},
     now: Date = new Date(),
   ): { invite: InviteView; token: string } {
-    if (!this.orgs.orgs.some((o) => o.id === orgId))
-      throw new WorkspaceError("not_found", `unknown workspace ${orgId}`);
+    this.orgOr404(orgId);
     const email = opts.email?.trim().toLowerCase();
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-      throw new WorkspaceError("invalid", "that does not look like an email address");
+    if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+      throw new WorkspaceError("invalid", "That does not look like an email address.");
+    const open = this.invites.filter(
+      (i) => i.orgId === orgId && this.inviteView(i, now).state === "open",
+    ).length;
+    if (open >= MAX_OPEN_INVITES_PER_WORKSPACE)
+      throw new WorkspaceError(
+        "conflict",
+        `A workspace keeps ${MAX_OPEN_INVITES_PER_WORKSPACE} invitations open. Withdraw one first.`,
+      );
     const token = randomBytes(24).toString("base64url");
     const invite: Invite = {
       id: randomBytes(6).toString("hex"),
@@ -896,20 +980,29 @@ export class OrgRegistry {
   ): { id: string; name: string } {
     const found = this.inviteByToken(token, now);
     const i = found ? this.invites.find((x) => x.id === found.invite.id) : undefined;
-    if (!found || !i) throw new WorkspaceError("not_found", "this invitation does not exist");
+    if (!found || !i) throw new WorkspaceError("not_found", "This invitation does not exist.");
     if (found.invite.state !== "open")
       throw new WorkspaceError(
         "forbidden",
         found.invite.state === "expired"
-          ? "this invitation has expired; ask for a new one"
+          ? "This invitation has expired. Ask for a new one."
           : found.invite.state === "used"
-            ? "this invitation was already used"
-            : "this invitation was withdrawn",
+            ? "This invitation was already used."
+            : "This invitation was withdrawn.",
       );
+    // `who.email` is an address the sign-in proved (auth.ts); an invitation for an address is
+    // for the person who can show they hold it.
     if (i.email && i.email !== who.email?.trim().toLowerCase())
       throw new WorkspaceError(
         "forbidden",
-        `this invitation is for ${i.email}; sign in with that address`,
+        `This invitation is for ${i.email}. Sign in with that address.`,
+      );
+    // Removal sticks: a link made before a person was taken out does not bring them back.
+    const removed = this.removals.find((r) => r.orgId === i.orgId && r.userId === who.userId);
+    if (removed && Date.parse(removed.at) >= Date.parse(i.createdAt))
+      throw new WorkspaceError(
+        "forbidden",
+        "You are no longer in this workspace. Ask an admin for a new invitation.",
       );
     const current = this.orgRole(who.userId, i.orgId);
     const role: WorkspaceRole = current === "admin" || i.role === "admin" ? "admin" : "member";

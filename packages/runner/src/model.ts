@@ -86,6 +86,11 @@ export interface ModelResponse {
   toolCalls: ToolCall[];
   /** True when the model believes the current goal is complete. */
   done: boolean;
+  /**
+   * True when the model cannot go on until the team decides (a step it needed was refused):
+   * the turn ends blocked, not done, and the next turn waits for a new word from a person.
+   */
+  stopped?: boolean;
   /** What the call cost, as the provider counted it; the scripted model synthesises it. */
   usage?: Usage;
 }

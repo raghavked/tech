@@ -26,11 +26,16 @@
  * Every route needs a person. On a server of workspaces a route under a workspace answers
  * only its members (404 for anyone else, so a workspace's existence is not disclosed); on a
  * one-org server the reads are open as the rest of that server is and the writes need an
- * admin of the org in users.json. Dev-mode writes need the shared token, as everywhere.
+ * admin of the org in users.json. Dev-mode writes need the shared token, as everywhere, and
+ * so do the reads of the members and of the key. In every mode a person's address is
+ * answered to the workspace's own people, and which key it is (its last characters, who
+ * connected it) to its admins.
  */
 import type { IncomingMessage } from "node:http";
+import { MODEL_ID_PATTERN } from "@henosis/fleet";
 import { DEFAULT_CLAUDE_MODEL, type KeyCheck } from "@henosis/runner";
 import type { Auth, Principal } from "./auth.js";
+import { bearerOf, RequestError, readJson } from "./http.js";
 import { cleanKey, type KeyStatus, type KeyVault } from "./keys.js";
 import type { ModelFactory, ModelSource } from "./models.js";
 import { type OrgRegistry, WorkspaceError, type WorkspaceRole } from "./orgs.js";
@@ -54,6 +59,16 @@ export interface WorkspaceApiContext {
   nameOf: (userId: string) => string | null;
   /** Called after a workspace was made, so the server can open its chat and memory. */
   onCreated?: ((orgId: string) => void) | undefined;
+  /** Called after a person was taken out of a workspace (or left), so their open sockets let go of it. */
+  onRemoved?: ((orgId: string, userId: string) => void) | undefined;
+  /** Called after a person's role in a workspace changed, so what they may do follows at once. */
+  onRole?: ((orgId: string, userId: string) => void) | undefined;
+  /**
+   * Read the shared documents again, right before a change is written: a request that waited
+   * (on its body, on the provider) changes the documents as they are now, not as they were
+   * when it arrived. Absent on a store one process owns.
+   */
+  fresh?: (() => Promise<void>) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -74,41 +89,16 @@ export interface WorkspaceModelView extends KeyStatus {
   addedByName: string | null;
 }
 
-function bearerOf(req: IncomingMessage, url: URL): string | null {
-  const h = req.headers.authorization;
-  if (typeof h === "string" && h.toLowerCase().startsWith("bearer ")) return h.slice(7).trim();
-  return url.searchParams.get("token");
-}
-
-function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (c: Buffer) => {
-      size += c.length;
-      if (size > 64 * 1024) reject(new WorkspaceError("invalid", "the request is too large"));
-      else chunks.push(c);
-    });
-    req.on("end", () => {
-      try {
-        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-          return reject(new WorkspaceError("invalid", "a JSON object is required"));
-        resolve(parsed as Record<string, unknown>);
-      } catch {
-        reject(new WorkspaceError("invalid", "bad json"));
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
 const STATUS = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 } as const;
 
 function fail(json: Json, err: unknown): boolean {
   if (err instanceof WorkspaceError) return json(STATUS[err.code], { error: err.message });
+  if (err instanceof RequestError) return json(err.status, { error: err.message });
   return json(500, { error: err instanceof Error ? err.message : String(err) });
 }
+
+/** What every answer about a workspace says to a person outside it. */
+const NO_WORKSPACE = "That workspace does not exist.";
 
 export function workspaceModelView(
   ctx: Pick<WorkspaceApiContext, "orgs" | "vault" | "models" | "nameOf">,
@@ -116,13 +106,17 @@ export function workspaceModelView(
   userId: string | null,
 ): WorkspaceModelView {
   const status = ctx.vault.describe(orgId);
-  const by = status.addedBy;
+  const admin = ctx.orgs.isOrgAdmin(userId, orgId);
+  // Which key it is (its last characters, who connected it) is for the people who manage it.
+  const by = admin ? status.addedBy : null;
   return {
     ...status,
+    last4: admin ? status.last4 : null,
+    addedBy: by,
     source: ctx.models.source(orgId),
     running: ctx.models.sessionModelName(orgId),
     defaultModel: DEFAULT_CLAUDE_MODEL,
-    canManage: ctx.orgs.isOrgAdmin(userId, orgId),
+    canManage: admin,
     storage: ctx.vault.configured,
     addedByName: by ? (ctx.orgs.user(by)?.name ?? ctx.nameOf(by) ?? null) : null,
   };
@@ -130,7 +124,7 @@ export function workspaceModelView(
 
 function workspaceView(ctx: WorkspaceApiContext, orgId: string, userId: string | null) {
   const org = ctx.orgs.orgs.orgs.find((o) => o.id === orgId);
-  if (!org) throw new WorkspaceError("not_found", `unknown workspace ${orgId}`);
+  if (!org) throw new WorkspaceError("not_found", NO_WORKSPACE);
   return {
     id: org.id,
     name: org.name,
@@ -160,8 +154,16 @@ export function handleWorkspaceApi(
   const userId = who?.userId ?? url.searchParams.get("user");
   if (!userId) return json(401, { error: "unauthorized: sign in first" });
   const write = method !== "GET";
-  if (write && !ctx.auth.acceptsSharedToken(bearerOf(req, url)))
+  // On a one-org server the reads are open, as the rest of that server is, except the two that
+  // name people's addresses and the key: where its owner set a shared token, they ask for it.
+  const guarded = !ctx.orgs.strict && m !== null && /^(members|model|models)$/.test(m[2] ?? "");
+  if ((write || guarded) && !ctx.auth.acceptsSharedToken(bearerOf(req, url)))
     return json(401, { error: "unauthorized" });
+  const fresh = async () => {
+    await ctx.fresh?.();
+    // What a verified token says of the person is remembered again after the documents were read.
+    if (who?.verified) ctx.orgs.resolve(who);
+  };
   const seed = {
     userId,
     // A verified token names the person; a dev-mode client says its own display name.
@@ -188,7 +190,7 @@ export function handleWorkspaceApi(
         return json(200, { workspace: workspaceView(ctx, workspace.id, userId) });
       }
       const found = ctx.orgs.inviteByToken(token);
-      if (!found) return json(404, { error: "this invitation does not exist" });
+      if (!found) return json(404, { error: "This invitation does not exist." });
       return json(200, {
         workspace: found.workspace,
         role: found.invite.role,
@@ -208,9 +210,10 @@ export function handleWorkspaceApi(
         if (!ctx.orgs.strict)
           throw new WorkspaceError(
             "forbidden",
-            "this server holds one organisation; its teams and projects are set by whoever runs it",
+            "This server holds one organisation. Whoever runs it sets its teams and projects.",
           );
         const body = await readJson(req);
+        await fresh();
         const org = ctx.orgs.createWorkspace(seed, typeof body.name === "string" ? body.name : "");
         ctx.onCreated?.(org.id);
         ctx.log?.(`workspaces: ${userId} made ${org.id}`);
@@ -231,41 +234,58 @@ export function handleWorkspaceApi(
   const item = rawItem ? decodeURIComponent(rawItem) : null;
   // Outside the workspace it does not exist, as far as the answer says.
   if (!ctx.orgs.orgs.orgs.some((o) => o.id === orgId) || !ctx.orgs.canSee(userId, orgId))
-    return json(404, { error: `unknown workspace ${orgId}` });
-  const admin = ctx.orgs.isOrgAdmin(userId, orgId);
+    return json(404, { error: NO_WORKSPACE });
+  // Whether the caller is an admin of the workspace as its documents say now; asked again
+  // after anything that waited, so a role taken away meanwhile does not act.
+  const isAdmin = () => ctx.orgs.isOrgAdmin(userId, orgId);
   const needAdmin = (what: string) => {
-    if (!admin) throw new WorkspaceError("forbidden", `only an admin of the workspace can ${what}`);
+    if (!isAdmin())
+      throw new WorkspaceError("forbidden", `Only an admin of the workspace can ${what}.`);
+  };
+  /** The request's body, then the documents as they are now, then the caller's standing again. */
+  const bodyThenFresh = async (what: string): Promise<Record<string, unknown>> => {
+    const body = await readJson(req);
+    await fresh();
+    if (!ctx.orgs.orgs.orgs.some((o) => o.id === orgId))
+      throw new WorkspaceError("not_found", NO_WORKSPACE);
+    needAdmin(what);
+    return body;
   };
 
   return run(async () => {
     if (!part) {
       if (method === "PUT") {
         needAdmin("rename it");
-        const body = await readJson(req);
+        const body = await bodyThenFresh("rename it");
         ctx.orgs.renameWorkspace(orgId, typeof body.name === "string" ? body.name : "");
       } else if (method !== "GET") return json(405, { error: "GET or PUT" });
       return json(200, { workspace: workspaceView(ctx, orgId, userId) });
     }
 
     if (part === "members") {
+      // People's addresses are for the people of the workspace.
+      const inside = ctx.orgs.isMember(userId, orgId);
       const answer = () =>
         json(200, {
-          members: ctx.orgs.members(orgId),
-          invites: admin ? ctx.orgs.invitesOf(orgId) : [],
-          canManage: admin,
+          members: ctx.orgs.members(orgId).map((p) => (inside ? p : { ...p, email: null })),
+          invites: isAdmin() ? ctx.orgs.invitesOf(orgId) : [],
+          canManage: isAdmin(),
         });
       if (!item) return method === "GET" ? answer() : json(405, { error: "GET" });
       if (method === "PUT") {
         needAdmin("change a role");
-        const body = await readJson(req);
+        const body = await bodyThenFresh("change a role");
         if (body.role !== "admin" && body.role !== "member")
-          throw new WorkspaceError("invalid", "role: admin or member");
+          throw new WorkspaceError("invalid", "A role is admin or member.");
         ctx.orgs.setOrgRole(orgId, item, body.role as WorkspaceRole);
+        ctx.onRole?.(orgId, item);
         return answer();
       }
       if (method === "DELETE") {
         if (item !== userId) needAdmin("remove a member");
         ctx.orgs.removeMember(orgId, item);
+        ctx.onRemoved?.(orgId, item);
+        ctx.log?.(`workspaces: ${item} is out of ${orgId} (by ${userId})`);
         if (item === userId) return json(200, { left: true });
         return answer();
       }
@@ -275,7 +295,7 @@ export function handleWorkspaceApi(
     if (part === "invites") {
       needAdmin("invite people");
       if (method === "POST" && !item) {
-        const body = await readJson(req);
+        const body = await bodyThenFresh("invite people");
         const role = body.role === "admin" ? "admin" : "member";
         const email = typeof body.email === "string" && body.email.trim() ? body.email : undefined;
         const made = ctx.orgs.createInvite(orgId, userId, { role, email });
@@ -283,7 +303,7 @@ export function handleWorkspaceApi(
       }
       if (method === "DELETE" && item) {
         if (!ctx.orgs.revokeInvite(orgId, item))
-          throw new WorkspaceError("not_found", "no such invitation");
+          throw new WorkspaceError("not_found", "That invitation does not exist.");
         return json(200, { invites: ctx.orgs.invitesOf(orgId) });
       }
       if (method === "GET" && !item) return json(200, { invites: ctx.orgs.invitesOf(orgId) });
@@ -292,8 +312,9 @@ export function handleWorkspaceApi(
 
     if (part === "teams" || part === "projects") {
       if (method !== "POST" || item) return json(405, { error: "POST" });
-      needAdmin(part === "teams" ? "add a team" : "add a project");
-      const body = await readJson(req);
+      const what = part === "teams" ? "add a team" : "add a project";
+      needAdmin(what);
+      const body = await bodyThenFresh(what);
       const name = typeof body.name === "string" ? body.name : "";
       if (part === "teams") ctx.orgs.createTeam(orgId, name);
       else
@@ -319,11 +340,16 @@ export function handleWorkspaceApi(
       if (method !== "POST") return json(405, { error: "POST" });
       needAdmin("check its key");
       const key = ctx.vault.key(orgId);
-      if (!key) throw new WorkspaceError("not_found", "the workspace has no key connected");
+      if (!key) throw new WorkspaceError("not_found", "The workspace has no key connected.");
       if (ctx.offline()) return view();
       const checked = await ctx.checkKey(key, ctx.vault.describe(orgId).model || undefined);
-      if (checked.ok) ctx.vault.mark(orgId, "ok");
-      else if (checked.reason === "refused") ctx.vault.mark(orgId, "refused");
+      // The provider took its time: the verdict is written on the keys as they are now, and
+      // only if the key it is about is still the workspace's key.
+      await fresh();
+      if (ctx.vault.key(orgId) === key) {
+        if (checked.ok) ctx.vault.mark(orgId, "ok");
+        else if (checked.reason === "refused") ctx.vault.mark(orgId, "refused");
+      }
       return json(200, {
         model: workspaceModelView(ctx, orgId, userId),
         ...(checked.ok ? {} : { error: checked.message, reason: checked.reason }),
@@ -345,17 +371,19 @@ export function handleWorkspaceApi(
       });
     const body = await readJson(req);
     const model = typeof body.model === "string" ? body.model.trim().slice(0, 120) : undefined;
-    if (model !== undefined && model !== "" && !/^[A-Za-z0-9][A-Za-z0-9._:@-]*$/.test(model))
-      throw new WorkspaceError("invalid", "model: a model id, or empty for the default");
+    if (model !== undefined && model !== "" && !MODEL_ID_PATTERN.test(model))
+      throw new WorkspaceError("invalid", "A model is a model id, or empty for the default.");
     if (body.key === undefined) {
-      if (model === undefined) throw new WorkspaceError("invalid", "key or model is required");
+      if (model === undefined) throw new WorkspaceError("invalid", "A key or a model is required.");
       const key = ctx.vault.key(orgId);
-      if (!key) throw new WorkspaceError("not_found", "connect a key before picking its model");
+      if (!key) throw new WorkspaceError("not_found", "Connect a key before picking its model.");
       if (model && !ctx.offline()) {
         const checked = await ctx.checkKey(key, model);
         if (!checked.ok)
           return json(checked.reason === "unreachable" ? 502 : 400, checkedBody(checked));
       }
+      await fresh();
+      needAdmin("connect a key");
       ctx.vault.setModel(orgId, model);
       return view();
     }
@@ -370,6 +398,10 @@ export function handleWorkspaceApi(
       if (!checked.ok)
         return json(checked.reason === "unreachable" ? 502 : 400, checkedBody(checked));
     }
+    // The check waited on the provider: the key is added to the keys as they are now, so a key
+    // another workspace connected meanwhile stays, and by a person who is still an admin.
+    await fresh();
+    needAdmin("connect a key");
     ctx.vault.set(orgId, key, { userId, ...(model !== undefined ? { model } : {}) });
     ctx.log?.(`keys: ${userId} connected a key for ${orgId}`);
     return view();

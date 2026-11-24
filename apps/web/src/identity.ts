@@ -93,7 +93,13 @@ export function getIdentity(): Identity | null {
 /** The bearer token to send with a request, when there is one (dev: the shared token; oidc, supabase: the person's token). */
 export function authHeaders(): Record<string, string> {
   const token = current?.token;
-  return token ? { authorization: `Bearer ${token}` } : {};
+  const userId = current?.userId ?? "";
+  return {
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+    // Who is asking, on every request: the server answers each person what is theirs to read
+    // (their groups, their councils). A header carries plain ASCII only, which every id is.
+    ...(/^[\x21-\x7e]+$/.test(userId) ? { "x-henosis-user": userId } : {}),
+  };
 }
 
 /** Called after every save or clear; returns the unsubscribe. */

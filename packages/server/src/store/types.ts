@@ -30,6 +30,11 @@ export interface Store {
   /** Replace the log (create it when absent). */
   writeLog(kind: LogKind, id: string, log: AnyLog): Soon<void>;
   /**
+   * Write a log only if the store holds none of that kind and id; a `StoreConflictError`
+   * otherwise. A store without it has one writer, for whom `writeLog` does.
+   */
+  createLog?(kind: LogKind, id: string, log: AnyLog): Soon<void>;
+  /**
    * Append events (each carries its branch and seq) to a log, creating it when absent. A
    * database appends rows; a file rewrites. `branches` is the log's full, ordered branch list
    * and is passed when a branch was created since the last append (the store upserts them).
@@ -62,7 +67,42 @@ export interface LiveStore {
    * documents again and name those that changed. Absent on a store one process owns.
    */
   refreshDocs?(): Promise<string[]>;
+  /**
+   * Write a log that must not exist yet. Where the durable copy already holds a log of that
+   * kind and id (another process made it), the durable copy is left as it is and the write is
+   * reported as failed. Absent on a store one process owns, where `writeLog` is the same thing.
+   */
+  createLog?(kind: LogKind, id: string, log: AnyLog): void;
+  /**
+   * Ask the durable copy for a log this view has never seen and take it in when it is there;
+   * true when it was. Absent on a store one process owns.
+   */
+  adoptLog?(kind: LogKind, id: string): Promise<boolean>;
+  /**
+   * Whether this process may serve the store right now: it holds the store's lease, renewed
+   * here when it is close to its end. Absent on a store that has no lease (a folder, a test).
+   */
+  holds?(): Promise<boolean>;
   close(): Promise<void>;
+}
+
+/** A write the store refused because it would replace what another writer already stored. */
+export class StoreConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreConflictError";
+  }
+}
+
+/** The store is being served by another process: this one does not open it. */
+export class StoreBusyError extends Error {
+  constructor(
+    readonly holder: string,
+    readonly until: number,
+  ) {
+    super("Another server is serving this store. Try again in a moment.");
+    this.name = "StoreBusyError";
+  }
 }
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -94,6 +134,18 @@ export function copyLog(log: AnyLog): AnyLog {
 
 /** Apply an append to a log held in memory (the file store and the mirror both do this). */
 export function applyAppend(log: AnyLog, events: ChainEvent[], branches?: BranchMeta[]): void {
+  // A different event at a seq the log already holds is another writer's: the append is
+  // refused whole, and what was stored first stays.
+  for (const e of events) {
+    const own = log.events[e.branch];
+    const last = own?.[own.length - 1];
+    if (!own || !last || e.seq > last.seq) continue;
+    const held = own.find((x) => x.seq === e.seq);
+    if (held && held.id !== e.id)
+      throw new StoreConflictError(
+        `another writer already stored event ${e.seq} of branch ${e.branch}`,
+      );
+  }
   if (branches) {
     log.branches = branches.map((b) => ({ ...b }));
     for (const b of branches) if (!log.events[b.name]) log.events[b.name] = [];
