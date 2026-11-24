@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   controlTakesKey,
+  isBareKey,
   isTyping,
   matchShortcut,
   modLabel,
@@ -9,6 +10,7 @@ import {
   SHORTCUTS,
   stepSession,
   withMod,
+  wrapTab,
 } from "./shortcuts.js";
 
 describe("shortcut map", () => {
@@ -23,6 +25,55 @@ describe("shortcut map", () => {
     expect(matchShortcut({ key: "/" }, false, false)).toBe("steer");
     expect(matchShortcut({ key: "?", shiftKey: true }, false, false)).toBe("help");
     expect(matchShortcut({ key: "x" }, false, false)).toBeNull();
+  });
+
+  it("names nothing for a bare key once single-key shortcuts are switched off", () => {
+    // A dictated "a" or "d" must not approve or deny: with the switch off no bare key acts.
+    for (const s of SHORTCUTS)
+      expect(matchShortcut({ key: s.key }, false, false, false)).toBeNull();
+    expect(matchShortcut({ key: "?", shiftKey: true }, false, false, false)).toBeNull();
+    // The chord with the OS modifier still opens the sheet, typing or not.
+    expect(matchShortcut({ key: "/", ctrlKey: true }, false, false, false)).toBe("help");
+    expect(matchShortcut({ key: "/", metaKey: true }, true, true, false)).toBe("help");
+    // What counts as bare: one character with no Ctrl, ⌘ or Alt; never an arrow, Enter or Escape.
+    expect(isBareKey({ key: "a" })).toBe(true);
+    expect(isBareKey({ key: "5" })).toBe(true);
+    expect(isBareKey({ key: "?", shiftKey: true })).toBe(true);
+    expect(isBareKey({ key: "a", ctrlKey: true })).toBe(false);
+    expect(isBareKey({ key: "k", metaKey: true })).toBe(false);
+    expect(isBareKey({ key: "ArrowDown" })).toBe(false);
+    expect(isBareKey({ key: "Enter" })).toBe(false);
+    expect(isBareKey({ key: "Escape" })).toBe(false);
+  });
+
+  it("calls the baton a baton: a fold is what a unite does, never a handoff", () => {
+    const labels = [
+      ...SHORTCUTS.map((s) => s.label),
+      ...registerOf({}, "Ctrl").map((r) => r.what),
+      ...registerOf(
+        { session: { title: "Tally", driving: false, others: ["Ana"], offered: { from: "Ana" } } },
+        "Ctrl",
+      ).map((r) => r.what),
+    ];
+    expect(labels.filter((l) => /fold/i.test(l))).toEqual(["Fold the rail"]);
+    expect(SHORTCUTS.find((s) => s.id === "handoff")?.label).toBe("Hand off, or take the baton");
+    expect(
+      registerOf(
+        { session: { title: "Tally", driving: false, others: ["Ana"], offered: { from: "Ana" } } },
+        "Ctrl",
+      ).find((r) => r.id === "handoff")?.what,
+    ).toBe("Take the baton");
+  });
+
+  it("keeps Tab inside a modal: it wraps at both ends and comes in from outside", () => {
+    expect(wrapTab(3, 4, false)).toBe(0);
+    expect(wrapTab(0, 4, true)).toBe(3);
+    expect(wrapTab(1, 4, false)).toBeNull();
+    expect(wrapTab(2, 4, true)).toBeNull();
+    // Focus somewhere behind the sheet: the next stop is its first, or its last going back.
+    expect(wrapTab(-1, 4, false)).toBe(0);
+    expect(wrapTab(-1, 4, true)).toBe(3);
+    expect(wrapTab(-1, 0, false)).toBeNull();
   });
 
   it("never fires while typing", () => {

@@ -7,18 +7,20 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { api, type Me, useFetch } from "./api.js";
+import { flushSync } from "react-dom";
+import type { Me } from "./api.js";
 import { PHONE_QUERY, useFrame } from "./breakpoints.js";
 import { copy } from "./copy.js";
 import { ErrorBoundary, Recover } from "./ErrorBoundary.js";
 import { needsYouOf, type Tab, tabOf, useGlance } from "./glance.js";
 import { type Identity, useIdentity } from "./identity.js";
 import { useInbox } from "./inbox.js";
+import { reloadMe, useMe } from "./me.js";
 import { TypedToasts } from "./notify.js";
 import { CommandPalette } from "./palette.js";
 // The rail is drawn once, in Rail.tsx; the Shell only places it.
 import { pinRail, Rail, teamOfRoute } from "./Rail.js";
-import { navigate, paths, type Route, useRoute } from "./router.js";
+import { navigate, paths, type Route, replaceRoute, useRoute } from "./router.js";
 import { desktop, useShellPlatform } from "./shell.js";
 import { type ShortcutHandlers, stepSession } from "./shortcuts.js";
 import { useTeamTheme, useTeamThemeValue } from "./theme.js";
@@ -129,10 +131,9 @@ function WinTitlebar() {
 function BrokenView({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const route = useRoute();
   const identity = useIdentity();
-  const userId = identity?.userId ?? "";
-  const me = useFetch<Me>(identity ? () => api.me(userId) : null, userId);
+  const me = useMe(identity?.userId ?? null);
   return (
-    <Shell ctx={{ route, identity, me: me.data }} title="Something went wrong">
+    <Shell ctx={{ route, identity, me: me.data }} title={copy.shell.broken}>
       <div className="column page">
         <Recover error={error} onRetry={onRetry} />
       </div>
@@ -164,19 +165,36 @@ function NotYours({ ctx }: { ctx: ShellContext }) {
 /** Where an invitation's token waits while the person signs in. */
 const JOIN_KEY = "henosis.join";
 
+/** The routes a person in no workspace can still use: home (make one), an invitation, settings. */
+function openToUnplaced(route: Route): boolean {
+  return (
+    route.name === "home" ||
+    route.name === "join" ||
+    route.name === "settings" ||
+    route.name === "auth"
+  );
+}
+
 function Page() {
   const route = useRoute();
   const identity = useIdentity();
-  const userId = identity?.userId ?? "";
-  const me = useFetch<Me>(identity ? () => api.me(userId) : null, userId);
+  // What the server says of the person (me.ts): theirs alone, and read again after a
+  // workspace was made or joined, since the person's projects changed.
+  const me = useMe(identity?.userId ?? null);
   const ctx: ShellContext = { route, identity, me: me.data };
   useEffect(warmViews, []);
-  // A workspace was made or joined (workspaces.ts): the person's projects changed.
-  const reloadMe = me.reload;
+  // A server of workspaces, a person in none yet: whatever link brought them here (a session,
+  // the inbox, a group) leads nowhere for them, so the address becomes home's, where they make
+  // or join a workspace. Left as it was, making one would land on "Not in your workspaces".
+  const unplaced =
+    identity !== null &&
+    !me.stale &&
+    me.data?.tenancy === "workspaces" &&
+    me.data.projects.length === 0 &&
+    !openToUnplaced(route);
   useEffect(() => {
-    addEventListener("henosis:me", reloadMe);
-    return () => removeEventListener("henosis:me", reloadMe);
-  }, [reloadMe]);
+    if (unplaced) replaceRoute(paths.home());
+  }, [unplaced]);
   // An invitation opened before signing in is kept, and picked up again once the person is in
   // (a sign-in that comes back through a link in an email loses the route it started from).
   const joinToken = route.name === "join" ? route.token : null;
@@ -204,15 +222,14 @@ function Page() {
   if (route.name === "auth") return <AuthCallback query={route.query} ctx={ctx} />;
   if (!identity || route.name === "home")
     return (
-      <Home me={me.data} meError={me.error} identity={identity} ctx={ctx} onRetry={me.reload} />
+      <Home me={me.data} meError={me.error} identity={identity} ctx={ctx} onRetry={reloadMe} />
     );
   // A server of workspaces: someone in no workspace yet makes or joins one first, and a link
   // into a workspace they are not in says so instead of waiting on a door that stays shut.
   if (me.data?.tenancy === "workspaces" && route.name !== "join" && route.name !== "settings") {
-    if (me.data.projects.length === 0)
-      return (
-        <Home me={me.data} meError={me.error} identity={identity} ctx={ctx} onRetry={me.reload} />
-      );
+    // The person's projects are being read again (they just made or joined a workspace): what
+    // the old answer says about this route is not decided from; the shell waits a moment.
+    if (me.stale || unplaced) return <Loading ctx={ctx} />;
     if (!inMyWorkspaces(route, me.data)) return <NotYours ctx={ctx} />;
   }
   // widgets: the menu-bar panel is one surface without the shell around it.
@@ -390,6 +407,38 @@ export function Shell({
   // A stable handler keeps the memoised sidebar out of the stream's re-renders.
   const closeNav = useCallback(() => setNavOpen(false), []);
   const phone = useMediaQuery(PHONE_QUERY);
+  // The phone drawer is a modal: while it is open the page behind it is inert, and when it
+  // closes focus goes back to whatever opened it (the menu button, the Sessions tab).
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const navOpener = useRef<HTMLElement | null>(null);
+  const navWasOpen = useRef(false);
+  // The opener is noted at the press, before the drawer takes focus for itself.
+  const openNav = useCallback(() => {
+    navOpener.current = document.activeElement as HTMLElement | null;
+    setNavOpen(true);
+  }, []);
+  useEffect(() => {
+    if (!navOpen && navWasOpen.current) {
+      const opener = navOpener.current;
+      const back = opener?.isConnected && !opener.closest(".sidebar") ? opener : menuButton.current;
+      navOpener.current = null;
+      if (phone) back?.focus();
+    }
+    navWasOpen.current = navOpen;
+  }, [navOpen, phone]);
+  // The tab's name follows the page (WCAG 2.4.2), and the top row's title is the page's
+  // heading wherever the page draws no h1 of its own.
+  const titleEl = useRef<HTMLSpanElement>(null);
+  const [ownHeading, setOwnHeading] = useState(true);
+  const titleText = typeof title === "string" ? title : null;
+  // The page's name: the title's own words, without the status and the pills that follow it.
+  const [pageName, setPageName] = useState(titleText ?? "");
+  useEffect(() => {
+    const said = (titleText ?? titleEl.current?.firstChild?.textContent ?? "").trim();
+    setPageName(said);
+    const next = copy.shell.docTitle(said);
+    if (document.title !== next) document.title = next;
+  });
   // The manager's sentence folds to the subtitle once the column has scrolled (mobile-manager).
   const scroller = useRef<HTMLDivElement>(null);
   const [folded, setFolded] = useState(false);
@@ -402,28 +451,61 @@ export function Shell({
     el.addEventListener("scroll", on, { passive: true });
     return () => el.removeEventListener("scroll", on);
   }, [sentenced]);
+  // Whether the page under the top row has its own h1; pages load in pieces, so it is watched.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let own = true;
+    const look = () => {
+      const now = el.querySelector("h1") !== null;
+      if (now === own) return;
+      own = now;
+      // At once, so the page never carries two first-level headings between two paints.
+      flushSync(() => setOwnHeading(now));
+    };
+    // The first look runs after this effect: an effect may not flush a render of its own.
+    queueMicrotask(look);
+    const seen = new MutationObserver(look);
+    seen.observe(el, { childList: true, subtree: true });
+    return () => seen.disconnect();
+  }, []);
+  const main = useRef<HTMLElement>(null);
   // The mark wears the team's look on every phone page, as the rail's brand does.
   const look = useTeamThemeValue(ctx.identity ? teamOfRoute(ctx.route, ctx.me) : null);
   return (
     <div className="shell" data-frame={frame}>
+      {/* The first stop on every page: past the rail's thirty-odd links, into the content. A
+          button, since the address belongs to the hash router: it moves focus, never the route. */}
+      <button type="button" className="skip-link" onClick={() => main.current?.focus()}>
+        {copy.shell.skip}
+      </button>
       {help && <ShortcutSheet onClose={() => setHelp(false)} />}
       <Rail ctx={ctx} open={navOpen} onClose={closeNav} />
       {/* hook point (command-palette): ⌘K / Ctrl+K opens the palette on every page */}
       <CommandPalette ctx={ctx} />
-      <div className="main">
+      <main className="main" id="main" tabIndex={-1} ref={main} inert={phone && navOpen}>
         <div
           className={`topbar${subtitle !== undefined ? " subtitled" : ""}${sentenced ? " sentenced" : ""}${folded ? " folded" : ""}`}
           {...drag}
         >
           <button
+            ref={menuButton}
             type="button"
             className="btn ghost icon menu"
             aria-label={copy.shell.menu}
-            onClick={() => setNavOpen(true)}
+            aria-expanded={phone ? navOpen : undefined}
+            onClick={openNav}
           >
             <Icon d={ICONS.menu} />
           </button>
-          <span className="title" {...drag}>
+          <span
+            className="title"
+            ref={titleEl}
+            {...(ownHeading || !pageName
+              ? {}
+              : { role: "heading", "aria-level": 1, "aria-label": pageName })}
+            {...drag}
+          >
             {title}
             {subtitle !== undefined && (
               <span className="subtitle">
@@ -465,9 +547,9 @@ export function Shell({
           {drawer}
         </div>
         {phone && ctx.identity && (
-          <TabBar ctx={ctx} active={tabOf(ctx.route)} onSessions={() => setNavOpen(true)} />
+          <TabBar ctx={ctx} active={tabOf(ctx.route)} onSessions={openNav} />
         )}
-      </div>
+      </main>
     </div>
   );
 }
@@ -509,6 +591,9 @@ function WorkspaceNotice({ ctx }: { ctx: ShellContext }) {
   if (!refused && here.model.source !== "demo") return null;
   if (hidden === here.id || noticeDismissed(here.id)) return null;
   const w = copy.workspace;
+  // Provider calls are switched off on the server: connecting a key changes nothing there, so
+  // the line says why the demo model runs and offers no "Connect your key".
+  const offline = !refused && here.model.offline === true;
   return (
     <p className={`ws-notice${refused ? " bad" : ""}`} role="status">
       <Icon d={ICONS.key} size={14} />
@@ -517,10 +602,12 @@ function WorkspaceNotice({ ctx }: { ctx: ShellContext }) {
           ? w.noticeUnreadable
           : refused
             ? w.noticeRefused
-            : here.model.canManage
-              ? w.noticeAdmin
-              : w.noticeMember}{" "}
-        {here.model.canManage && (
+            : offline
+              ? w.noticeOffline
+              : here.model.canManage
+                ? w.noticeAdmin
+                : w.noticeMember}{" "}
+        {here.model.canManage && !offline && (
           <a href={paths.settings()}>{refused ? w.noticeFix : w.noticeConnect}</a>
         )}
       </span>
@@ -564,6 +651,8 @@ export function TabBar({
   const inbox = useInbox(userId);
   const needsYou = needsYouOf(glance) ?? 0;
   const mentions = inbox.items.filter((n) => n.kind === "mention" && !n.read).length;
+  // In no workspace yet there is no chat to open: the tab leads home, where one is made.
+  const unplaced = ctx.me?.tenancy === "workspaces" && ctx.me.projects.length === 0;
   const firstOrg = ctx.me?.projects[0]?.orgId ?? "default";
   const cls = (tab: Tab) => `tab${active === tab ? " on" : ""}`;
   return (
@@ -579,7 +668,7 @@ export function TabBar({
       </button>
       <a
         className={cls("chats")}
-        href={paths.chat(firstOrg)}
+        href={unplaced ? paths.home() : paths.chat(firstOrg)}
         aria-current={active === "chats" ? "page" : undefined}
       >
         <Icon d={ICONS.chat} size={22} />

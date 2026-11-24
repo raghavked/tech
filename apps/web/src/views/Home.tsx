@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Shell, type ShellContext } from "../App.js";
 import type { Me } from "../api.js";
 import { copy } from "../copy.js";
@@ -31,8 +31,9 @@ export function Home({
             <Mark size={64} settle />
             <h1>{copy.home.heroTitle}</h1>
             <p className="muted">{copy.home.heroLine}</p>
+            {/* An instruction, not an error: a light line on the navy card, said aloud. */}
             {needsIdentity && (
-              <p className="small danger">
+              <p className="small hero-note" role="status">
                 {ctx.route.name === "join" ? copy.workspace.joinSignIn : copy.home.needsIdentity}
               </p>
             )}
@@ -57,6 +58,11 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
   const [userTouched, setUserTouched] = useState(Boolean(identity));
   const [token, setToken] = useState(identity?.token ?? "");
   const [editing, setEditing] = useState(!identity);
+  // What stopped the last Continue: which field, so the message is tied to it and it gets focus.
+  const [missing, setMissing] = useState<"name" | "userId" | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const userInput = useRef<HTMLInputElement>(null);
+  const errorId = useId();
   // Identity (auth.ts): under single sign-on the step is one button, not a form; under
   // Supabase Auth (supabase.ts) it is an email and the code it receives.
   const auth = useAuthInfo();
@@ -68,7 +74,8 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
       <p className="row muted">
         <span className="grow">
           {copy.home.signedInAs(identity.name)} <span className="mono">{identity.userId}</span>
-          {me && !me.user && copy.home.unknownToServer}
+          {/* On a server of workspaces nobody owns a session by being first in: say nothing. */}
+          {me && !me.user && me.tenancy !== "workspaces" && copy.home.unknownToServer}
         </span>
         <button type="button" className="btn ghost sm" onClick={() => setEditing(true)}>
           {copy.home.change}
@@ -78,10 +85,21 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
   return (
     <form
       className="form"
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         const id = (userId || slugify(name)).trim();
-        if (!name.trim() || !id) return;
+        if (!name.trim()) {
+          setMissing("name");
+          nameInput.current?.focus();
+          return;
+        }
+        if (!id) {
+          setMissing("userId");
+          userInput.current?.focus();
+          return;
+        }
+        setMissing(null);
         saveIdentity({ name: name.trim(), userId: id, token: token.trim() });
         setEditing(false);
       }}
@@ -89,11 +107,16 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
       <label className="field">
         <span>{copy.home.yourName}</span>
         <input
+          ref={nameInput}
           className="input"
           value={name}
           autoComplete="name"
+          required
+          aria-invalid={missing === "name" || undefined}
+          aria-describedby={missing === "name" ? errorId : undefined}
           onChange={(e) => {
             setName(e.target.value);
+            if (missing === "name") setMissing(null);
             if (!userTouched) setUserId(slugify(e.target.value));
           }}
         />
@@ -101,11 +124,16 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
       <label className="field">
         <span>{copy.home.userId}</span>
         <input
+          ref={userInput}
           className="input mono"
           value={userId}
           placeholder={copy.home.userIdHint}
+          required
+          aria-invalid={missing === "userId" || undefined}
+          aria-describedby={missing === "userId" ? errorId : undefined}
           onChange={(e) => {
             setUserTouched(true);
+            if (missing === "userId") setMissing(null);
             setUserId(slugify(e.target.value));
           }}
         />
@@ -121,6 +149,11 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
           onChange={(e) => setToken(e.target.value)}
         />
       </label>
+      {missing && (
+        <p className="small danger" role="alert" id={errorId}>
+          {missing === "name" ? copy.home.needName : copy.home.needUserId}
+        </p>
+      )}
       <div className="row">
         <button type="submit" className="btn primary">
           {copy.home.continue}

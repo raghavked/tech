@@ -173,3 +173,57 @@ test("the night is one room: the sky's ramp, a lit hand, and one seal on the dec
   await expect(page.getByRole("img", { name: /^Approved, / })).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".seal")).toHaveCount(1);
 });
+
+test("a plain approval reaches the corner only away from its session, as Approve with no rating", async ({
+  page,
+}) => {
+  // Her own person in a project of her own, so nobody else's approvals share her corner.
+  const t = token();
+  const session = `e2e-corner-${t}`;
+  const box = () => page.getByLabel("Directive", { exact: true });
+  const toast = page.getByRole("alert").filter({ hasText: "wants to run" });
+  /** Read the inbox now; what the server answered, once the page has it. */
+  const heard = async () => {
+    const [res] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/api/notifications") && r.ok()),
+      page.evaluate(() => {
+        dispatchEvent(new Event("henosis:inbox"));
+      }),
+    ]);
+    return res.text();
+  };
+  await enter(page, "Tia", `tia-${t}`, "e2e-corner", session);
+  await expect(page).toHaveTitle(`${session} · Henosis`);
+  // On the session's own page the approval is the card in the stream: no toast is raised over
+  // it, however often the inbox is read.
+  await box().fill(`Build a tally ${t}`);
+  await box().press("Enter");
+  const gate = page.getByRole("region", { name: "Approval" }).last();
+  await expect(gate).toBeVisible({ timeout: 20_000 });
+  await expect.poll(heard, { timeout: 15_000 }).toContain(`tally_${t}`);
+  await heard();
+  await expect(toast).toHaveCount(0);
+  await gate.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByLabel("Conversation")).toContainText("Done:", { timeout: 20_000 });
+
+  // Away from the session the next ask is heard in the corner: a plain "Approve", never a
+  // rating nobody gave ("Approve · 4" was the default rating of a release gate).
+  await box().fill(`Build a tally ${t} again`);
+  await box().press("Enter");
+  await page.goto("/#/p/e2e-corner");
+  await expect(toast).toBeVisible({ timeout: 30_000 });
+  await expect(toast.getByRole("button", { name: /Approve · \d/ })).toHaveCount(0);
+  // The button reads "Approve" and is named for the session it answers, so it is never taken
+  // for the Approve of the page it sits over.
+  const approveHere = toast.getByRole("button", { name: `Approve in ${session}`, exact: true });
+  await expect(approveHere).toHaveText("Approve");
+  await approveHere.click();
+  // The outcome lands on the card: approved, and no star beside it.
+  await expect(toast).toContainText(/Approved(?! · ★)/, { timeout: 15_000 });
+  // Back in the session the vote stands as a plain approval, and the corner has let go of it.
+  await page.goto(`/#/p/e2e-corner/s/${session}`);
+  await expect(page.getByLabel("Conversation")).toContainText(/Approved: run .* · Tia/, {
+    timeout: 20_000,
+  });
+  await expect(toast).toHaveCount(0);
+});

@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type { Notification } from "./api.js";
+import { isBareKey, type KeyLike } from "./shortcuts.js";
 
 /** The server's notification kinds plus "team", the client-side kind for team chat. */
 export type NotifyKind = Notification["kind"] | "team";
@@ -73,6 +74,61 @@ export function useNotifyPrefs(): [NotifyPrefs, (kind: NotifyKind, on: boolean) 
     () => current,
   );
   return [prefs, setNotify];
+}
+
+// ---- Single-key shortcuts ---------------------------------------------------------------
+
+/**
+ * Whether a bare letter, digit or sign acts as a shortcut ("a" approves, "d" denies, "j" and
+ * "k" move). On by default; a person who dictates, or whose keyboard is pressed by accident,
+ * turns it off on the Settings page, and then only chords with a modifier (and the arrow keys,
+ * Enter and Escape) act. WCAG 2.1.4, Character Key Shortcuts.
+ */
+const KEYS_KEY = "henosis.keys.single";
+let singleKeys = readSingleKeys();
+const keyListeners = new Set<() => void>();
+
+function readSingleKeys(): boolean {
+  try {
+    return localStorage.getItem(KEYS_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function singleKeysOn(): boolean {
+  return singleKeys;
+}
+
+export function setSingleKeys(on: boolean): void {
+  singleKeys = on;
+  try {
+    if (on) localStorage.removeItem(KEYS_KEY);
+    else localStorage.setItem(KEYS_KEY, "off");
+  } catch {
+    // private mode: the choice lasts for this page
+  }
+  for (const fn of keyListeners) fn();
+}
+
+export function useSingleKeys(): [boolean, (on: boolean) => void] {
+  const on = useSyncExternalStore(
+    (fn) => {
+      keyListeners.add(fn);
+      return () => keyListeners.delete(fn);
+    },
+    () => singleKeys,
+    () => true,
+  );
+  return [on, setSingleKeys];
+}
+
+/**
+ * True for a keystroke a page's own key handler must leave alone: a bare character key while
+ * single-key shortcuts are switched off. Arrows, Enter, Escape and modifier chords still act.
+ */
+export function keyIsOff(e: KeyLike): boolean {
+  return !singleKeys && isBareKey(e);
 }
 
 // ---- Pause notifications ----------------------------------------------------------------

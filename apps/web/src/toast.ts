@@ -234,22 +234,59 @@ export function getNotices(): Notice[] {
   return notices;
 }
 
-/**
- * What the corner shows: at most MAX_SHOWN, newest nearest the corner (last), decisions
- * outranking news when there are too many; `tail` counts the rest, which wait in the inbox.
- */
-export function shownNotices(all: Notice[] = notices): { shown: Notice[]; tail: number } {
-  if (all.length <= MAX_SHOWN) return { shown: all, tail: 0 };
-  const ranked = [...all].sort((a, b) => Number(b.sticky) - Number(a.sticky) || b.at - a.at);
-  const keep = new Set(ranked.slice(0, MAX_SHOWN).map((n) => n.id));
-  return { shown: all.filter((n) => keep.has(n.id)), tail: all.length - MAX_SHOWN };
+/** The kinds the approvals queue lists: of these the corner shows one at a time. */
+export const QUEUE_KINDS: ReadonlySet<NoticeKind> = new Set<NoticeKind>([
+  "approval",
+  "gate",
+  "plan",
+]);
+
+/** A hash route without its query: the page it names. */
+function pageOf(hash: string): string {
+  return (hash.split("?")[0] ?? "").replace(/\/$/, "") || "#";
 }
 
-/** The newest decision, the one `y` / `n` act on. */
-export function decisionNotice(all: Notice[] = notices): Notice | null {
-  for (let i = all.length - 1; i >= 0; i--) {
-    const n = all[i];
-    if (n && n.sticky && !n.outcome) return n;
+/**
+ * Whether the page being looked at already shows what a notice says, so the corner stays out
+ * of its way: the notice is about this very page (the open session's own approval, handoff or
+ * arrival is in its stream; a mention is in the open chat), the page is the inbox (every
+ * notice is a row there), or it is the approvals queue and the notice is one of its rows.
+ */
+export function coveredBy(n: Pick<Notice, "kind" | "route">, hash: string): boolean {
+  const page = pageOf(hash);
+  if (page === "#/inbox") return true;
+  if (page === "#/approvals") return QUEUE_KINDS.has(n.kind);
+  return pageOf(n.route) === page;
+}
+
+/**
+ * What the corner shows: at most `max` (three; one on a phone), newest nearest the corner
+ * (last), decisions outranking news when there are too many. Approvals, gates and plans
+ * waiting on the person show one at a time, the newest: three of them stacked covered the
+ * page they were raised over, and the rest are the same rows the queue holds. `tail` counts
+ * everything folded away, `queued` how many of those are the queue's.
+ */
+export function shownNotices(
+  all: Notice[] = notices,
+  max: number = MAX_SHOWN,
+): { shown: Notice[]; tail: number; queued: number } {
+  const waiting = all.filter((n) => n.sticky && QUEUE_KINDS.has(n.kind) && !n.outcome);
+  const front = waiting.reduce<Notice | null>((a, n) => (!a || n.at >= a.at ? n : a), null);
+  const folded = new Set(waiting.filter((n) => n !== front).map((n) => n.id));
+  const open = all.filter((n) => !folded.has(n.id));
+  if (open.length <= max) return { shown: open, tail: folded.size, queued: folded.size };
+  const ranked = [...open].sort((a, b) => Number(b.sticky) - Number(a.sticky) || b.at - a.at);
+  const keep = new Set(ranked.slice(0, max).map((n) => n.id));
+  const shown = open.filter((n) => keep.has(n.id));
+  return { shown, tail: all.length - shown.length, queued: folded.size };
+}
+
+/** The newest decision in view, the one `y` / `n` act on: never one folded into the tail. */
+export function decisionNotice(all: Notice[] = notices, max: number = MAX_SHOWN): Notice | null {
+  const { shown } = shownNotices(all, max);
+  for (let i = shown.length - 1; i >= 0; i--) {
+    const n = shown[i];
+    if (n?.sticky && !n.outcome) return n;
   }
   return null;
 }

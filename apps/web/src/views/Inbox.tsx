@@ -34,6 +34,7 @@ import {
   voteFromInbox,
 } from "../inbox.js";
 import { Sentence } from "../notify.js";
+import { keyIsOff } from "../prefs.js";
 import { navigate, paths } from "../router.js";
 import { controlTakesKey, isTyping, type TargetLike } from "../shortcuts.js";
 import { MiniDial } from "../stream/RatingDial.js";
@@ -133,6 +134,8 @@ export function Inbox({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target as TargetLike | null)) return;
+      // Single-key shortcuts switched off (Settings, Keyboard): a bare a or d decides nothing.
+      if (keyIsOff(e)) return;
       // A dial's own keys stay the dial's: arrows move along its stops, Enter and 1–5 pick, 0 clears.
       const onDial = (e.target as Element | null)?.closest?.('[role="radio"]');
       if (onDial && /^(Arrow(Up|Down|Left|Right)|Enter|[0-5])$/.test(e.key)) return;
@@ -205,7 +208,8 @@ export function Inbox({
         <>
           <span className="keyhints">
             <kbd>j</kbd>
-            <kbd>k</kbd> move <kbd>a</kbd> approve <kbd>e</kbd> done
+            <kbd>k</kbd> {copy.inbox.hintMove} <kbd>a</kbd> {copy.inbox.hintApprove} <kbd>e</kbd>{" "}
+            {copy.inbox.hintDone}
           </span>
           {news.length > 0 && (
             <button
@@ -420,18 +424,7 @@ function rowWhere(n: Notification, nameOf: (projectId: string) => string): strin
   return projectId ? nameOf(projectId) : "";
 }
 
-const KIND_PILL: Partial<Record<string, string>> = {
-  gate: "release gate",
-  approval: "approval",
-  plan: "plan",
-  handoff: "baton",
-  contention: "contention",
-  blocked: "blocked",
-  mention: "mention",
-  search: "saved search",
-  done: "done",
-  joined: "joined",
-};
+const KIND_PILL = copy.inbox.kinds;
 
 function InboxRow({
   n,

@@ -58,7 +58,38 @@ export function slugify(s: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+/**
+ * What this browser remembers about the person rather than the machine: where they have been
+ * (recents, the last event seen per session), the team they picked, an invitation kept for
+ * after signing in, and the notices they put away. It goes when they sign out and when someone
+ * else signs in, so the next person on this browser reads none of it.
+ */
+const PERSONAL_KEYS = ["henosis.recents", "henosis.recents.rooms", "henosis.team", "henosis.join"];
+const PERSONAL_PREFIXES = ["henosis.lastseen."];
+const PERSONAL_SESSION_PREFIXES = ["henosis.workspace.notice."];
+
+function keysOf(store: Storage, prefixes: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < store.length; i++) {
+    const k = store.key(i);
+    if (k && prefixes.some((p) => k.startsWith(p))) out.push(k);
+  }
+  return out;
+}
+
+function forgetPerson(): void {
+  try {
+    for (const k of PERSONAL_KEYS) localStorage.removeItem(k);
+    for (const k of keysOf(localStorage, PERSONAL_PREFIXES)) localStorage.removeItem(k);
+    for (const k of keysOf(sessionStorage, PERSONAL_SESSION_PREFIXES)) sessionStorage.removeItem(k);
+  } catch {
+    // Private mode or blocked storage: nothing was kept, so nothing is left behind.
+  }
+}
+
 export function saveIdentity(id: Identity): void {
+  // Someone else takes this browser over without signing the last person out first.
+  if (current && current.userId !== id.userId) forgetPerson();
   current = id;
   try {
     if (id.provider === "oidc" || id.provider === "supabase") {
@@ -82,6 +113,7 @@ export function clearIdentity(): void {
   } catch {
     // ignore
   }
+  forgetPerson();
   for (const fn of listeners) fn();
 }
 

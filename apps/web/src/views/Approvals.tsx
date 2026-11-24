@@ -30,6 +30,7 @@ import { EmptyState } from "../empty.js";
 import { approvalsSubtitle, refreshGlance } from "../glance.js";
 import { actorOf, type Identity, initials } from "../identity.js";
 import { markRead, useInbox } from "../inbox.js";
+import { keyIsOff } from "../prefs.js";
 import { navigate, paths } from "../router.js";
 import { controlTakesKey, pressTwoStep, type TargetLike } from "../shortcuts.js";
 import { Dial, MiniDial } from "../stream/RatingDial.js";
@@ -246,6 +247,8 @@ export function Approvals({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target as TargetLike | null)) return;
+      // Single-key shortcuts switched off (Settings, Keyboard): a bare a or d decides nothing.
+      if (keyIsOff(e)) return;
       // A dial's own keys stay the dial's: arrows move along its stops, Enter and 1–5 pick, 0 clears.
       const onDial = (e.target as Element | null)?.closest?.('[role="radio"]');
       if (onDial && /^(Arrow(Up|Down|Left|Right)|Enter|[0-5])$/.test(e.key)) return;
@@ -402,7 +405,8 @@ export function Approvals({
         <>
           <span className="keyhints">
             <kbd>j</kbd>
-            <kbd>k</kbd> move <kbd>a</kbd> approve <kbd>d</kbd> deny <kbd>↵</kbd> open
+            <kbd>k</kbd> {copy.queue.hintMove} <kbd>a</kbd> {copy.queue.hintApprove} <kbd>d</kbd>{" "}
+            {copy.queue.hintDeny} <kbd>↵</kbd> {copy.queue.hintOpen}
           </span>
           <button
             type="button"
@@ -631,12 +635,12 @@ function QueueRowItem({
   const voted = r.votes
     .filter((v) => v.vote === "approve")
     .map((v) => ({
-      text: v.rating ? `${v.who} approved with ${v.rating}` : `${v.who} approved`,
+      text: copy.queue.votedApprove(v.who, v.rating),
       rating: v.rating,
     }));
   const denied = r.votes
     .filter((v) => v.vote === "deny")
-    .map((v) => ({ text: `${v.who} denied`, rating: null }));
+    .map((v) => ({ text: copy.queue.votedDeny(v.who), rating: null }));
   const votesLine = [...voted, ...denied];
   const ownerInitials = initials(r.ownerName ?? r.agentName);
   const waits = copy.queue.waitsFor(r.waitsFor.role, r.waitsFor.who);

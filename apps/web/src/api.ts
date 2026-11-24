@@ -62,6 +62,8 @@ export interface WorkspaceModel {
   canManage: boolean;
   /** Whether this server can keep keys at all. */
   storage: boolean;
+  /** Provider calls are switched off on the server: a key is kept, but nobody checked it. */
+  offline?: boolean;
 }
 
 export interface Workspace {
@@ -114,6 +116,11 @@ export interface InviteLookup {
   invitedBy: string | null;
   /** The person asking is already in the workspace. */
   member: boolean;
+  /**
+   * Whether the person asking can accept it: false when it is addressed to an email their
+   * sign-in did not prove. Absent on an older server, which is read as true.
+   */
+  forYou?: boolean;
 }
 
 /** team-theme: how a team looks; the zod shape lives in @henosis/fleet (identity.ts). */
@@ -364,13 +371,32 @@ async function sendJson<T>(
   return data;
 }
 
+/**
+ * A read the server answered with something other than success. `status` says which, so a
+ * page can tell "this does not exist" (404) from "the server is having a bad moment" (500);
+ * a read that got no answer at all throws the browser's own TypeError instead.
+ */
+export class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+/** The HTTP status behind a failed read, or null when there was no answer (or no failure). */
+export function statusOf(err: unknown): number | null {
+  return err instanceof HttpError ? err.status : null;
+}
+
 export async function getJson<T>(url: string): Promise<T> {
   // `apiUrl` is a no-op in a browser; the desktop shell's bundled client prefixes its server.
   // Identity: the token rides along (the ID token in oidc mode; the server checks `?user=` against it).
   const res = await fetch(apiUrl(url), {
     headers: { accept: "application/json", ...authHeaders() },
   });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  if (!res.ok) throw new HttpError(res.status, `${res.status} ${res.statusText} for ${url}`);
   return (await res.json()) as T;
 }
 
@@ -618,14 +644,20 @@ export interface Integrations {
 export interface Fetched<T> {
   data: T | null;
   error: string | null;
+  /** The HTTP status behind `error`; null when there was no answer at all, or no error. */
+  status: number | null;
   loading: boolean;
   reload: () => void;
 }
 
-/** Fetch on mount and whenever `key` changes; `load` is null to skip. */
+/**
+ * Fetch on mount and whenever `key` changes; `load` is null to skip, and what an earlier
+ * `load` answered is dropped while it is (the answer belonged to whoever could ask for it).
+ */
 export function useFetch<T>(load: (() => Promise<T>) | null, key: string): Fetched<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<number | null>(null);
   const [loading, setLoading] = useState(Boolean(load));
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -635,7 +667,13 @@ export function useFetch<T>(load: (() => Promise<T>) | null, key: string): Fetch
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` names the request; `load` is read through a ref because callers write it inline
   useEffect(() => {
     const fn = loadRef.current;
-    if (!fn || !enabled) return;
+    if (!fn || !enabled) {
+      setData(null);
+      setError(null);
+      setStatus(null);
+      setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
     fn()
@@ -643,14 +681,19 @@ export function useFetch<T>(load: (() => Promise<T>) | null, key: string): Fetch
         if (!alive) return;
         setData(d);
         setError(null);
+        setStatus(null);
       })
-      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setError(e instanceof Error ? e.message : String(e));
+        setStatus(statusOf(e));
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
   }, [key, tick, enabled]);
-  return { data, error, loading, reload };
+  return { data, error, status, loading, reload };
 }
 
 /** Find the org and team of a project from /api/me; falls back to the "default" org. */

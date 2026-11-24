@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearNotices,
+  coveredBy,
   decisionNotice,
   dismissNotice,
   getNotices,
@@ -78,6 +79,66 @@ describe("typed notices", () => {
     const next = shownNotices();
     expect(next.shown.map((n) => n.id)).toEqual(["n3", "n4", "d1"]);
     expect(next.tail).toBe(2);
+  });
+
+  it("shows one approval at a time and folds the others into the queue's tail", () => {
+    // Three sessions each ask for an approval: stacked, they covered the page they were over.
+    notice(base("a1", { kind: "approval", sticky: true, at: 1 }));
+    notice(base("a2", { kind: "gate", sticky: true, at: 2 }));
+    notice(base("a3", { kind: "approval", sticky: true, at: 3 }));
+    const three = shownNotices();
+    expect(three.shown.map((n) => n.id)).toEqual(["a3"]);
+    expect(three).toMatchObject({ tail: 2, queued: 2 });
+    // `y` / `n` answer the one in view, never one folded away.
+    expect(decisionNotice()?.id).toBe("a3");
+    // A baton offer and a mention are not the queue's: they show beside the one approval.
+    notice(base("h1", { kind: "handoff", sticky: true, at: 4 }));
+    notice(base("m1", { at: 5 }));
+    const mixed = shownNotices();
+    expect(mixed.shown.map((n) => n.id)).toEqual(["a3", "h1", "m1"]);
+    expect(mixed).toMatchObject({ tail: 2, queued: 2 });
+    // An approval being answered keeps its card (the outcome word lands on it) while the next shows.
+    setNoticeOutcome("a3", { busy: true });
+    expect(shownNotices().shown.map((n) => n.id)).toContain("a2");
+    expect(shownNotices().shown.map((n) => n.id)).toContain("a3");
+  });
+
+  it("shows one toast at all on a phone, a decision before news", () => {
+    notice(base("m1", { at: 1 }));
+    notice(base("a1", { kind: "approval", sticky: true, at: 2 }));
+    notice(base("m2", { at: 3 }));
+    const { shown, tail, queued } = shownNotices(getNotices(), 1);
+    expect(shown.map((n) => n.id)).toEqual(["a1"]);
+    expect(tail).toBe(2);
+    expect(queued).toBe(0);
+    expect(decisionNotice(getNotices(), 1)?.id).toBe("a1");
+  });
+
+  it("raises nothing over the page that already shows it", () => {
+    const approval = base("a1", { kind: "approval", sticky: true, route: "#/p/e2e-gate/s/s-1" });
+    // The open session's own approval is the card in its stream.
+    expect(coveredBy(approval, "#/p/e2e-gate/s/s-1")).toBe(true);
+    expect(coveredBy(approval, "#/p/e2e-gate/s/s-1?title=Invoice")).toBe(true);
+    expect(
+      coveredBy({ ...approval, route: "#/p/e2e-gate/s/s-1?title=x" }, "#/p/e2e-gate/s/s-1"),
+    ).toBe(true);
+    // Another session, the project page, home: the corner is where it is heard.
+    expect(coveredBy(approval, "#/p/e2e-gate/s/s-2")).toBe(false);
+    expect(coveredBy(approval, "#/p/e2e-gate")).toBe(false);
+    expect(coveredBy(approval, "#/")).toBe(false);
+    expect(coveredBy(approval, "")).toBe(false);
+    // The queue lists approvals, gates and plans; the inbox lists everything.
+    expect(coveredBy(approval, "#/approvals")).toBe(true);
+    expect(coveredBy(base("g1", { kind: "gate" }), "#/approvals")).toBe(true);
+    expect(coveredBy(base("p1", { kind: "plan" }), "#/approvals")).toBe(true);
+    expect(coveredBy(base("h1", { kind: "handoff", route: "#/p/a/s/b" }), "#/approvals")).toBe(
+      false,
+    );
+    expect(coveredBy(base("m1"), "#/inbox")).toBe(true);
+    expect(coveredBy(base("h1", { kind: "handoff", route: "#/p/a/s/b" }), "#/inbox")).toBe(true);
+    // A mention is covered by the chat it was said in, and by nothing else.
+    expect(coveredBy(base("m1"), "#/c/default/grp_1")).toBe(true);
+    expect(coveredBy(base("m1"), "#/c/default/grp_2")).toBe(false);
   });
 
   it("pauses the life line on hover and resumes the rest of it", () => {

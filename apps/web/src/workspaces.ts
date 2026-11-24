@@ -1,8 +1,8 @@
 /**
  * The person's workspaces, fetched once and shared by every view that reads them (the first
  * run, Settings, the line under the top row). A write calls `reloadWorkspaces()` and the
- * views follow; `reloadMe()` asks the page to read /api/me again, since a new workspace or an
- * accepted invitation changes the projects a person has.
+ * views follow; `reloadMe()` reads /api/me again, since a new workspace or an accepted
+ * invitation changes the projects a person has.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { api, type Me, type Workspace, type WorkspacesResponse } from "./api.js";
@@ -48,10 +48,8 @@ export function reloadWorkspaces(): void {
   if (state.userId) load(state.userId);
 }
 
-/** Ask the page to read /api/me again. */
-export function reloadMe(): void {
-  dispatchEvent(new Event("henosis:me"));
-}
+/** Read /api/me again; the promise settles once the page has the fresh answer (me.ts). */
+export { reloadMe } from "./me.js";
 
 const subscribe = (fn: () => void) => {
   listeners.add(fn);

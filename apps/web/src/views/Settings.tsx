@@ -13,8 +13,8 @@ import { copy } from "../copy.js";
 import type { Identity } from "../identity.js";
 import { notifyPermission, requestNotifications } from "../notify.js";
 import { hotkeyLabel } from "../palette.js";
-import { NOTIFY_KINDS, useNotifyPrefs } from "../prefs.js";
-import { useRecents } from "../recents.js";
+import { NOTIFY_KINDS, useNotifyPrefs, useSingleKeys } from "../prefs.js";
+import { recentsFor, useRecents } from "../recents.js";
 import { navigate, paths } from "../router.js";
 import { SHORTCUTS } from "../shortcuts.js";
 import { signOutAnywhere } from "../supabase.js";
@@ -60,7 +60,7 @@ export function Settings({
         <TeamLook identity={identity} me={me} />
         <TeamAgents identity={identity} me={me} />
         <Keyboard />
-        <Help />
+        <Help me={me} />
         <TeamPolicy me={me} />
         <Integrations />
       </div>
@@ -69,8 +69,8 @@ export function Settings({
 }
 
 /** Help: the tour, reopened from here (tour): it replays from step 1 on the most recent session. */
-function Help() {
-  const recents = useRecents();
+function Help({ me }: { me: Me | null }) {
+  const recents = recentsFor(useRecents(), me);
   const recent = recents[0] ?? null;
   return (
     <Section title={copy.tour.settingsTitle}>
@@ -233,28 +233,49 @@ function Appearance() {
 
 /** The keys the client answers to: the composer's, the palette's and the shortcut map's. */
 function Keyboard() {
-  const rows: { keys: string[]; does: string; where: string }[] = [
-    { keys: ["Enter"], does: "Send to the agent, or to the team", where: "Composer" },
-    { keys: ["Shift", "Enter"], does: "New line", where: "Composer" },
-    { keys: hotkeyLabel().split(" "), does: "Command palette", where: "Anywhere" },
+  const k = copy.keys;
+  // Single-key shortcuts can be switched off (WCAG 2.1.4): a dictated word or a stray key
+  // then approves and denies nothing; chords, arrows, Enter and Escape still act.
+  const [single, setSingle] = useSingleKeys();
+  const rows: { keys: string[]; does: string; where: string; single: boolean }[] = [
+    { keys: ["Enter"], does: k.send, where: k.inComposer, single: false },
+    { keys: ["Shift", "Enter"], does: k.newline, where: k.inComposer, single: false },
+    { keys: hotkeyLabel().split(" "), does: k.palette, where: k.anywhere, single: false },
     ...SHORTCUTS.map((sc) => ({
       keys: [sc.key],
       does: sc.label,
-      where: sc.scope === "session" ? "Session" : "Anywhere",
+      where: sc.scope === "session" ? k.inSession : k.anywhere,
+      single: true,
     })),
   ];
   return (
-    <Section title="Keyboard">
+    <Section title={k.section}>
       <div className="list">
-        {rows.map((r) => (
-          <Row key={r.keys.join("+")} title={r.does} detail={r.where}>
-            <span className="keys">
-              {r.keys.map((k) => (
-                <kbd key={k}>{k}</kbd>
-              ))}
-            </span>
-          </Row>
-        ))}
+        <Row title={k.single} detail={k.singleDetail}>
+          <input
+            type="checkbox"
+            className="switch"
+            aria-label={k.single}
+            checked={single}
+            onChange={(e) => setSingle(e.target.checked)}
+          />
+        </Row>
+        {rows.map((r) => {
+          const off = r.single && !single;
+          return (
+            <Row
+              key={r.keys.join("+")}
+              title={r.does}
+              detail={off ? `${r.where} · ${k.offNote}` : r.where}
+            >
+              <span className={`keys${off ? " off" : ""}`}>
+                {r.keys.map((key) => (
+                  <kbd key={key}>{key}</kbd>
+                ))}
+              </span>
+            </Row>
+          );
+        })}
       </div>
     </Section>
   );

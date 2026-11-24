@@ -86,6 +86,11 @@ export interface WorkspaceModelView extends KeyStatus {
   canManage: boolean;
   /** Whether this server can keep keys at all. */
   storage: boolean;
+  /**
+   * Provider calls are switched off here (HENOSIS_OFFLINE): a key is kept but nobody asked
+   * the provider about it, so `status: "ok"` says only that it was stored.
+   */
+  offline: boolean;
   addedByName: string | null;
 }
 
@@ -101,7 +106,7 @@ function fail(json: Json, err: unknown): boolean {
 const NO_WORKSPACE = "That workspace does not exist.";
 
 export function workspaceModelView(
-  ctx: Pick<WorkspaceApiContext, "orgs" | "vault" | "models" | "nameOf">,
+  ctx: Pick<WorkspaceApiContext, "orgs" | "vault" | "models" | "nameOf" | "offline">,
   orgId: string,
   userId: string | null,
 ): WorkspaceModelView {
@@ -118,6 +123,7 @@ export function workspaceModelView(
     defaultModel: DEFAULT_CLAUDE_MODEL,
     canManage: admin,
     storage: ctx.vault.configured,
+    offline: ctx.offline(),
     addedByName: by ? (ctx.orgs.user(by)?.name ?? ctx.nameOf(by) ?? null) : null,
   };
 }
@@ -199,6 +205,9 @@ export function handleWorkspaceApi(
         expiresAt: found.invite.expiresAt,
         invitedBy: ctx.orgs.user(found.invite.createdBy)?.name ?? null,
         member: ctx.orgs.isMember(userId, found.workspace.id),
+        // An invitation for an address is for the person whose sign-in proved that address
+        // (the same rule accepting it applies), so the page offers Join only to them.
+        forYou: !found.invite.email || found.invite.email === seed.email?.trim().toLowerCase(),
       });
     });
   }

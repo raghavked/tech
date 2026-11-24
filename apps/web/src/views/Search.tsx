@@ -12,6 +12,7 @@ import { moveCursor } from "../approvalsQueue.js";
 import { copy } from "../copy.js";
 import { ageOf } from "../inbox.js";
 import { Highlight } from "../palette.js";
+import { keyIsOff } from "../prefs.js";
 import { navigate, paths } from "../router.js";
 import {
   forgetSearch,
@@ -104,6 +105,8 @@ export function Search({
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const typing = isTyping(e.target as TargetLike | null);
+      // Single-key shortcuts switched off (Settings, Keyboard): bare letters act on nothing.
+      if (!typing && keyIsOff(e)) return;
       const { keys, cursor, hits } = latest.current;
       if (typing && e.target !== field.current) return;
       if (typing && e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
@@ -219,7 +222,7 @@ export function Search({
               <button
                 type="button"
                 className="x"
-                aria-label={`Remove ${f.key}:${f.value}`}
+                aria-label={copy.search.removeFilter(f.key, f.value)}
                 onClick={() => setQ(withoutFilter(q, f.key, f.value))}
               >
                 <Icon d={ICONS.close} size={10} />
@@ -231,7 +234,7 @@ export function Search({
             <code>kind:messages</code>
           </span>
         </div>
-        <div className="tabs" role="tablist" aria-label="Kind">
+        <div className="tabs" role="tablist" aria-label={copy.search.kindTabs}>
           {TABS.map((t) => {
             const n = t === "all" ? total : counts[t];
             return (
@@ -448,7 +451,7 @@ function Hit({
       <span className="right">
         {h.status && (h.kind === "session" || h.kind === "agent") && <Status status={h.status} />}
         {h.entryKind && <span className="pill kind">{h.entryKind}</span>}
-        {h.conflict && <span className="pill risk irreversible sm">conflict</span>}
+        {h.conflict && <span className="pill risk irreversible sm">{copy.search.conflict}</span>}
         {h.at && <span className="mono">{ageOf(h.at, now)}</span>}
         <span className="enter">
           <kbd>↵</kbd> {copy.search.open}

@@ -7,19 +7,22 @@
  * the OS holds the permission.
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { DEFAULT_RATING } from "./approvalsQueue.js";
+import { PHONE_QUERY } from "./breakpoints.js";
 import { copy } from "./copy.js";
 import { useIdentity } from "./identity.js";
 import { acceptFromInbox, markRead, voteFromInbox } from "./inbox.js";
-import { isNotifyPaused, type NotifyKind, wantsNotify } from "./prefs.js";
+import { isNotifyPaused, type NotifyKind, singleKeysOn, wantsNotify } from "./prefs.js";
 import { navigate, paths } from "./router.js";
 import { desktop } from "./shell.js";
 import { isTyping, type TargetLike } from "./shortcuts.js";
 import {
+  clearNotices,
+  coveredBy,
   decisionNotice,
   dismissNotice,
   getNotices,
   isPaused,
+  MAX_SHOWN,
   type Notice,
   pauseNotice,
   resumeNotice,
@@ -27,7 +30,13 @@ import {
   shownNotices,
   subscribeNotices,
 } from "./toast.js";
-import { Avatar, ICONS, Icon, Loader, Mark } from "./ui.js";
+import { Avatar, ICONS, Icon, Loader, Mark, useMediaQuery } from "./ui.js";
+
+const subscribeHash = (fn: () => void) => {
+  addEventListener("hashchange", fn);
+  return () => removeEventListener("hashchange", fn);
+};
+const readHash = () => location.hash;
 
 export type NotifyPermission = NotificationPermission | "unsupported";
 
@@ -136,27 +145,50 @@ function linkFor(n: Notice): string {
  * the palette sees it), `g` then `i` opens the inbox.
  */
 export function TypedToasts() {
-  const all = useSyncExternalStore(subscribeNotices, getNotices, getNotices);
+  const raised = useSyncExternalStore(subscribeNotices, getNotices, getNotices);
   const identity = useIdentity();
-  const { shown, tail } = shownNotices(all);
-  const latest = useRef({ all, shown, identity });
-  latest.current = { all, shown, identity };
+  const hash = useSyncExternalStore(subscribeHash, readHash, () => "");
+  // The corner is one person's: signing out, or someone else signing in, empties it, so no
+  // sentence about the last person's sessions is left on screen for the next.
+  const who = identity?.userId ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `who` is what the corner belongs to; the cleanup runs when it changes
+  useEffect(() => {
+    return () => clearNotices();
+  }, [who]);
+  // Arriving on a page that shows the thing itself withdraws its toast (toast.ts `coveredBy`):
+  // the open session's own card, the inbox's row, the queue's row.
+  useEffect(() => {
+    for (const n of getNotices()) if (coveredBy(n, hash)) dismissNotice(n.id);
+  }, [hash]);
+  const all = raised.filter((n) => !coveredBy(n, hash));
+  // One at a time on a phone, where a card is most of the width and a third of the height.
+  const phone = useMediaQuery(PHONE_QUERY);
+  const max = phone ? 1 : MAX_SHOWN;
+  const { shown, tail, queued } = shownNotices(all, max);
+  const latest = useRef({ all, shown, identity, max });
+  latest.current = { all, shown, identity, max };
   const chord = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const { all, shown, identity } = latest.current;
-      if (shown.length === 0) return;
+    // Escape dismisses the newest toast, after whatever holds focus has had the key: an open
+    // drawer, the token breakdown, a menu or an inline question answers Escape itself (and
+    // marks it handled), and a toast from some other session must not swallow that press.
+    const onEscape = (e: KeyboardEvent) => {
+      const { shown } = latest.current;
+      if (e.key !== "Escape" || e.defaultPrevented || shown.length === 0) return;
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target as TargetLike | null)) return;
-      if (e.key === "Escape") {
-        // A modal sheet closes first; then the newest toast, then the palette, then the composer.
-        if (document.querySelector(".sheet-wrap")) return;
-        const newest = shown[shown.length - 1];
-        if (!newest) return;
-        dismissNotice(newest.id);
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        return;
-      }
+      // A modal sheet closes first; then the newest toast, then the palette, then the composer.
+      if (document.querySelector(".sheet-wrap")) return;
+      const newest = shown[shown.length - 1];
+      if (!newest) return;
+      dismissNotice(newest.id);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const { all, shown, identity, max } = latest.current;
+      if (shown.length === 0 || e.key === "Escape") return;
+      if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target as TargetLike | null)) return;
+      if ((e.key === "g" || e.key === "i") && !singleKeysOn()) return;
       if (e.key === "g") {
         if (chord.current) clearTimeout(chord.current);
         chord.current = setTimeout(() => {
@@ -173,7 +205,9 @@ export function TypedToasts() {
         return;
       }
       if (e.key !== "y" && e.key !== "n") return;
-      const d = decisionNotice(all);
+      // Letters that act without a modifier can be switched off (Settings, Keyboard).
+      if (!singleKeysOn()) return;
+      const d = decisionNotice(all, max);
       if (!d || !identity) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -185,20 +219,45 @@ export function TypedToasts() {
         else deny(d, identity);
       } else open(d);
     };
+    // The letters are taken first (capture), before a page's own single keys; Escape last.
     addEventListener("keydown", onKey, true);
-    return () => removeEventListener("keydown", onKey, true);
+    addEventListener("keydown", onEscape);
+    return () => {
+      removeEventListener("keydown", onKey, true);
+      removeEventListener("keydown", onEscape);
+    };
   }, []);
   if (shown.length === 0) return null;
   return (
     <div className="ntoasts" role="status" aria-live="polite">
       {tail > 0 && (
-        <button type="button" className="ntail" onClick={() => navigate(paths.inbox())}>
-          <b>{copy.toast.tail(tail)}</b>
-          <span className="go">
-            {copy.toast.openInbox} <kbd>g</kbd>
-            <kbd>i</kbd>
-          </span>
-        </button>
+        <div className="ntail-row">
+          {tail === queued ? (
+            // Everything folded away is a row of the queue: the tail leads there.
+            <button type="button" className="ntail" onClick={() => navigate(paths.approvals())}>
+              <b>{copy.toast.queueTail(tail)}</b>
+              <span className="go">{copy.toast.openQueue}</span>
+            </button>
+          ) : (
+            <button type="button" className="ntail" onClick={() => navigate(paths.inbox())}>
+              <b>{copy.toast.tail(tail)}</b>
+              <span className="go">
+                {copy.toast.openInbox} <kbd>g</kbd>
+                <kbd>i</kbd>
+              </span>
+            </button>
+          )}
+          {/* One press puts the whole corner away; everything still waits where it lives. */}
+          <button
+            type="button"
+            className="ntail clear"
+            aria-label={copy.toast.dismissAll}
+            title={copy.toast.dismissAll}
+            onClick={clearNotices}
+          >
+            <Icon d={ICONS.close} size={12} />
+          </button>
+        </div>
       )}
       {shown.map((n) => (
         <ToastCard key={n.id} n={n} identity={identity} />
@@ -280,23 +339,18 @@ export function Sentence({
 function ToastCard({ n, identity }: { n: Notice; identity: Identity | null }) {
   const decision = n.sticky;
   const o = n.outcome;
-  const acts: { label: string; primary?: boolean; onClick: () => void }[] = [];
+  const acts: { label: string; name?: string; primary?: boolean; onClick: () => void }[] = [];
   if (!o && identity) {
     if (n.kind === "approval" || n.kind === "gate") {
+      // A plain approval carries no rating, in its label or in the log: only a release gate
+      // is rated, and that one opens the session ("Rate it") instead of voting from here.
+      // This Approve acts on another page's ask, so it is named for where ("Approve in Invoice
+      // PDF"): the page under the toast may have an Approve of its own.
       acts.push({
-        label: n.ratings ? copy.toast.rate : copy.toast.approveWith(DEFAULT_RATING),
+        label: n.ratings ? copy.toast.rate : copy.toast.approve,
+        ...(!n.ratings && n.where ? { name: copy.toast.approveIn(n.where) } : {}),
         primary: true,
-        onClick: () =>
-          n.ratings
-            ? open(n)
-            : act(n, () =>
-                voteFromInbox(
-                  identity,
-                  { link: linkFor(n), ref: n.ref },
-                  "approve",
-                  DEFAULT_RATING,
-                ),
-              ),
+        onClick: () => approve(n, identity),
       });
       acts.push({ label: copy.toast.deny, onClick: () => deny(n, identity) });
     } else if (n.kind === "handoff")
@@ -347,6 +401,7 @@ function ToastCard({ n, identity }: { n: Notice; identity: Identity | null }) {
                 type="button"
                 key={a.label}
                 className={`btn sm${a.primary ? " primary" : ""}`}
+                aria-label={a.name}
                 onClick={a.onClick}
               >
                 {a.label}

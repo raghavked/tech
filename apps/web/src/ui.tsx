@@ -18,6 +18,7 @@ import {
 import { isTyping, moveCursor } from "./approvalsQueue.js";
 import { copy, DEFAULT_RATING, RATING_WORDS, status as statusWords } from "./copy.js";
 import { initials } from "./identity.js";
+import { keyIsOff } from "./prefs.js";
 import type { TargetLike } from "./shortcuts.js";
 import { useMotion } from "./theme.js";
 import { getToasts, subscribeToasts, toast } from "./toast.js";
@@ -913,6 +914,8 @@ export function useCursor(
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target as TargetLike | null)) return;
+      // Single-key shortcuts switched off (Settings, Keyboard): bare letters act on nothing.
+      if (keyIsOff(e)) return;
       const { keys, cursor, opts } = latest.current;
       if (opts.enabled === false) return;
       switch (e.key) {
@@ -996,7 +999,7 @@ export function useConnectionToasts(connected: boolean, errors: string[]): void 
     if (connected) wasConnected.current = true;
     else if (wasConnected.current) {
       wasConnected.current = false;
-      toast("Connection lost");
+      toast(copy.session.connectionLost);
     }
   }, [connected]);
   useEffect(() => {

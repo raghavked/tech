@@ -3,6 +3,8 @@
  * The desktop shell mirrors them for the tray's Quick open (shell.ts), the last five by name.
  */
 import { useSyncExternalStore } from "react";
+import type { Me } from "./api.js";
+import { onIdentityChange } from "./identity.js";
 import { paths } from "./router.js";
 
 export interface Recent {
@@ -60,6 +62,29 @@ function readRooms(): RecentRoom[] {
   } catch {
     return [];
   }
+}
+
+// Signing out, or someone else signing in, clears what this browser kept about the person
+// (identity.ts); the lists in memory follow what is left in storage.
+onIdentityChange(() => {
+  const next = read();
+  const nextRooms = readRooms();
+  if (next.length === current.length && nextRooms.length === rooms.length) return;
+  current = next;
+  rooms = nextRooms;
+  for (const fn of listeners) fn();
+});
+
+/**
+ * The recents a person may still see. On a server of workspaces a session of a project the
+ * person is not in (they left, were removed, or it was never theirs) is not listed: its title
+ * is the workspace's, not theirs. Until /api/me has answered nothing is known, so nothing shows.
+ */
+export function recentsFor(all: Recent[], me: Pick<Me, "projects" | "tenancy"> | null): Recent[] {
+  if (!me) return [];
+  if (me.tenancy !== "workspaces") return all;
+  const mine = new Set(me.projects.map((p) => p.projectId));
+  return all.filter((r) => mine.has(r.projectId));
 }
 
 function store(key: string, value: unknown): void {

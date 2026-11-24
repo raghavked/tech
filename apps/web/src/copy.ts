@@ -237,6 +237,20 @@ export const copy = {
         .join(" · "),
     driving: "driving",
     member: "member",
+    /** The me row of a person who is in no workspace yet: a member of nothing. */
+    noWorkspace: "No workspace yet",
+    /** In more than one workspace: whose team a rail section is. */
+    teamIn: (workspace: string, team: string) => `${workspace} · ${team}`,
+    /** The rail could not read the sessions: not the same as there being none. */
+    agentsUnread: "The sessions could not be read. The rail tries again in a moment.",
+    noMatch: "No sessions match.",
+    /** A council in the folded rail: the task, then where it stands. */
+    councilTile: (task: string, standing: string) => `${task} · ${standing}`,
+    /** The first stop on every page, for the keyboard. */
+    skip: "Skip to content",
+    /** The browser tab: the page's own title, then the product. */
+    docTitle: (page: string) => (page ? `${page} · Henosis` : "Henosis"),
+    broken: "Something went wrong",
     missingVoice: "one more voice",
     // the phone's frame (SCREENS.md §21): four tabs; the needs-you count on Approvals
     tabs: "Sections",
@@ -429,6 +443,8 @@ export const copy = {
     token: "Token (optional)",
     tokenHint: "only if the server requires one",
     continue: "Continue",
+    needName: "Enter your name.",
+    needUserId: "Enter a user id.",
     cancel: "Cancel",
     projects: "Projects",
     meFailed: (error: string) => `Could not load /api/me: ${error}`,
@@ -479,18 +495,17 @@ export const copy = {
     create: "Create workspace",
     creating: "Creating",
     invited: "Invited by someone? Open the link they sent and you are in.",
+    nameMissing: "Give the workspace a name.",
+    /** The first run's third step while the person is in no workspace. */
+    sessionLater: "Sessions open here once you have a workspace.",
     created: (name: string) => `${name} is ready. You are its admin.`,
     section: (name: string) => `Workspace · ${name}`,
     rename: "Rename",
     save: "Save",
     cancel: "Cancel",
     nameRow: "Name",
-    youAre: (role: "admin" | "member" | null) =>
-      role === "admin"
-        ? "You are an admin"
-        : role === "member"
-          ? "You are a member"
-          : "You are not a member",
+    youAre: (role: "admin" | "member") =>
+      role === "admin" ? "You are an admin" : "You are a member",
     // The model key
     modelTitle: "Model key",
     demoLine:
@@ -508,6 +523,8 @@ export const copy = {
     connectedPlain: "Connected",
     connectedBy: (who: string, when: string) => `Added by ${who} on ${when}`,
     working: "Working",
+    /** A key kept on a server whose provider calls are switched off: stored, never asked about. */
+    unchecked: "Kept, not checked",
     refused: "Refused by Anthropic",
     refusedLine:
       "Anthropic turned this key down. Replace it, or check it again if you fixed it there.",
@@ -521,6 +538,7 @@ export const copy = {
     noStorage: "This server cannot keep keys yet. Whoever runs it sets HENOSIS_KEYS_SECRET first.",
     check: "Check",
     checked: "The key works.",
+    checkedOffline: "Provider calls are switched off here, so the key was not checked.",
     replace: "Replace",
     disconnect: "Disconnect",
     disconnectAsk: "Disconnect the key? Agents in this workspace go back to the demo model.",
@@ -563,6 +581,10 @@ export const copy = {
             ? "Expired"
             : "Withdrawn",
     withdraw: "Withdraw",
+    /** Under an open invitation: when it was made and how often it was used, to tell two apart. */
+    inviteMade: (when: string, uses: number) =>
+      `Made ${when} · ${uses === 0 ? "not used yet" : `used ${uses} time${uses === 1 ? "" : "s"}`}`,
+    withdrawOne: (who: string, when: string) => `Withdraw · ${who}, made ${when}`,
     // Projects
     projectsTitle: "Projects",
     projectName: "Project name",
@@ -585,6 +607,12 @@ export const copy = {
           ? "This invitation was already used."
           : "This invitation was withdrawn.",
     joinMissing: "This invitation does not exist. Check the link, or ask for a new one.",
+    /** The lookup got no answer, or a failing one: the link itself may be fine. */
+    joinUnreachable: "The server could not be reached, so the invitation was not read. Try again.",
+    tryAgain: "Try again",
+    /** An invitation made for another address, read by someone it is not for. */
+    joinNotYou: (email: string) =>
+      `This invitation is for ${email}. Sign in with that address to accept it.`,
     joinSignIn: "Sign in to accept the invitation.",
     // A link into a workspace the person is not in
     notYoursTitle: "Not in your workspaces",
@@ -594,6 +622,8 @@ export const copy = {
     noticeAdmin: "Agents in this workspace run the demo model.",
     noticeConnect: "Connect your key",
     noticeMember: "Agents here run the demo model until an admin connects the workspace's key.",
+    /** Provider calls are switched off on the server: no key changes what the agents run on. */
+    noticeOffline: "Agents here run the demo model: this server has provider calls switched off.",
     noticeRefused: "The workspace's model key was refused by Anthropic.",
     noticeUnreadable: "The workspace's model key has to be connected again.",
     noticeFix: "Replace it",
@@ -603,6 +633,8 @@ export const copy = {
   session: {
     joining: "Joining…",
     connecting: "Connecting…",
+    /** The toast when a live socket closes. */
+    connectionLost: "Connection lost",
     reconnecting: "Reconnecting…",
     /** " · as of 14:02": stamped on presence while the socket is away (error-states). */
     asOf: (clock: string | null) => (clock ? ` · as of ${clock}` : ""),
@@ -1375,6 +1407,13 @@ export const copy = {
     memberWord: "Member",
     adminWord: "Admin",
     keptInLedger: "kept in the ledger",
+    // The project's own chat card
+    chat: "Team chat",
+    chatEmpty: "Nothing said on this project yet.",
+    chatYou: "You",
+    chatSay: "Say to the project",
+    chatSayHint: "Say something to everyone on this project",
+    chatSend: "Send",
   },
 
   /** The memory browser (views/Memory.tsx). */
@@ -1508,6 +1547,7 @@ export const copy = {
   },
   team: {
     refresh: "Refresh",
+    housekeepingFailed: (why: string) => `Housekeeping did not run: ${why}`,
     overview: "Where the tokens went",
     /** The range control: the store keeps a logical clock, so the honest unit is turns. */
     since: "Since",
@@ -2294,6 +2334,14 @@ export const copy = {
   /** The approvals queue (views/Approvals.tsx): every row a sentence, the one verb it waits for. */
   queue: {
     title: "Approvals",
+    // The key hints in the top row, and how a vote reads on a row
+    hintMove: "move",
+    hintApprove: "approve",
+    hintDeny: "deny",
+    hintOpen: "open",
+    votedApprove: (who: string, rating: number | null | undefined) =>
+      rating ? `${who} approved with ${rating}` : `${who} approved`,
+    votedDeny: (who: string) => `${who} denied`,
     nothing: "Nothing is waiting for approval.",
     looking: "Looking across your projects…",
     joining: "Joining the sessions that are waiting…",
@@ -2393,6 +2441,22 @@ export const copy = {
   /** The inbox (views/Inbox.tsx): one row shape, ordered by consequence. */
   inbox: {
     title: "Inbox",
+    // The key hints in the top row, and the word each kind of row wears
+    hintMove: "move",
+    hintApprove: "approve",
+    hintDone: "done",
+    kinds: {
+      gate: "release gate",
+      approval: "approval",
+      plan: "plan",
+      handoff: "baton",
+      contention: "contention",
+      blocked: "blocked",
+      mention: "mention",
+      search: "saved search",
+      done: "done",
+      joined: "joined",
+    } as Partial<Record<string, string>>,
     nothingYet: "Nothing has needed you yet.",
     nothingNew: "Nothing new.",
     lede: (n: number) =>
@@ -2522,7 +2586,12 @@ export const copy = {
     run: "run",
     nextGroup: "next group",
     close: "close",
-    across: (shown: number, total: number, org: string) => `${shown} of ${total} across ${org}`,
+    /** With no workspace to name (a person in none yet) the count stands alone. */
+    across: (shown: number, total: number, org: string) =>
+      org ? `${shown} of ${total} across ${org}` : `${shown} of ${total}`,
+    closeLabel: "Close commands",
+    themeLight: "Switch to light theme",
+    themeDark: "Switch to dark theme",
     rateFirst: "Rate it first",
     enterSends: (n: number) => `Enter alone sends ${n}`,
     alreadyRated: (who: string, n: number) => `${who} already rated ${n}`,
@@ -2544,6 +2613,9 @@ export const copy = {
   /** The search page (views/Search.tsx): everything the team keeps. */
   search: {
     title: "Search",
+    removeFilter: (key: string, value: string) => `Remove ${key}:${value}`,
+    kindTabs: "Kind",
+    conflict: "conflict",
     subtitle: "everything the team keeps",
     placeholder: "Search sessions, messages, memory, people and agents",
     in: (org: string) => `in ${org}`,
@@ -2606,14 +2678,48 @@ export const copy = {
     keysAs: "Keys as",
     close: "Close",
     or: "or",
+    /** Single-key shortcuts switched off (Settings, Keyboard): the sheet says so. */
+    singleOff: "Single-key shortcuts are off. Turn them on in Settings, Keyboard.",
+  },
+
+  /** The shortcut map (shortcuts.ts): what each key is called, on the sheet and in Settings. */
+  keys: {
+    steer: "Steer the agent",
+    approve: "Approve the waiting call",
+    deny: "Deny the waiting call",
+    /** `h` with nothing to do right now: both things the key can mean. */
+    handoff: "Hand off, or take the baton",
+    /** `h` while someone offers the baton, and while driving with others here. */
+    takeBaton: "Take the baton",
+    handOff: "Hand off",
+    fork: "Fork a branch",
+    details: "Show or hide details",
+    next: "Next session",
+    previous: "Previous session",
+    foldRail: "Fold the rail",
+    expandRail: "Expand the rail",
+    help: "Keyboard shortcuts",
+    // Settings, Keyboard
+    section: "Keyboard",
+    single: "Single-key shortcuts",
+    singleDetail:
+      "Letters and digits act on their own: a approves, d denies, j and k move. Off, only chords with Ctrl or ⌘, the arrows, Enter and Escape act.",
+    send: "Send to the agent, or to the team",
+    newline: "New line",
+    palette: "Command palette",
+    inComposer: "Composer",
+    inSession: "Session",
+    anywhere: "Anywhere",
+    offNote: "off",
   },
 
   /** Typed toasts (notify.tsx): the same sentence as the inbox row. */
   toast: {
     open: "Open",
     dismiss: "Dismiss",
-    approveWith: (n: number) => `Approve · ${n}`,
     approve: "Approve",
+    /** The toast's Approve as a screen reader hears it: which session's ask it answers. */
+    approveIn: (where: string) => `Approve in ${where}`,
     deny: "Deny",
     rate: "Rate it",
     accept: "Take the baton",
@@ -2621,6 +2727,10 @@ export const copy = {
     joining: "Joining…",
     tail: (n: number) => `${n} more wait${n === 1 ? "s" : ""} in the inbox`,
     openInbox: "Open",
+    /** The approvals folded behind the one the corner shows. */
+    queueTail: (n: number) => `and ${n} more`,
+    openQueue: "Open the queue",
+    dismissAll: "Dismiss all",
   },
 
   notify: {

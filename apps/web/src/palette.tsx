@@ -9,6 +9,7 @@
  */
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,7 +21,7 @@ import { api, type EntryRecord, type Me, type SessionRow } from "./api.js";
 import { DEFAULT_RATING, pendingOf } from "./approvalsQueue.js";
 import { copy } from "./copy.js";
 import { fuzzyScore, matchSpans } from "./fuzzy.js";
-import { useRecents } from "./recents.js";
+import { recentsFor, useRecents } from "./recents.js";
 import { navigate, paths } from "./router.js";
 import { MiniDial } from "./stream/RatingDial.js";
 import { setTheme, useTheme } from "./theme.js";
@@ -186,28 +187,45 @@ export function CommandPalette({ ctx }: { ctx: ShellContext }) {
   const input = useRef<HTMLInputElement>(null);
   const registered = useRegisteredActions();
   const sidebar = useSidebarSessions();
-  const recents = useRecents();
+  // Only what is still the person's to see (recents.ts).
+  const allRecents = useRecents();
+  const recents = useMemo(() => recentsFor(allRecents, me), [allRecents, me]);
   const [theme] = useTheme();
+  // What had focus when the palette opened: putting the palette away without choosing
+  // anything (Escape, the scrim, the hotkey again) hands focus back to it.
+  const opener = useRef<HTMLElement | null>(null);
+  const dismiss = useCallback(() => {
+    setOpen(false);
+    const back = opener.current;
+    opener.current = null;
+    setTimeout(() => {
+      if (back?.isConnected) back.focus();
+    }, 0);
+  }, []);
 
   // ⌘K / Ctrl+K anywhere toggles; Escape closes.
   useEffect(() => {
+    const show = () => {
+      opener.current = document.activeElement as HTMLElement | null;
+      setOpen(true);
+    };
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((v) => !v);
+        if (open) dismiss();
+        else show();
       } else if (e.key === "Escape" && open) {
         e.preventDefault();
-        setOpen(false);
+        dismiss();
       }
     };
-    const onOpen = () => setOpen(true);
     addEventListener("keydown", onKey);
-    openListeners.add(onOpen);
+    openListeners.add(show);
     return () => {
       removeEventListener("keydown", onKey);
-      openListeners.delete(onOpen);
+      openListeners.delete(show);
     };
-  }, [open]);
+  }, [open, dismiss]);
 
   // Opening resets the query and loads memory for every org this person can see.
   const orgs = useMemo(() => [...new Set((me?.projects ?? []).map((p) => p.orgId))].sort(), [me]);
@@ -333,7 +351,12 @@ export function CommandPalette({ ctx }: { ctx: ShellContext }) {
 
   return (
     <>
-      <button type="button" className="palette-scrim" aria-label="Close commands" onClick={close} />
+      <button
+        type="button"
+        className="palette-scrim"
+        aria-label={copy.palette.closeLabel}
+        onClick={dismiss}
+      />
       <div className="palette" role="dialog" aria-modal="true" aria-label={copy.palette.label}>
         <div className="handle" aria-hidden="true" />
         <label className="q">
@@ -454,7 +477,10 @@ export function CommandPalette({ ctx }: { ctx: ShellContext }) {
           </span>
           <span className="brandline">
             <Mark size={16} />
-            <span>{copy.palette.across(flat.length, built.total, orgName)}</span>
+            {/* The shown count never passes the total: every row drawn is counted in it. */}
+            <span>
+              {copy.palette.across(flat.length, Math.max(built.total, flat.length), orgName)}
+            </span>
           </span>
         </div>
       </div>
@@ -524,10 +550,12 @@ function itemsFor({
   const waiting = Object.values(sidebar)
     .flat()
     .reduce((n, r) => n + pendingOf(r), 0);
-  const global: PaletteAction[] = [
+  // In no workspace yet (a server of workspaces): no session to start, no queue, no inbox.
+  const unplaced = me?.tenancy === "workspaces" && projects.length === 0;
+  const everywhere: PaletteAction[] = [
     {
       id: "new-session",
-      label: "New session",
+      label: copy.shell.newSession,
       icon: ICONS.plus,
       run: () => navigate(`${paths.fleet(projects[0]?.projectId ?? "default")}?new=1`),
     },
@@ -568,9 +596,12 @@ function itemsFor({
       hint: copy.palette.hints.page,
       run: () => navigate(paths.inbox()),
     },
+  ];
+  const global: PaletteAction[] = [
+    ...(unplaced ? [] : everywhere),
     {
       id: "theme",
-      label: dark ? "Switch to light theme" : "Switch to dark theme",
+      label: dark ? copy.palette.themeLight : copy.palette.themeDark,
       icon: dark ? ICONS.sun : ICONS.moon,
       run: () => setTheme(dark ? "light" : "dark"),
     },
@@ -597,7 +628,8 @@ function itemsFor({
         }
       : {}),
   }));
-  if (needle)
+  if (needle) {
+    total += 1;
     actions.push({
       id: "a:search",
       kind: "action",
@@ -606,6 +638,7 @@ function itemsFor({
       hint: copy.palette.hints.page,
       go: paths.search(needle),
     });
+  }
 
   // Sessions: what the sidebar lists, then recents it does not.
   const listed = new Set<string>();
@@ -675,9 +708,9 @@ function itemsFor({
     (s) => `${s.label} ${s.sub ?? ""}`,
     needle ? 8 : 5,
   );
-  const recentShown = needle
-    ? rank(recent, (s) => `${s.label} ${s.sub ?? ""}`, 4)
-    : recent.slice(0, 3);
+  // `rank` counts what it is given, with or without a query, so the footer's total includes
+  // the recent rows it shows ("5 of 4" was the three recents left out of the count).
+  const recentShown = rank(recent, (s) => `${s.label} ${s.sub ?? ""}`, needle ? 4 : 3);
 
   // Places: every project and team, by name, plus the pages, only when searching.
   const teams = new Map<string, string>();

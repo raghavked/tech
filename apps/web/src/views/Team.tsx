@@ -786,7 +786,7 @@ function Housekeeping({ orgId, onBusy }: { orgId: string; onBusy?: (busy: boolea
       .catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
         setError(message);
-        toast(`Housekeeping did not run: ${message}`);
+        toast(copy.team.housekeepingFailed(message));
       })
       .finally(() => {
         setBusy(false);

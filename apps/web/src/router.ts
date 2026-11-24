@@ -125,6 +125,11 @@ export function navigate(href: string): void {
   location.hash = href.startsWith("#") ? href.slice(1) : href;
 }
 
+/** Go to `href` in place of the current entry, so Back does not return to a route that led nowhere. */
+export function replaceRoute(href: string): void {
+  location.replace(href.startsWith("#") ? href : `#${href}`);
+}
+
 const subscribe = (fn: () => void) => {
   addEventListener("hashchange", fn);
   return () => removeEventListener("hashchange", fn);

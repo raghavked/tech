@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_RATING } from "./approvalsQueue.js";
 import { copy } from "./copy.js";
+import { singleKeysOn, useSingleKeys } from "./prefs.js";
 import {
   isApple,
   isTyping,
@@ -17,6 +18,7 @@ import {
   type ShortcutContext,
   type ShortcutHandlers,
   type TargetLike,
+  wrapTab,
 } from "./shortcuts.js";
 import { ICONS, Icon, Mark } from "./ui.js";
 
@@ -26,7 +28,13 @@ export function useShortcuts(handlers: ShortcutHandlers): void {
   ref.current = handlers;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const id = matchShortcut(e, isTyping(e.target as TargetLike | null));
+      // Bare letters name nothing while single-key shortcuts are off (prefs.ts); Mod+/ stays.
+      const id = matchShortcut(
+        e,
+        isTyping(e.target as TargetLike | null),
+        undefined,
+        singleKeysOn(),
+      );
       if (!id) return;
       const fn = ref.current[id];
       if (!fn) return;
@@ -118,23 +126,52 @@ export function useShortcutContext(): ShortcutContext {
 const LEFT: RegisterGroup[] = ["session", "composer"];
 const RIGHT: RegisterGroup[] = ["anywhere", "queue", "palette"];
 
+/** The controls inside `box` that Tab stops at, in order. */
+export function tabStops(box: HTMLElement | null): HTMLElement[] {
+  if (!box) return [];
+  return [
+    ...box.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  ];
+}
+
 export function ShortcutSheet({ onClose }: { onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const ctx = useShortcutContext();
   const [apple, setApple] = useState(() => isApple());
   const [neighbours, setNeighbours] = useState(() => sidebarNeighbours());
+  const [single] = useSingleKeys();
+  // A modal dialog: focus moves in, Tab stays in (it wraps between the first and the last
+  // control), Escape closes, and focus goes back to where it was (Sheet.tsx does the same).
+  // Once, on opening: the page behind redraws while the sheet is up and must not move focus.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
     setNeighbours(sidebarNeighbours());
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        close.current();
+        return;
       }
+      if (e.key !== "Tab") return;
+      const stops = tabStops(box.current);
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      const to = wrapTab(at, stops.length, e.shiftKey);
+      if (to === null) return;
+      e.preventDefault();
+      stops[to]?.focus();
     };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      removeEventListener("keydown", onKey);
+      if (before?.isConnected) before.focus();
+    };
+  }, []);
   const mod = modLabel(apple);
   const rows = registerOf(
     { ...ctx, neighbours: ctx.neighbours ?? neighbours },
@@ -156,7 +193,13 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
   return (
     <div className="sheet-wrap">
       <button type="button" className="sheet-dim" aria-label={copy.sheet.close} onClick={onClose} />
-      <div className="sheet keys" role="dialog" aria-modal="true" aria-label={copy.sheet.title}>
+      <div
+        ref={box}
+        className="sheet keys"
+        role="dialog"
+        aria-modal="true"
+        aria-label={copy.sheet.title}
+      >
         <div className="head">
           <Mark size={34} />
           <div className="ttl">
@@ -193,9 +236,15 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
             <i />
             <b>{copy.sheet.legend}</b> {copy.sheet.legendSub}
           </span>
-          <span className="note">
-            {copy.sheet.note} <kbd>/</kbd> {copy.sheet.startsTyping}
-          </span>
+          {single ? (
+            <span className="note">
+              {copy.sheet.note} <kbd>/</kbd> {copy.sheet.startsTyping}
+            </span>
+          ) : (
+            <span className="note off" role="status">
+              {copy.sheet.singleOff}
+            </span>
+          )}
           <span className="right">
             {copy.sheet.keysAs}
             <span className="seg">

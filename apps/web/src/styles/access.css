@@ -1,0 +1,263 @@
+/*
+ * Reading and reaching (WCAG 2.1 AA): the contrast of the faint ink, the rail's hints, the
+ * placeholders and the field edges; a ring on every control that takes focus; the skip link;
+ * what a busy button looks like while it keeps its focus. Loaded after tokens.css and
+ * styles.css, so the values here are the ones the app runs on; the selectors that carry the
+ * tokens repeat the token sheet's own, to win in both themes.
+ */
+
+/* ---- the faint ink: 4.5 : 1 on every ground it is set on --------------------------------- */
+:root {
+  /* metadata on cream, on a raised or pressed surface and on the apricot wash: 4.5 : 1 or more
+     (the sheet's #6A7183 fell to 3.8 on --surface-3 and 3.9 on the wash) */
+  --ink-3: #5f6677;
+  /* the rail's third voice ("Ctrl K", "you" beside a council): 5.3 : 1 on navy, up from 3.6 */
+  --rail-fg-3: color-mix(in srgb, var(--rail-fg) 62%, transparent);
+  /* the edge of a field: 3 : 1 against the surface it sits on and the page around it */
+  --field-line: color-mix(in srgb, var(--ink) 55%, transparent);
+  /* red as text on the navy rail and on the brand gradient, where --danger-ink is for cream */
+  --danger-on-navy: #f0a79e;
+  --danger-on-navy-lit: #f4b5ad;
+  --danger-on-gradient: #f2b8ae;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ink-3: #a8a29a;
+    --field-line: color-mix(in srgb, var(--ink) 40%, transparent);
+  }
+}
+:root[data-theme="dark"] {
+  /* 5 : 1 on --surface-3, 5.7 on --surface-2 (the sheet's #9A948C fell to 4.3 and 4.1) */
+  --ink-3: #a8a29a;
+  --field-line: color-mix(in srgb, var(--ink) 40%, transparent);
+}
+
+/* placeholders follow the theme instead of the browser's grey (3.5 : 1 in dark) */
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+/* the rail: hints on the row you are on take the brighter ink (the muted one fell to 3.6 on
+   the lit row), and a figure past its budget is a red that reads on navy */
+.sidebar .item.active .hint,
+.sidebar .agent.active .doing,
+.sidebar .agent.active .foot,
+.sidebar .agent.active .head .pill.solo {
+  color: color-mix(in srgb, var(--rail-fg) 82%, transparent);
+}
+/* the 2 px line under the figure still says how far over; the figure only has to be read */
+.sidebar .agent .foot .tokens.over {
+  color: var(--danger-on-navy);
+}
+.sidebar .agent.active .foot .tokens.over {
+  color: var(--danger-on-navy-lit);
+}
+.sidebar .search .kbd {
+  color: var(--rail-fg);
+}
+/* the "#" of a group's name is a letter, not a dot: it reads as text */
+.hash,
+.topbar .title .hash {
+  color: var(--ink-2);
+}
+@media (max-width: 480px) {
+  /* the phone's top block is navy: its crumb and its "#" take the rail's inks */
+  .topbar .crumb {
+    color: var(--rail-muted);
+  }
+  .topbar .title .hash {
+    color: var(--apricot);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pill.risk.irreversible {
+    color: var(--danger-on-navy);
+  }
+}
+:root[data-theme="dark"] .pill.risk.irreversible {
+  color: var(--danger-on-navy);
+}
+
+/* ---- the brand gradient: navy to chocolate in both themes, so its notes are light ---------- */
+.hero .danger,
+.hero-card .danger,
+.on-gradient .danger {
+  color: var(--danger-on-gradient);
+}
+/* an instruction on the card ("Sign in to accept the invitation."): plain light ink */
+.hero-note {
+  margin: 0;
+  color: var(--grad-fg);
+  font-weight: 500;
+}
+
+/* ---- fields: an edge that can be seen, and the one focus ring ------------------------------ */
+.input,
+.select {
+  border-color: var(--field-line);
+}
+.input:focus-visible,
+.select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
+  border-color: var(--field-line);
+}
+/* the composer's own field and a search pill's field have no edge of their own: the card or
+   the pill around them carries the ring (below) */
+.composer textarea:focus-visible,
+.composer .input:focus-visible,
+.search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ---- focus inside the composer and the search fields ---------------------------------------
+   tokens.css takes the ring off everything inside .composer and .search, which was meant for
+   the text field (its card or its pill lights instead). Buttons, chips, switches and links in
+   there keep the standard ring, so the keyboard always shows which one it is on. */
+.composer :is(button, a, select, summary, [role="switch"], [tabindex]):focus-visible,
+.composer input:is([type="checkbox"], [type="radio"]):focus-visible,
+.search :is(button, a):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
+}
+/* the text field itself: its wrapper wears the ring */
+.composer:has(textarea:focus-visible, input:not([type="checkbox"], [type="radio"]):focus-visible) {
+  border-color: var(--focus-ring);
+  box-shadow:
+    var(--shadow-pop),
+    0 0 0 1px var(--focus-ring),
+    var(--glow);
+}
+.search:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* in the light theme the ring is chocolate, which vanishes on the navy rail (1.2 : 1) */
+.sidebar {
+  --focus-ring: var(--apricot);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sidebar {
+    --focus-ring: var(--ink);
+  }
+}
+:root[data-theme="dark"] .sidebar {
+  --focus-ring: var(--ink);
+}
+
+/* ---- the skip link: the first stop on every page, on screen only while it has focus -------- */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 60;
+  padding: 8px 14px;
+  border: 0;
+  cursor: pointer;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 14px / 20px var(--font);
+  box-shadow: var(--shadow-pop);
+  transform: translateY(-200%);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: none;
+  text-decoration: none;
+}
+/* the content column takes focus from the skip link; it is the whole page, so no ring */
+.main:focus,
+.main:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ---- a busy or not-yet-usable button that keeps its place in the Tab order ----------------- */
+.btn[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- the folded rail: a council is a tile like a session, never a clipped card ------------- */
+.sidebar.collapsed .sq.council {
+  color: var(--apricot);
+}
+.sidebar.collapsed .sq.council .st.closed {
+  background: var(--rail);
+}
+
+/* ---- more than one workspace: the rail names whose projects follow ------------------------- */
+.sidebar .section.workspace-name {
+  color: var(--apricot);
+  padding-bottom: 2px;
+}
+
+/* ---- the corner: the tail with its dismiss-all --------------------------------------------- */
+.ntail-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ntail.clear {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--rail-fg);
+}
+
+/* ---- Settings, Keyboard: the keys that are switched off step back -------------------------- */
+.settings .keys.off kbd {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.sheet.keys .foot .note.off {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* ---- the inline question (Settings, Workspace): the whole row, the answers at its end ------- */
+.ws-confirm {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ws-confirm .grow {
+  flex: 1 1 14ch;
+  text-align: left;
+}
+.ws-people:focus,
+.ws-people:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+/* no email field (a server where nobody's sign-in proves an address): the role and the button */
+.ws-inviteform.plain {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+@media (max-width: 720px) {
+  .ws-inviteform.plain {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* the Model row: the words on full lines, the select beneath, never a column of single words */
+  .ws-card .list .rowitem {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-card .list .rowitem > .ellipsis {
+    white-space: normal;
+  }
+  .ws-card .list .rowitem .select {
+    width: 100%;
+  }
+}
+@media print {
+  .skip-link {
+    display: none;
+  }
+}

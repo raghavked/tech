@@ -14,7 +14,14 @@ import { copy } from "./copy.js";
 import { actorOf, type Identity } from "./identity.js";
 import { notifyIfHidden } from "./notify.js";
 import { paths } from "./router.js";
-import { DECISION_KINDS, dismissNotice, type Notice, type NoticeKind, notice } from "./toast.js";
+import {
+  coveredBy,
+  DECISION_KINDS,
+  dismissNotice,
+  type Notice,
+  type NoticeKind,
+  notice,
+} from "./toast.js";
 
 export interface InboxSnapshot {
   userId: string | null;
@@ -241,6 +248,14 @@ function hidden(): boolean {
   }
 }
 
+function currentHash(): string {
+  try {
+    return location.hash;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Fetch the inbox now. New unread items become typed toasts while the tab is in view and
  * browser notifications while it is hidden; "joins the circle" never becomes a banner.
@@ -258,7 +273,12 @@ export function refreshInbox(): void {
           if (n.read || seen.has(n.id)) continue;
           if (hidden()) {
             if (n.kind !== "joined") notifyIfHidden(n.title, n.body, n.tag ?? n.id, n.kind);
-          } else notice(noticeOf(n));
+            continue;
+          }
+          // Nothing is raised over the page that already shows it: the open session's own
+          // card, the inbox's row, the queue's row (toast.ts `coveredBy`).
+          const raised = noticeOf(n);
+          if (!coveredBy(raised, currentHash())) notice(raised);
         }
       }
       // An item answered elsewhere (the session, another device) leaves the corner too.
@@ -282,6 +302,9 @@ function start(userId: string): void {
   timer = setInterval(refreshInbox, EVERY_MS);
   addEventListener("focus", refreshInbox);
   addEventListener("henosis:inbox", refreshInbox);
+  // A vote, a decided plan or an accepted baton in the open session (`henosis:fleet`) answers
+  // something the corner may still be offering: read again now, not at the next poll.
+  addEventListener("henosis:fleet", refreshInbox);
 }
 
 function stop(): void {
@@ -290,6 +313,7 @@ function stop(): void {
   timer = null;
   removeEventListener("focus", refreshInbox);
   removeEventListener("henosis:inbox", refreshInbox);
+  removeEventListener("henosis:fleet", refreshInbox);
 }
 
 /** The inbox for `userId`, polled while any component holds it. */

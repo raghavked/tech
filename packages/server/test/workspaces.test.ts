@@ -300,8 +300,26 @@ describe("a server of workspaces", () => {
       role: "member",
       state: "open",
       member: false,
+      forYou: true,
     });
     expect((await get("/api/invites/not-a-token", "bo")).status).toBe(404);
+    // A link made for one address says so to anyone else who opens it (here nobody's sign-in
+    // proves an address), so the page can keep Join away from a person it would refuse.
+    const addressed = (
+      await call("POST", "/api/workspaces/acme-robotics/invites", "ana", {
+        email: "dee@example.com",
+      })
+    ).body as { token: string; invite: { id: string } };
+    expect((await get(`/api/invites/${addressed.token}`, "bo")).body).toMatchObject({
+      email: "dee@example.com",
+      state: "open",
+      forYou: false,
+    });
+    expect((await call("POST", `/api/invites/${addressed.token}/accept`, "bo")).status).toBe(403);
+    expect(
+      (await call("DELETE", `/api/workspaces/acme-robotics/invites/${addressed.invite.id}`, "ana"))
+        .status,
+    ).toBe(200);
     const accepted = await call("POST", `/api/invites/${token}/accept`, "bo");
     expect(accepted.status).toBe(200);
     expect((accepted.body as { workspace: WorkspaceView }).workspace).toMatchObject({
@@ -603,6 +621,55 @@ describe("a one-org server keeps its ways", () => {
     expect(ok.status).toBe(200);
     expect(server.models.source("default")).toBe("workspace");
     expect(server.models.sessionModelName("default")).not.toBe(new ScriptedModel().name);
+  });
+});
+
+describe("a server with provider calls switched off", () => {
+  it("keeps a key without asking the provider, and says nobody checked it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "henosis-offline-"));
+    const asked: string[] = [];
+    const server = new HenosisServer({
+      root,
+      model: new ScriptedModel(),
+      tools: defaultTools(),
+      tenancy: "workspaces",
+      keysSecret: "a-test-secret-of-enough-length",
+      envKey: false,
+      offline: () => true,
+      checkKey: async (key): Promise<KeyCheck> => {
+        asked.push(key);
+        return { ok: true };
+      },
+    });
+    try {
+      const base = `http://127.0.0.1:${await server.listen(0)}`;
+      const send = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}?user=ana`, {
+          method,
+          headers: { "content-type": "application/json" },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+      expect((await send("POST", "/api/workspaces", { name: "Acme" })).status).toBe(201);
+      const before = (await (await send("GET", "/api/workspaces/acme/model")).json()) as {
+        model: { offline: boolean; connected: boolean };
+      };
+      expect(before.model).toMatchObject({ offline: true, connected: false });
+      const put = await send("PUT", "/api/workspaces/acme/model", { key: GOOD_KEY });
+      expect(put.status).toBe(200);
+      // Stored, and nothing more is claimed: the answer says the provider was never asked.
+      expect(((await put.json()) as { model: Record<string, unknown> }).model).toMatchObject({
+        connected: true,
+        offline: true,
+        source: "demo",
+      });
+      const check = await send("POST", "/api/workspaces/acme/model/check");
+      expect(check.status).toBe(200);
+      expect(((await check.json()) as { model: { offline: boolean } }).model.offline).toBe(true);
+      expect(asked).toEqual([]);
+    } finally {
+      await server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -6,7 +6,7 @@
  * ring with its centre. Steps already done fold to a line with a check; the demo session is
  * one row away.
  */
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, type Me, type Notification, type ProjectRef } from "../api.js";
 import { wsUrl } from "../client.js";
 import { copy } from "../copy.js";
@@ -22,7 +22,7 @@ import { type Identity, slugify } from "../identity.js";
 import { useInbox } from "../inbox.js";
 import { createSession } from "../projectClient.js";
 import { recentRoutes, useRecentRooms, useRecents } from "../recents.js";
-import { navigate, paths } from "../router.js";
+import { navigate, parseHash, paths } from "../router.js";
 import { useShellInbox, useShellPlatform } from "../shell.js";
 import { requestTourIfNew } from "../tour.js";
 import { type TrayItem, trayMenuOf } from "../tray.js";
@@ -143,6 +143,16 @@ export function FirstRun({
     setPicked(id);
     rememberTeam(id);
   };
+  // A server of workspaces and a person in none: there is no project to open a session in yet.
+  const unplaced = me?.tenancy === "workspaces" && teams.length === 0;
+  // After the workspace is made its form is gone: focus goes to the team that took its place.
+  const list = useRef<HTMLOListElement>(null);
+  const [made, setMade] = useState(false);
+  useEffect(() => {
+    if (!made || teams.length === 0) return;
+    setMade(false);
+    list.current?.querySelector<HTMLElement>(".rowitem.pick")?.focus();
+  }, [made, teams.length]);
   // The desktop shell adds the one step the web client has no need of: where Henosis waits.
   const platform = useShellPlatform();
   const done = [Boolean(identity), Boolean(identity) && loaded && teams.length > 0, false, false];
@@ -154,7 +164,7 @@ export function FirstRun({
     now: now === n - 1,
   });
   return (
-    <ol className="firstrun">
+    <ol className="firstrun" ref={list}>
       <Step {...step(1)} title="Who you are">
         {identityStep}
       </Step>
@@ -166,7 +176,7 @@ export function FirstRun({
         ) : !me ? (
           <p className="muted">Loading…</p>
         ) : teams.length === 0 && me.tenancy === "workspaces" ? (
-          <CreateWorkspace identity={identity} />
+          <CreateWorkspace identity={identity} onMade={() => setMade(true)} />
         ) : teams.length === 0 ? (
           <EmptyState
             text="No projects for you yet."
@@ -182,6 +192,9 @@ export function FirstRun({
       <Step {...step(3)} title="A session">
         {!identity ? (
           <p className="small faint">Open one by id, start a new one, or try the demo.</p>
+        ) : unplaced ? (
+          // Nothing is offered that leads nowhere: a session lives in a workspace's project.
+          <p className="small faint">{copy.workspace.sessionLater}</p>
         ) : (
           <OpenSession identity={identity} team={team} />
         )}
@@ -236,49 +249,81 @@ function Step({
  * On a server of workspaces, a person who is in none yet: make one for their company (they
  * become its admin), or open the invitation link someone sent.
  */
-function CreateWorkspace({ identity }: { identity: Identity }) {
+function CreateWorkspace({ identity, onMade }: { identity: Identity; onMade: () => void }) {
   const c = copy.workspace;
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const errorId = useId();
+  // One workspace per press: a second submit while the first is on its way is not sent, in
+  // this render or the next (the ref is read before state has caught up).
+  const sent = useRef(false);
   return (
     <form
       className="form ws-create"
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        if (busy || !name.trim()) return;
+        if (sent.current) return;
+        if (!name.trim()) {
+          setError(c.nameMissing);
+          input.current?.focus();
+          return;
+        }
+        sent.current = true;
         setBusy(true);
         setError(null);
         api
           .createWorkspace(identity.userId, name.trim(), identity.name)
-          .then((res) => {
+          .then(async (res) => {
+            // The workspace exists: the name is spent, and the form stays busy until the page
+            // has read the person's projects again and shows the workspace in this form's place.
+            setName("");
             toast(c.created(res.workspace.name));
             reloadWorkspaces();
-            reloadMe();
+            onMade();
+            await reloadMe();
+            if (parseHash(location.hash).name !== "home") navigate(paths.home());
           })
-          .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
-          .finally(() => setBusy(false));
+          .catch((err: unknown) => {
+            setError(err instanceof Error ? err.message : String(err));
+            input.current?.focus();
+          })
+          .finally(() => {
+            sent.current = false;
+            setBusy(false);
+          });
       }}
     >
       <p className="muted">{c.createLine}</p>
       <label className="field">
         <span>{c.name}</span>
         <input
+          ref={input}
           className="input"
           value={name}
           maxLength={60}
+          required
+          readOnly={busy}
           autoComplete="organization"
           placeholder={c.nameHint}
-          onChange={(e) => setName(e.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (error) setError(null);
+          }}
         />
       </label>
       {error && (
-        <p className="small danger" role="alert">
+        <p className="small danger" role="alert" id={errorId}>
           {error}
         </p>
       )}
       <div className="row">
-        <button type="submit" className="btn primary" disabled={busy || !name.trim()}>
+        {/* Busy, not disabled: the button keeps focus while the workspace is made. */}
+        <button type="submit" className="btn primary" aria-disabled={busy || undefined}>
           {busy ? c.creating : c.create}
         </button>
       </div>

@@ -60,6 +60,7 @@ import {
   toast,
   useConnectionToasts,
 } from "../ui.js";
+import { focusSoon } from "../useShortcuts.js";
 import { PolicyFields, policyOf } from "./FirstRun.js";
 import { InviteRow } from "./ShareSheet.js";
 
@@ -942,16 +943,16 @@ function TeamChat({
 }) {
   const [text, setText] = useState("");
   return (
-    <section className="card" aria-label="Team chat">
+    <section className="card" aria-label={copy.project.chat}>
       <div className="row">
-        <h2 className="grow kicker">Team chat</h2>
+        <h2 className="grow kicker">{copy.project.chat}</h2>
         <span className="small faint">{copy.project.keptInLedger}</span>
       </div>
       <div className="chat">
-        {notes.length === 0 && <p className="muted">Nothing said on this project yet.</p>}
+        {notes.length === 0 && <p className="muted">{copy.project.chatEmpty}</p>}
         {notes.slice(-40).map((n) => (
           <div className={`line${n.actor === me ? " mine" : ""}`} key={n.seq}>
-            <span className="who">{n.actor === me ? "You" : nameOf(n.actor)}</span>
+            <span className="who">{n.actor === me ? copy.project.chatYou : nameOf(n.actor)}</span>
             <span className="what">{n.text}</span>
           </div>
         ))}
@@ -968,13 +969,13 @@ function TeamChat({
       >
         <input
           className="input grow"
-          aria-label="Say to the project"
-          placeholder="Say something to everyone on this project"
+          aria-label={copy.project.chatSay}
+          placeholder={copy.project.chatSayHint}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
         <button type="submit" className="btn sm" disabled={!text.trim()}>
-          Send
+          {copy.project.chatSend}
         </button>
       </form>
     </section>
@@ -996,7 +997,15 @@ function NewSessionRow({
   const [budget, setBudget] = useState("");
   if (!open)
     return (
-      <button type="button" className="rowitem new" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="rowitem new"
+        onClick={() => {
+          setOpen(true);
+          // The form takes this button's place: focus goes to its first field, not to the page.
+          focusSoon(`.rowitem.form input[aria-label="${copy.project.title}"]`);
+        }}
+      >
         <span className="row">
           <Icon d={ICONS.plus} size={14} />
           {copy.project.newSession}

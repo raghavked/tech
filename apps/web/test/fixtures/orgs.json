@@ -25,7 +25,8 @@
             { "id": "e2e-export", "name": "Print and export" },
             { "id": "e2e-glance", "name": "Glance" },
             { "id": "e2e-leftovers", "name": "Leftovers" },
-            { "id": "e2e-dial", "name": "Dial" }
+            { "id": "e2e-dial", "name": "Dial" },
+            { "id": "e2e-corner", "name": "Corner" }
           ]
         }
       ]

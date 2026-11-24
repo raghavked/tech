@@ -185,4 +185,121 @@ test.describe("phone", () => {
     await nav.getByRole("button", { name: "Close the rail" }).click();
     await expect(nav).not.toBeInViewport();
   });
+
+  test("the closed drawer is out of reach, and the open one is a modal from the keyboard", async ({
+    page,
+  }) => {
+    // Her own person: nobody else's toast answers her Escape first.
+    await signIn(page, "Noa", "noa");
+    await page.goto("/#/settings");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Settings");
+    const drawer = page.locator("nav.sidebar");
+    // Closed, it is off screen: nothing in it takes focus, so Tab never walks thirty links
+    // that cannot be seen (the same layout a desktop window gets at 400% zoom).
+    await expect(drawer).toHaveAttribute("inert", "");
+    await page.locator("body").press("Tab");
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press("Tab");
+      expect(
+        await page.evaluate(() => Boolean(document.activeElement?.closest("nav.sidebar"))),
+        `Tab ${i + 1} stays out of the closed drawer`,
+      ).toBe(false);
+    }
+    // Open from the keyboard: focus moves into the drawer and the page behind it is inert.
+    const menu = page.getByRole("button", { name: "Menu" });
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    const nav = rail(page);
+    await expect(nav).toBeInViewport();
+    await expect(nav.getByRole("button", { name: "Close the rail" })).toBeFocused();
+    await expect(page.locator("main")).toHaveAttribute("inert", "");
+    await expect(drawer).not.toHaveAttribute("inert", "");
+    // Escape closes it (it does not jump to the search field) and focus is back on Menu.
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveAttribute("inert", "");
+    await expect(page.locator("main")).not.toHaveAttribute("inert", "");
+    await expect(menu).toBeFocused();
+    // With a query typed, Escape clears the query first and the drawer stays.
+    await page.keyboard.press("Enter");
+    const search = nav.getByRole("searchbox", { name: "Search sessions" });
+    await search.fill("zz");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(nav).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveAttribute("inert", "");
+  });
+});
+
+test("the shell names the page, starts with a way past the rail, and its sheets hand focus back", async ({
+  page,
+}) => {
+  await signIn(page, "Kit", "kit");
+  // Signed in, home's own title is its heading; the tab is named for the page.
+  await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+  await expect(page).toHaveTitle("Home · Henosis");
+  await page.goto("/#/p/default");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Default project");
+  await expect(page).toHaveTitle("Default project · Henosis");
+  await expect(page.getByRole("main")).toBeVisible();
+  // The first stop is the skip link; it lands on the content, not in the rail's thirty links.
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Default project");
+  await page.keyboard.press("Tab");
+  const skip = page.getByRole("button", { name: "Skip to content" });
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+
+  // The shortcut sheet: focus goes in, Tab stays in, Escape hands focus back where it was.
+  const from = rail(page).getByRole("link", { name: "Overview" });
+  await from.focus();
+  await page.keyboard.press("?");
+  const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(sheet.getByRole("button", { name: "Close" })).toBeFocused();
+  // A handoff is the baton's, in the baton's words.
+  await expect(sheet).toContainText("Hand off, or take the baton");
+  await expect(sheet).not.toContainText("accept the fold");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))),
+      `Tab ${i + 1} stays in the sheet`,
+    ).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(from).toBeFocused();
+  // The palette too, and its footer never shows more rows than it counts.
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Commands" });
+  await expect(palette).toBeVisible();
+  const [shown, total] = ((await palette.getByText(/^\d+ of \d+/).textContent()) ?? "")
+    .split(" of ")
+    .map((n) => Number.parseInt(n, 10));
+  expect(shown).toBeGreaterThan(0);
+  expect(shown).toBeLessThanOrEqual(total ?? 0);
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  await expect(from).toBeFocused();
+
+  // Single-key shortcuts can be switched off: a bare key then does nothing, the chord still does.
+  await page.goto("/#/settings");
+  const single = page.getByRole("checkbox", { name: "Single-key shortcuts" });
+  await expect(single).toBeChecked();
+  await single.uncheck();
+  await page.getByRole("heading", { level: 1 }).click();
+  await page.keyboard.press("?");
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(sheet).toHaveCount(0);
+  await page.keyboard.press("Control+/");
+  await expect(sheet).toContainText("Single-key shortcuts are off.");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await single.check();
+  await page.getByRole("heading", { level: 1 }).click();
+  await page.keyboard.press("?");
+  await expect(sheet).toBeVisible();
 });

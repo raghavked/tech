@@ -10,6 +10,7 @@
  * now from a `ShortcutContext` the page publishes (the waiting call, the offered baton, the
  * rail neighbours), and marks the keys that would act on something waiting as live.
  */
+import { copy } from "./copy.js";
 
 export type ShortcutId =
   | "steer"
@@ -34,19 +35,22 @@ export interface Shortcut {
   scope: "session" | "anywhere";
 }
 
+const K = copy.keys;
+
 export const SHORTCUTS: readonly Shortcut[] = [
-  { id: "steer", key: "/", label: "Steer the agent", scope: "session" },
-  { id: "approve", key: "a", label: "Approve the waiting call", scope: "session" },
-  { id: "deny", key: "d", label: "Deny the waiting call", scope: "session" },
-  { id: "handoff", key: "h", label: "Hand off, or accept the fold", scope: "session" },
-  { id: "fork", key: "f", label: "Fork a branch", scope: "session" },
-  { id: "details", key: "i", label: "Show or hide details", scope: "session" },
-  { id: "next", key: "j", label: "Next session", scope: "anywhere" },
-  { id: "previous", key: "k", label: "Previous session", scope: "anywhere" },
+  { id: "steer", key: "/", label: K.steer, scope: "session" },
+  { id: "approve", key: "a", label: K.approve, scope: "session" },
+  { id: "deny", key: "d", label: K.deny, scope: "session" },
+  // The baton's own words: a fold is what a unite does to a branch, never a handoff.
+  { id: "handoff", key: "h", label: K.handoff, scope: "session" },
+  { id: "fork", key: "f", label: K.fork, scope: "session" },
+  { id: "details", key: "i", label: K.details, scope: "session" },
+  { id: "next", key: "j", label: K.next, scope: "anywhere" },
+  { id: "previous", key: "k", label: K.previous, scope: "anywhere" },
   // desktop-compact: [ and ] pin the rail folded or open; the width decides until they are pressed.
-  { id: "foldRail", key: "[", label: "Fold the rail", scope: "anywhere" },
-  { id: "expandRail", key: "]", label: "Expand the rail", scope: "anywhere" },
-  { id: "help", key: "?", label: "Keyboard shortcuts", scope: "anywhere" },
+  { id: "foldRail", key: "[", label: K.foldRail, scope: "anywhere" },
+  { id: "expandRail", key: "]", label: K.expandRail, scope: "anywhere" },
+  { id: "help", key: "?", label: K.help, scope: "anywhere" },
 ];
 
 export type ShortcutHandlers = Partial<Record<ShortcutId, () => void>>;
@@ -131,15 +135,43 @@ export function withMod(e: KeyLike, apple = isApple()): boolean {
 }
 
 /**
- * The shortcut a keystroke names, or null. `typing` says whether the target is a text field;
- * only the Mod+/ chord passes through a text field.
+ * A bare character key: one letter, digit or sign with no Ctrl, ⌘ or Alt held (Shift only
+ * picks the character). These are the keys a person can switch off as shortcuts.
  */
-export function matchShortcut(e: KeyLike, typing: boolean, apple = isApple()): ShortcutId | null {
+export function isBareKey(e: KeyLike): boolean {
+  return e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey;
+}
+
+/**
+ * The shortcut a keystroke names, or null. `typing` says whether the target is a text field;
+ * only the Mod+/ chord passes through a text field. With `single` false (the person switched
+ * single-key shortcuts off, prefs.ts) no bare character key names anything: the chord stays.
+ */
+export function matchShortcut(
+  e: KeyLike,
+  typing: boolean,
+  apple = isApple(),
+  single = true,
+): ShortcutId | null {
   if (e.defaultPrevented || e.isComposing) return null;
   if (e.key === "/" && withMod(e, apple) && !e.altKey) return "help";
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return null;
+  if (!single && isBareKey(e)) return null;
   const hit = SHORTCUTS.find((s) => s.key === e.key);
   return hit ? hit.id : null;
+}
+
+/**
+ * Where Tab goes from stop `at` of `count` so that focus stays inside a modal: past the last
+ * it is the first, before the first it is the last, and from outside it is the nearer end.
+ * Null when the browser's own step already stays inside.
+ */
+export function wrapTab(at: number, count: number, back: boolean): number | null {
+  if (count === 0) return null;
+  if (at < 0) return back ? count - 1 : 0;
+  if (back && at === 0) return count - 1;
+  if (!back && at === count - 1) return 0;
+  return null;
 }
 
 /** The sidebar's session links in the order shown; `href` is the hash route. */
@@ -288,7 +320,7 @@ export function registerOf(ctx: ShortcutContext, mod: string, defaultRating = 4)
     row({
       id: "handoff",
       keys: ["h"],
-      what: "Accept the fold",
+      what: K.takeBaton,
       now: `Takes the baton from ${s.offered.from}`,
       live: true,
       group: "session",
@@ -297,7 +329,7 @@ export function registerOf(ctx: ShortcutContext, mod: string, defaultRating = 4)
     row({
       id: "handoff",
       keys: ["h"],
-      what: "Hand off",
+      what: K.handOff,
       now: `Offers the baton · ${list(s.others)} ${s.others.length === 1 ? "is" : "are"} here`,
       group: "session",
     });
@@ -305,7 +337,7 @@ export function registerOf(ctx: ShortcutContext, mod: string, defaultRating = 4)
     row({
       id: "handoff",
       keys: ["h"],
-      what: "Hand off, or accept the fold",
+      what: K.handoff,
       now: !s
         ? "Open a session first"
         : s.driving

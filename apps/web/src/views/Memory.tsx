@@ -24,6 +24,7 @@ import {
 } from "../api.js";
 import { copy } from "../copy.js";
 import { EmptyState } from "../empty.js";
+import { keyIsOff } from "../prefs.js";
 import { navigate, paths } from "../router.js";
 import { controlTakesKey, isTyping } from "../shortcuts.js";
 import { Avatar, ICONS, Icon, shortSha, toast } from "../ui.js";
@@ -296,6 +297,8 @@ export function Memory({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Single-key shortcuts switched off (Settings, Keyboard): bare letters act on nothing.
+      if (keyIsOff(e) && !isTyping(e.target as HTMLElement | null)) return;
       if (e.key === "/" && !isTyping(e.target as HTMLElement | null)) {
         e.preventDefault();
         searchRef.current?.focus();
