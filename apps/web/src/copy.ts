@@ -17,6 +17,13 @@ export const plural = (n: number, one: string, many = `${one}s`): string =>
 /** "1,800 tokens", with the thousands separated the same way everywhere. */
 export const tokens = (n: number): string => `${n.toLocaleString("en-US")} tokens`;
 
+/**
+ * "1 of 2" while the count is within what the rule asks for, and the count alone past it ("3"),
+ * so a tally never reads "3 of 2 raters".
+ */
+export const countOf = (count: number, min: number): string =>
+  count > min ? String(count) : `${count} of ${min}`;
+
 /** A rating average with at most one decimal: 4, 4.5, 4.3. */
 export const average = (n: number): string => String(Math.round(n * 10) / 10);
 
@@ -59,6 +66,24 @@ const NUMBER_WORDS = [
   "nine",
   "ten",
 ];
+
+/**
+ * The kernel's refusals a person can meet in a session, in the product's words (`copy.refusal`).
+ * Keyed by the kernel's message, which is all the server sends.
+ */
+const REFUSALS: Record<string, string> = {
+  "branch names are lowercase, alphanumerics plus ._/-":
+    "A branch name starts with a lowercase letter or a digit, then lowercase letters, digits and . _ / - only.",
+  "forking requires contributor or above": "Forking needs a contributor or above.",
+  "merging requires the driver or an owner": "Uniting needs the driver or an owner.",
+  "only the driver or an owner can hand off": "Only the driver or an owner can hand off.",
+  "approval already decided": "That approval is already decided.",
+  "no pending handoff": "That handoff is no longer waiting.",
+  "handoff is addressed to someone else": "That handoff is offered to someone else.",
+  "only the author or an owner can withdraw":
+    "Only the author or an owner can withdraw a direction.",
+  "join first": "Join the session first.",
+};
 
 /** "five" for 5 and "12" past ten; capitalised when it starts the sentence. */
 export const numberWords = (n: number, capital = false): string => {
@@ -166,7 +191,7 @@ export const copy = {
     /** What the face draws, in words: the needle and the notch for a reader who cannot see them. */
     reads: (count: number, min: number, avg: number, bar: number) =>
       count
-        ? `${count} of ${min} ratings are in at ${average(avg)} on average. The bar is ${average(bar)}.`
+        ? `${countOf(count, min)} ratings are in at ${average(avg)} on average. The bar is ${average(bar)}.`
         : `No rating is in yet. The gate needs ${min} at ${average(bar)} or above.`,
   },
 
@@ -654,12 +679,15 @@ export const copy = {
     offeredYou: (who: string) => `${who} offers you the baton.`,
     accept: "Accept",
     decline: "Decline",
-    planDecided: (who: string, status: "approved" | "revise" | "rejected") =>
-      status === "approved"
-        ? `${who} approved the plan`
-        : status === "revise"
-          ? `${who} asked for a revised plan`
-          : `${who} rejected the plan`,
+    /** The decision as a line in the stream; the note typed with it rides along and outlives the card. */
+    planDecided: (who: string, status: "approved" | "revise" | "rejected", note = "") =>
+      `${
+        status === "approved"
+          ? `${who} approved the plan`
+          : status === "revise"
+            ? `${who} asked for a revised plan`
+            : `${who} rejected the plan`
+      }${note.trim() ? `: ${note.trim()}` : ""}`,
   },
 
   /** Plan first: the card in the stream, its ratings and the words around it. */
@@ -686,15 +714,20 @@ export const copy = {
     est: (n: number) => `~${n.toLocaleString("en-US")}`,
     used: (n: number) => `${n.toLocaleString("en-US")} used`,
     usedWord: "used",
+    /**
+     * Under the meter. "used by the steps" because the token chip counts the whole session (the
+     * turn that wrote the plan too), in the same measure: input and output, never the cache.
+     */
     totals: (est: number, used: number, budget: number | null) =>
-      `${tokens(est)} estimated${used ? ` · ${tokens(used)} used` : ""}${
+      `${tokens(est)} estimated${used ? ` · ${tokens(used)} used by the steps` : ""}${
         budget ? ` · budget ${tokens(budget)}` : ""
       }`,
     yourRating: "Your rating",
     rate: (n: number) => `Rate ${n} of 5`,
     noteHint: "A note with your rating (optional)",
+    /** "1 of 2 ratings · 3 average · waiting"; past the minimum the count stands alone. */
     progress: (count: number, min: number, avg: number, status: string) =>
-      `${count} of ${min} ratings${count ? ` · ${average(avg)} average` : ""} · ${status}`,
+      `${countOf(count, min)} ratings${count ? ` · ${average(avg)} average` : ""} · ${status}`,
     needs: (min: number, bar: number) => `needs ${min} at ${average(bar)}+`,
     rated: (who: string, rating: number) => `${who} rated it ${rating}`,
     approveNow: "Approve now",
@@ -720,47 +753,96 @@ export const copy = {
       "Ask to revise stops the agent after this step and brings a new plan that supersedes this one.",
   },
 
-  /** What a tool call does, in words: `ask` for the approval sentence, `doing`/`done` for the step. */
+  /**
+   * What a tool call does, in words: `ask` for the approval sentence, `doing`/`done` for the
+   * step, and `tried` for a step that did not happen (denied, refused or failed), which must
+   * never read as done: "Deploy to production · denied", not "Deployed to production".
+   */
   steps: {
-    read: (p: string) => ({ ask: `read ${p}`, doing: `Reading ${p}`, done: `Read ${p}` }),
-    write: (p: string) => ({ ask: `write ${p}`, doing: `Writing ${p}`, done: `Wrote ${p}` }),
-    delete: (p: string) => ({ ask: `delete ${p}`, doing: `Deleting ${p}`, done: `Deleted ${p}` }),
-    list: { ask: "list the workspace", doing: "Listing files", done: "Listed files" },
+    read: (p: string) => ({
+      ask: `read ${p}`,
+      doing: `Reading ${p}`,
+      done: `Read ${p}`,
+      tried: `Read ${p}`,
+    }),
+    write: (p: string) => ({
+      ask: `write ${p}`,
+      doing: `Writing ${p}`,
+      done: `Wrote ${p}`,
+      tried: `Write ${p}`,
+    }),
+    delete: (p: string) => ({
+      ask: `delete ${p}`,
+      doing: `Deleting ${p}`,
+      done: `Deleted ${p}`,
+      tried: `Delete ${p}`,
+    }),
+    list: {
+      ask: "list the workspace",
+      doing: "Listing files",
+      done: "Listed files",
+      tried: "List files",
+    },
     shell: (cmd: string) => ({
       ask: `run \`${cmd}\``,
       doing: `Running shell: ${cmd}`,
       done: `Ran shell: ${cmd}`,
+      tried: `Run shell: ${cmd}`,
     }),
     deploy: (env: string) => ({
       ask: `deploy to ${env}`,
       doing: `Deploying to ${env}`,
       done: `Deployed to ${env}`,
+      tried: `Deploy to ${env}`,
     }),
     remember: (key: string) => ({
       ask: `remember ${key}`,
       doing: `Remembering ${key}`,
       done: `Remembered ${key}`,
+      tried: `Remember ${key}`,
     }),
-    recall: { ask: "recall team memory", doing: "Recalling memory", done: "Recalled memory" },
-    claim: { ask: "claim a resource", doing: "Claiming", done: "Claimed" },
-    release: { ask: "release a claim", doing: "Releasing", done: "Released" },
-    propose: { ask: "propose a plan", doing: "Proposing a plan", done: "Proposed a plan" },
+    recall: {
+      ask: "recall team memory",
+      doing: "Recalling memory",
+      done: "Recalled memory",
+      tried: "Recall memory",
+    },
+    claim: { ask: "claim a resource", doing: "Claiming", done: "Claimed", tried: "Claim" },
+    release: { ask: "release a claim", doing: "Releasing", done: "Released", tried: "Release" },
+    propose: {
+      ask: "propose a plan",
+      doing: "Proposing a plan",
+      done: "Proposed a plan",
+      tried: "Propose a plan",
+    },
     planStep: (id: string) => ({
       ask: `start step ${id}`,
       doing: `Moving to step ${id}`,
       done: `Moved to step ${id}`,
+      tried: `Move to step ${id}`,
     }),
-    other: (name: string, args: string) => ({ ask: `${name} ${args}`, doing: name, done: name }),
+    other: (name: string, args: string) => ({
+      ask: `${name} ${args}`,
+      doing: name,
+      done: name,
+      tried: name,
+    }),
     exitOk: " · exit 0",
     failed: " · failed",
     now: "now",
     waiting: "waiting",
     held: "held for approval",
     heldAtGate: "held at the release gate",
-    /** The mono result at the right of a finished step. */
+    /**
+     * The mono result at the right of a finished step. One that did not happen says why: the
+     * team denied it, a rule refused it (the plan is not approved, another session holds the
+     * file), or the tool itself failed.
+     */
     result: {
       exitOk: "exit 0",
       failed: "failed",
+      denied: "denied",
+      refused: "refused",
       lines: (n: number) => `${n} line${n === 1 ? "" : "s"}`,
       written: "written",
       deleted: "deleted",
@@ -800,7 +882,7 @@ export const copy = {
     waitsForYou: (n: number) => (n === 1 ? "waits for you" : "wait for you"),
     /** A release gate: how many rated approvals there are against the rule's minimum. */
     progress: (count: number, min: number, avg: number) =>
-      `${count} of ${min} raters${count ? ` · ${average(avg)} average` : ""}`,
+      `${countOf(count, min)} raters${count ? ` · ${average(avg)} average` : ""}`,
     /** "Approve with 4": the button carries the number it sends, set in mono after these words. */
     approveWithLead: "Approve with",
     /** The hint beside it while nothing is picked: "4 if you leave it". */
@@ -831,7 +913,9 @@ export const copy = {
     lowestOpens: (lo: number) =>
       lo <= 1
         ? "Any rating opens it; only a deny holds it."
-        : `A ${lo} or above opens it; a ${lo - 1} holds it.`,
+        : lo >= 5
+          ? "A 5 opens it; a 4 holds it."
+          : `A ${lo} or above opens it; a ${lo - 1} holds it.`,
     noneOpens: "No rating of yours can lift the average to the bar.",
     yoursDecides: "Your rating decides it.",
     waiting: "waiting",
@@ -926,6 +1010,15 @@ export const copy = {
       youHave: "You have the baton",
       /** After who has it, for the person who may pass it on; the lane drops it when short of room. */
       pick: "pick a seat to hand off",
+      /**
+       * An owner who is not driving takes it back from their own seat: the control's name (never
+       * "Take the baton", which answers an offer), the verb under the seat, the hint beside who
+       * has it, and the sentence while it travels.
+       */
+      takeBack: "Take back the baton",
+      takeVerb: "Take back",
+      takeHint: "your seat takes it back",
+      taking: "You are taking the baton…",
       nobody: "Nobody has the baton",
       handingOff: (who: string | null) => (who ? `${who} is handing off…` : "You are handing off…"),
       offers: (who: string | null, to: string) =>
@@ -1056,8 +1149,12 @@ export const copy = {
     always: "always",
     fromProject: " · project",
     held: (scopes: string[]) => `Held until a pick: ${scopes.join(", ")}`,
-    control: (control: string, interrupt: boolean, turn: number) =>
-      `${control}${interrupt ? " · interrupt pending" : ""} · turn ${turn}`,
+    /**
+     * Beside Pause: the session's own status word, as the title row says it ("idle", "awaiting
+     * approval"), or "paused"; never the control flag, which reads "running" while nothing runs.
+     */
+    control: (statusWord: string, paused: boolean, interrupt: boolean, turn: number) =>
+      `${paused ? "paused" : statusWord.toLowerCase()}${interrupt ? " · interrupt pending" : ""} · turn ${turn}`,
     pause: "Pause",
     resume: "Resume",
     people: "People",
@@ -1082,9 +1179,13 @@ export const copy = {
     branchName: "New branch name",
     branchHint: "try/idea",
     fork: "Fork",
+    /** Under the field, before anything is sent: the kernel's rule for a name, and a name taken. */
+    branchInvalid:
+      "A branch name starts with a lowercase letter or a digit, then lowercase letters, digits and . _ / - only.",
+    branchTaken: (name: string) => `There is already a branch called ${name}.`,
     files: (n: number) => plural(n, "file"),
     conflicts: (n: number) => ` · ${plural(n, "conflict")}`,
-    checkpoints: (n: number) => ` · ${n} checkpoints`,
+    checkpoints: (n: number) => ` · ${plural(n, "checkpoint")}`,
     checkpoint: "Checkpoint",
     conflict: " · conflict",
     memory: "Memory",
@@ -1127,10 +1228,13 @@ export const copy = {
     thisSession: "This session",
     live: "live",
     pins: "pins it",
+    unpins: "unpins it",
     inDetails: "Usage in Details",
     byTurn: "By turn",
     turn: (n: number) => `Turn ${n}`,
     noTurns: "No turns yet.",
+    /** The first turn has started and not ended: its tokens land here when it does. */
+    turnInProgress: (n: number) => `Turn ${n} in progress.`,
     /** The chip's accessible name: "Tokens: 12,400 used, 25% of the budget". */
     label: (used: string, pct: number | null) =>
       `Tokens: ${used} used${pct === null ? "" : `, ${pct}% of the budget`}`,
@@ -2077,6 +2181,41 @@ export const copy = {
   /** The branch compare view. */
   branches: {
     nothingDiffers: "Nothing differs between these branches yet.",
+    label: (here: string, other: string) => `Compare ${here} with ${other}`,
+    back: "Conversation",
+    withLabel: "Compare with",
+    filesTitle: "Files that differ",
+    comparing: "Comparing…",
+    onlyOn: (branch: string) => `only on ${branch}`,
+    turnsTitle: "Last turns",
+    noTurns: "No turns yet.",
+    noSummary: "(no summary)",
+    toolCalls: (n: number) => plural(n, "tool call"),
+    /** The one verb for bringing a branch home is unite: the button, the result and who may. */
+    unite: (source: string, into: string) => `Unite ${source} into ${into}`,
+    united: (source: string, into: string, conflicts: number) =>
+      `United ${source} into ${into} · ${conflicts ? plural(conflicts, "conflict") : "no conflicts"}`,
+    uniteNeeds: "Uniting needs the driver or an owner.",
+    conflictsTitle: "Conflicts",
+    conflictsLine:
+      "Both sides changed these; the file now carries both versions between markers until the agent or a person rewrites it.",
+    openFile: "Open file",
+    closeFile: "Close",
+  },
+
+  /**
+   * A refusal from the server, as a sentence in the product's voice. The kernel's own words
+   * where they already read as one (given a capital and a full stop), ours where they do not.
+   */
+  refusal: {
+    say: (message: string): string => {
+      const known = REFUSALS[message];
+      if (known) return known;
+      const text = message.trim();
+      if (!text) return "";
+      const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+      return /[.!?…]$/.test(sentence) ? sentence : `${sentence}.`;
+    },
   },
 
   /** The inbox before anything has needed you. */
@@ -2573,9 +2712,21 @@ export const copy = {
     whoHint: "Their name",
     person: "A person",
     personLine: "Opens the link and is in. ",
-    personFoot: "Someone not on the project yet is added on the project page under Invite.",
+    /**
+     * "Someone not on the project yet is added on the <project page> under Invite.": the view
+     * sets the link between the two parts.
+     */
+    personFoot: {
+      before: "Someone not on the project yet is added on the ",
+      link: "project page",
+      after: " under Invite.",
+    },
     agent: "An agent",
     agentLine: "A runner or a harness joins the same session with one command.",
+    /** The agent's own name for `--as`; the command shows the placeholder until one is typed. */
+    agentName: "The agent's name",
+    agentNameHint: "Its name",
+    agentPlaceholder: "<agent name>",
     copyCommand: "Copy command",
     agentRule:
       "Same manners, same gate. It plans first and waits for ratings; irreversible steps wait at the release gate. Its owner answers for it; it never votes.",

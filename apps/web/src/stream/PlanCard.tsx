@@ -18,6 +18,7 @@ import {
   ratingSummary,
   ruleFor,
   type SessionState,
+  totalTokens,
 } from "@henosis/kernel";
 import { type Actor, ROLE_RANK } from "@henosis/protocol";
 import { type KeyboardEvent, memo, useState } from "react";
@@ -330,8 +331,10 @@ function PlanCardRow({
   );
 }
 
-/** Tokens the running step has spent so far: the branch's total since the step started. */
+/**
+ * Tokens the running step has spent so far: the branch's total since the step started, in the
+ * measure the budget and the token chip use (input plus output, never the cache).
+ */
 function tokensSoFar(s: SessionState, st: PlanStepRecord): number {
-  const total = s.usage.input + s.usage.output + s.usage.cacheRead + s.usage.cacheWrite;
-  return Math.max(0, total - st.startedTokens);
+  return Math.max(0, totalTokens(s.usage) - st.startedTokens);
 }

@@ -12,15 +12,25 @@
 import {
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { ICONS, Icon } from "../ui.js";
-import { atBottom, bottomOf, type Layout, layoutOf, type Range, rangeOf } from "./window.js";
+import {
+  atBottom,
+  bottomOf,
+  centreOf,
+  type Layout,
+  layoutOf,
+  type Range,
+  rangeOf,
+} from "./window.js";
 
 export interface VirtualListProps<T> {
   items: readonly T[];
@@ -33,6 +43,16 @@ export interface VirtualListProps<T> {
   overscan?: number;
   /** Label of the affordance shown when scrolled up; `unseen` rows arrived meanwhile. */
   jumpLabel?: (unseen: number) => string;
+  /** Filled with the list's handle, for a caller that must bring one row into view. */
+  handle?: RefObject<VirtualListHandle | null> | undefined;
+}
+
+export interface VirtualListHandle {
+  /**
+   * Bring the row with this key into the middle of the viewport, whether it is mounted or not
+   * (a row outside the window has no element to scroll to). False when no row has the key.
+   */
+  scrollToKey: (key: string) => boolean;
 }
 
 interface View {
@@ -50,6 +70,7 @@ export function VirtualList<T>({
   render,
   overscan = 600,
   jumpLabel = (n) => (n > 0 ? `${n} new · Jump to latest` : "Jump to latest"),
+  handle,
 }: VirtualListProps<T>) {
   const rootRef = useRef<HTMLDivElement>(null);
   const heights = useRef(new Map<string, number>());
@@ -105,6 +126,29 @@ export function VirtualList<T>({
     }
     if (nowStuck) setSeen(props.current.items.length);
   }, [readView, overscan]);
+
+  // A caller asks for one row (the gate that waits): leave the end, so the window follows the
+  // scroll offset and not the newest rows, then scroll to where the layout puts that row.
+  const scrollToKey = useCallback(
+    (key: string): boolean => {
+      const { items, keyOf } = props.current;
+      const row = items.findIndex((it) => keyOf(it) === key);
+      const root = rootRef.current;
+      const scroller = scrollerOf();
+      if (row < 0 || !root || !scroller) return false;
+      const listTop =
+        root.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top +
+        scroller.scrollTop;
+      stuckRef.current = false;
+      setStuck(false);
+      scroller.scrollTop = listTop + centreOf(layoutRef.current, row, scroller.clientHeight);
+      measure();
+      return true;
+    },
+    [scrollerOf, measure],
+  );
+  useImperativeHandle(handle, () => ({ scrollToKey }), [scrollToKey]);
 
   // Scroll and resize drive the window.
   useEffect(() => {

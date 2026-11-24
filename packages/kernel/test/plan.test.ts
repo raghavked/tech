@@ -5,10 +5,19 @@ import {
   type SessionPolicy,
 } from "@henosis/protocol";
 import { describe, expect, it } from "vitest";
-import { activePlan, gateForCall, planForGoal, planWaiting, ratingSummary } from "../src/plans.js";
+import {
+  activePlan,
+  gateForCall,
+  planActualTokens,
+  planForGoal,
+  planWaiting,
+  ratingSummary,
+  totalTokens,
+} from "../src/plans.js";
 import { checkReplay, replayBranch, stateHash } from "../src/replay.js";
 import { KernelError, Session } from "../src/session.js";
 import { fold } from "../src/state.js";
+import { budgetStatus } from "../src/usage.js";
 
 const ana: Actor = { id: "ana", kind: "human", name: "Ana" };
 const bo: Actor = { id: "bo", kind: "human", name: "Bo" };
@@ -177,6 +186,33 @@ describe("plan first", () => {
     expect(p?.steps.map((x) => x.actualTokens)).toEqual([250, 400, 50]);
     expect(p?.steps[1]?.note).toBe("tests green");
     expect(s.state().usage.input).toBe(800);
+  });
+
+  it("a step's tokens are what the budget counts: input and output, never the cache", () => {
+    const s = setup();
+    s.turnStarted(M, "agent");
+    s.proposePlan(M, "agent", { steps: STEPS });
+    s.decidePlan(M, "ana", planId(s), "approved");
+    // A warm cache before the step starts must not be owed by the step either.
+    s.modelCompleted(M, "agent", "planning", [], "test", {
+      input: 100,
+      output: 20,
+      cacheRead: 5_000,
+      cacheWrite: 900,
+    });
+    s.startStep(M, "agent", null, "s1");
+    s.modelCompleted(M, "agent", "working", [], "test", {
+      input: 300,
+      output: 50,
+      cacheRead: 4_000,
+      cacheWrite: 700,
+    });
+    s.completeStep(M, "agent", null, "s1");
+    const p = activePlan(s.state());
+    expect(p?.steps[0]?.actualTokens).toBe(350);
+    // The steps can never add up to more than the spend the budget is measured against.
+    expect(planActualTokens(p ?? { steps: [] })).toBeLessThanOrEqual(budgetStatus(s.state()).used);
+    expect(totalTokens(s.state().usage)).toBe(budgetStatus(s.state()).used);
   });
 
   it("replays deterministically from the log and from a snapshot", () => {

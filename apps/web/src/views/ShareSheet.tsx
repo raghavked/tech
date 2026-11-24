@@ -12,6 +12,7 @@ import { useState } from "react";
 import { type HenosisClient, wsUrl } from "../client.js";
 import { copy } from "../copy.js";
 import { paths } from "../router.js";
+import { useDrawer } from "../stream/useDrawer.js";
 import { Avatar, copyText, ErrorLine, ICONS, Icon, Mark } from "../ui.js";
 
 const ROLES: Role[] = ["observer", "contributor", "driver", "owner"];
@@ -80,6 +81,7 @@ export function ShareSheet({
   const humans = Object.values(s.participants).filter((p) => p.actor.kind === "human");
   const iOwn = s.ownerId === me.id || s.participants[me.id]?.role === "owner";
   const roleWord = (id: string, role: string) => (s.driver === id ? "driving" : role);
+  const drawer = useDrawer(onClose);
   return (
     <>
       <button
@@ -88,7 +90,7 @@ export function ShareSheet({
         aria-label="Close share"
         onClick={onClose}
       />
-      <aside className="drawer" aria-label="Share">
+      <aside {...drawer} className="drawer" aria-label="Share">
         <div className="drawer-head">
           <span>Share</span>
           <button
@@ -188,7 +190,10 @@ function InviteSection({
   link: string;
 }) {
   const [who, setWho] = useState("");
-  const command = joinCommand(sessionId, who.trim() || "Invoice PDF", wsUrl());
+  // The agent's own name, apart from the person's above: the command carries a plain placeholder
+  // until one is typed, never a made-up name someone might paste.
+  const [agent, setAgent] = useState("");
+  const command = joinCommand(sessionId, agent.trim() || copy.invite.agentPlaceholder, wsUrl());
   return (
     <section className="group invite" aria-label={copy.invite.title}>
       <h3>{copy.invite.title}</h3>
@@ -216,13 +221,21 @@ function InviteSection({
           </p>
           <CopyButton text={link} />
           <p className="small faint">
-            {copy.invite.personFoot.replace("project page", "")}
-            <a href={paths.fleet(projectId)}>project page</a>.
+            {copy.invite.personFoot.before}
+            <a href={paths.fleet(projectId)}>{copy.invite.personFoot.link}</a>
+            {copy.invite.personFoot.after}
           </p>
         </div>
         <div className="box">
           <h4>{copy.invite.agent}</h4>
           <p className="small muted">{copy.invite.agentLine}</p>
+          <input
+            className="input sm"
+            aria-label={copy.invite.agentName}
+            placeholder={copy.invite.agentNameHint}
+            value={agent}
+            onChange={(e) => setAgent(e.target.value)}
+          />
           <pre className="brief code">{command}</pre>
           <CopyButton text={command} label={copy.invite.copyCommand} />
           <p className="small faint">{copy.invite.agentRule}</p>

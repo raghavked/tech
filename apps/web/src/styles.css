@@ -587,6 +587,26 @@ button.chip {
 .drawer .fileline .danger {
   color: var(--danger-ink);
 }
+/* the gap between the file count and Checkpoint: a spacer of its own, nothing drawn */
+.drawer .fileline .spacer {
+  flex: 1;
+}
+/* a branch name the kernel would refuse: said under the field it was typed in */
+.drawer .fork-error {
+  margin: -2px 0 0;
+}
+/* a drawer takes focus when it opens (Drawer.tsx useDrawer): the ring belongs to its controls,
+   so the panel keeps its own edge, corners and shadow in every frame */
+.shell .drawer:focus-visible {
+  outline: none;
+}
+.shell:not([data-frame="phone"]) .drawer:focus-visible {
+  border-radius: 0;
+}
+.shell[data-frame="full"] .drawer:focus-visible,
+.shell[data-frame="folded"] .drawer:focus-visible {
+  box-shadow: none;
+}
 .drawer .files {
   display: flex;
   flex-direction: column;
@@ -1030,6 +1050,12 @@ button.chip {
 .divider.decided .ic {
   color: var(--ok);
 }
+/* the command in a decided ask ("Approved: run node --test …"): mono, never literal backticks */
+.divider.decided code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
 /* the result line that took the buttons' place (and a ledger row's): one message, edited in place */
 .edited {
   font-style: italic;
@@ -1037,6 +1063,25 @@ button.chip {
 }
 .divider.decided .edited {
   flex: none;
+}
+/* on a phone the decided line takes two rows and no hairlines: the sentence across the column,
+   then the check, "(edited)" and the seal under it; one row there squeezed the sentence to a
+   few letters a line and pushed the seal off the edge */
+@media (max-width: 480px) {
+  .divider.decided {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 10px;
+  }
+  .divider.decided::before,
+  .divider.decided::after {
+    content: none;
+  }
+  .divider.decided > span:not(.edited):not(.seal) {
+    order: -1;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
 }
 .divider.danger {
   color: var(--danger-ink);
@@ -1238,13 +1283,14 @@ button.chip {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-wrap .plan-waits {
-  width: min(var(--col), 100%);
-  margin: 0 auto 6px;
+/* "The plan waits for ratings": a row of the composer card, on the card's own ground. Above the
+   card the wrap fades to nothing, so a line there was drawn over the stream's own text. */
+.composer .plan-waits {
+  margin: 0;
   display: flex;
-  justify-content: center;
   align-items: center;
   gap: 8px;
+  line-height: 18px;
 }
 .composer .field {
   position: relative;
@@ -1299,6 +1345,16 @@ button.chip {
 }
 .composer .bar .mode.typing::before {
   background: var(--ink-3);
+}
+/* a phone has no keys to print: without the "Keys live" chip the bar fits its width, so the
+   "steer · goal" chip stays on one line and the send button stays inside the card */
+.composer .bar .how {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .composer .bar .mode {
+    display: none;
+  }
 }
 .composer.readonly textarea {
   color: var(--ink-3);
@@ -2508,12 +2564,48 @@ fieldset.seg {
   grid-column: 1 / -1;
 }
 @media (max-width: 480px) {
+  /* a phone rates the same plan: the risk class and the estimate drop to a second line under
+     the step's title, never out of the row; what the step used keeps the right edge */
   .plan .pstep {
-    grid-template-columns: 22px 1fr auto;
+    grid-template-columns: 22px auto 1fr auto;
+    grid-template-areas:
+      "n t t used"
+      ". risk est est";
+    column-gap: 10px;
+    row-gap: 4px;
   }
-  .plan .pstep .est,
+  .plan .pstep .n {
+    grid-area: n;
+    align-self: start;
+  }
+  .plan .pstep .t {
+    grid-area: t;
+  }
+  .plan .pstep .used {
+    grid-area: used;
+    align-self: start;
+    min-width: 0;
+  }
   .plan .pstep .risk {
-    display: none;
+    grid-area: risk;
+  }
+  .plan .pstep .est {
+    grid-area: est;
+    min-width: 0;
+    text-align: left;
+  }
+  /* the head keeps one line for the title and the status; when it was proposed goes under */
+  .plan .head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .plan .head .status {
+    order: 1;
+    margin-left: auto;
+  }
+  .plan .head .faint {
+    order: 2;
+    flex-basis: 100%;
   }
   .plan .totals {
     grid-template-columns: 1fr auto;
@@ -2696,6 +2788,11 @@ a.btn:hover {
 .meter.pinned .pop,
 .meter.open .pop {
   display: flex;
+}
+/* Escape put the breakdown away: it stays away until the pointer and the focus have left */
+.meter.shut:hover .pop,
+.meter.shut:focus-within .pop {
+  display: none;
 }
 .meter.open .pop {
   position: static;
@@ -11626,6 +11723,10 @@ a.btn:hover {
   color: var(--apricot);
   box-sizing: border-box;
 }
+/* the agent's own name for the join command: the box's width, as the command under it */
+.invite-boxes .box .input {
+  align-self: stretch;
+}
 
 /* ============================================================================================
    L3 · the phone (design/henosis SCREENS.md §21, BACKLOG.md L3): one frame, one sheet, one
@@ -12090,7 +12191,9 @@ a.btn:hover {
     flex-direction: column;
     gap: 12px;
   }
-  .grow {
+  /* the gate card is an <article>; a bare `.grow` is the flex utility (a spacer, a field) and
+     must not become a bordered card in a drawer on a phone */
+  article.grow {
     position: relative;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -12102,7 +12205,7 @@ a.btn:hover {
     gap: 9px;
     overflow: hidden;
   }
-  .grow::before {
+  article.grow::before {
     content: "";
     position: absolute;
     left: 0;
@@ -12693,7 +12796,9 @@ a.btn:hover {
     flex-direction: column;
     gap: 12px;
   }
-  .grow {
+  /* the gate card is an <article>; a bare `.grow` is the flex utility (a spacer, a field) and
+     must not become a bordered card in a drawer on a phone */
+  article.grow {
     position: relative;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -12705,7 +12810,7 @@ a.btn:hover {
     gap: 9px;
     overflow: hidden;
   }
-  .grow::before {
+  article.grow::before {
     content: "";
     position: absolute;
     left: 0;

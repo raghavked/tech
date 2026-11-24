@@ -5,7 +5,14 @@
  * every tool call above `read` is refused. The plan is the budget: each step records the
  * tokens it actually took, so the estimate and the spend sit side by side.
  */
-import type { PlanStatus, RiskClass, SessionPolicy, ToolCall, Usage } from "@henosis/protocol";
+import {
+  type PlanStatus,
+  type RiskClass,
+  type SessionPolicy,
+  type ToolCall,
+  type Usage,
+  usageTotal,
+} from "@henosis/protocol";
 import type { SessionState } from "./state.js";
 
 export interface PlanStepRecord {
@@ -15,9 +22,9 @@ export interface PlanStepRecord {
   estTokens: number;
   risk: RiskClass;
   status: "pending" | "running" | "done";
-  /** Tokens the session spent between this step starting and completing. */
+  /** Tokens the session spent between this step starting and completing (input plus output). */
   actualTokens: number;
-  /** The session's token total when the step started; the completion computes actuals from it. */
+  /** The session's `totalTokens` when the step started; the completion computes actuals from it. */
   startedTokens: number;
   startedTurn: number | null;
   note: string;
@@ -50,8 +57,13 @@ export interface PlanRecord {
 /** The tool result the model reads when it acts before the plan is approved. */
 export const PLAN_NOT_APPROVED = "the plan is not approved yet; wait or revise";
 
+/**
+ * What a plan step and the budget count: input plus output (`usageTotal`). Cache reads and
+ * writes are reported beside it and never counted, so a plan's steps cannot add up to more than
+ * the spend the token chip shows against the same budget.
+ */
 export function totalTokens(u: Usage): number {
-  return u.input + u.output + u.cacheRead + u.cacheWrite;
+  return usageTotal(u);
 }
 
 /** How many people rated the plan and what they averaged (0 when nobody has). */

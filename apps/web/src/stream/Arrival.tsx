@@ -13,6 +13,7 @@ import { clockOf } from "../reconnect.js";
 import { Avatar, ICONS, Icon, Mark, Status, toast } from "../ui.js";
 import { focusSoon } from "../useShortcuts.js";
 import { arrivalFacts, circleOf, recordedWelcome, welcomeInputFromSession } from "../welcome.js";
+import { useDrawer } from "./useDrawer.js";
 
 /** The owner's "is in" toast shows once per session per page load. */
 const welcomedOwners = new Set<string>();
@@ -31,7 +32,11 @@ export function ArrivalCard({
   rows: SessionRow[];
   mine: SessionRow | null;
   projectId: string;
-  /** When the session was created (the first event's clock), for the join line and the foot. */
+  /**
+   * When this browser saw the session begin, as a wall clock (stream/clock.ts `arrivalOf`), for
+   * the join line and the foot; null when it only holds the beginning as history. Never an
+   * event's `ts`: the log keeps a logical counter, not the time of day.
+   */
   at: number | null;
   /** The viewer: the owner is told who holds the gate the moment the agent is in. */
   me: Actor;
@@ -244,6 +249,7 @@ export function ToldDrawer({
   );
   const recorded = recordedWelcome(mine?.briefs);
   const ownerName = s.ownerId ? (s.participants[s.ownerId]?.actor.name ?? s.ownerId) : "nobody";
+  const drawer = useDrawer(onClose);
   return (
     <>
       <button
@@ -252,7 +258,7 @@ export function ToldDrawer({
         aria-label={copy.told.close}
         onClick={onClose}
       />
-      <aside className="drawer told" aria-label={copy.told.title(title)}>
+      <aside {...drawer} className="drawer told" aria-label={copy.told.title(title)}>
         <div className="drawer-head">
           <span>{copy.told.title(title)}</span>
           <button

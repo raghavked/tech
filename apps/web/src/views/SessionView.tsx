@@ -20,6 +20,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -49,9 +50,9 @@ import type { ShortcutHandlers } from "../shortcuts.js";
 import { ArrivalCard, ToldDrawer } from "../stream/Arrival.js";
 import { describeCall } from "../stream/blocks.js";
 import { Composer } from "../stream/Composer.js";
-import { rememberArrival } from "../stream/clock.js";
+import { arrivalOf, rememberArrival } from "../stream/clock.js";
 import { Drawer, type Face } from "../stream/Drawer.js";
-import { Stream } from "../stream/Message.js";
+import { Stream, type StreamHandle } from "../stream/Message.js";
 import { TokenMeter } from "../stream/TokenMeter.js";
 import { finishTour, Tour, tourPending, tourStepsFor } from "../tour.js";
 import {
@@ -132,8 +133,12 @@ export function SessionView({
     join();
     return () => client.disconnect();
   }, [client, join]);
-  // Hook point (error-boundary-toasts): server errors and a lost socket as quiet toasts.
-  useConnectionToasts(snap.connected, snap.errors);
+  // Hook point (error-boundary-toasts): server errors and a lost socket as quiet toasts. The
+  // server sends the kernel's own words; a person reads them as a sentence (copy.refusal).
+  const refusals = useMemo(() => snap.errors.map(copy.refusal.say), [snap.errors]);
+  useConnectionToasts(snap.connected, refusals);
+  // In a drawer or the compare view a refusal stays only while it is news (useRecentRefusals).
+  const errors = useRecentRefusals(refusals, client, actor.id);
   const offline = useOffline(snap.connected);
   const netOnline = useOnline();
 
@@ -213,10 +218,11 @@ export function SessionView({
   );
 
   // What this browser last saw of the session (only the time, the status and the turn), for
-  // the server-down page's "What it last saw · 14:02".
+  // the server-down page's "What it last saw · 14:02". The time is this browser's own clock
+  // (useHeardAt): an event's `ts` is the log's logical counter and would print as 00:00.
   const seenStatus = snap.state?.status ?? null;
   const seenTurn = snap.state?.turn ?? 0;
-  const seenAt = snap.events.at(-1)?.ts ?? null;
+  const seenAt = useHeardAt(snap.events.at(-1)?.id ?? null);
   useEffect(() => {
     if (!seenStatus || !seenAt) return;
     rememberLastSeen(projectId, sessionId, { at: seenAt, status: seenStatus, turn: seenTurn });
@@ -279,6 +285,9 @@ export function SessionView({
   // replay-scrubber: `viewSeq` is the seq being looked at, null for now; a pure client-side fold.
   const [viewSeq, setViewSeq] = useState<number | null>(null);
   const [scrubber, setScrubber] = useState(false);
+  // The stream's handle: the strip's chip asks it for the approval that waits (GateChip).
+  const stream = useRef<StreamHandle>(null);
+  const toApproval = useCallback((id: string) => stream.current?.toApproval(id) ?? false, []);
   const view = useReplay(snap.events, s, viewSeq);
   const past = viewSeq !== null;
   // presence join: whoever just came online wears the ripple for a second.
@@ -295,7 +304,8 @@ export function SessionView({
     return (
       <Shell ctx={ctx} title={shownTitle}>
         <div className="column">
-          <ErrorLine errors={snap.errors} />
+          {/* why the join did not happen stays said: it is the page's only explanation */}
+          <ErrorLine errors={refusals} />
           {offline ? (
             // Server down takes the page: the only state that takes the mark's centre away.
             <ServerGone
@@ -399,6 +409,10 @@ export function SessionView({
   // The phone's top block (mobile-session): the subtitle's status word, the Team button carrying
   // the "with Bo" pill, and the strip with the tokens, the crew and the gate's survival chip.
   const spent = usageTotal(s.usage);
+  // When this browser saw the session begin: a wall clock for a session it watched start, null
+  // for one it holds as history (the log's `ts` is a counter and never a time of day).
+  const first = snap.events[0];
+  const startedAt = first ? arrivalOf(first.id) : null;
   const budget = s.policy.tokenBudget;
   const spentPct = budget ? Math.min(100, Math.round((spent / budget) * 100)) : 0;
 
@@ -422,6 +436,7 @@ export function SessionView({
             live={running}
             session={shownTitle}
             turn={s.turn}
+            onDetails={() => setPanel("details")}
           />
           {planWaits && <span className="pill planning">{copy.plan.planning}</span>}
         </>
@@ -438,13 +453,13 @@ export function SessionView({
       right={
         <>
           {/* presence dims to 45 % with "as of HH:MM" while the socket is down: we no longer know who is here */}
-          {!snap.connected && <AsOf ts={snap.events.at(-1)?.ts} />}
+          {!snap.connected && <AsOf ts={seenAt} />}
           <fieldset
             className={`stack${snap.connected ? "" : " stale"}`}
             aria-label={copy.session.presentSummary(presenceSummary(snap.presence, s.driver))}
             title={
               presenceSummary(snap.presence, s.driver) +
-              (snap.connected ? "" : copy.session.asOf(clockOf(snap.events.at(-1)?.ts)))
+              (snap.connected ? "" : copy.session.asOf(clockOf(seenAt)))
             }
           >
             {online.slice(0, 4).map((p) => (
@@ -527,12 +542,12 @@ export function SessionView({
                 {mine?.crew && <span className="crew serif">{mine.crew}</span>}
               </>
             )}
-            <GateChip count={pendingApprovals.length} id={waiting?.id} />
+            <GateChip count={pendingApprovals.length} id={waiting?.id} onFind={toApproval} />
           </div>
           <ReconnectLine
             reconnecting={snap.reconnecting}
             retry={snap.retry}
-            asOf={snap.events.at(-1)?.ts}
+            asOf={seenAt}
             onTryNow={() => client.reconnectNow()}
           />
           {!comparing && (
@@ -555,7 +570,7 @@ export function SessionView({
             me={actor}
             client={client}
             projectId={projectId}
-            errors={snap.errors}
+            errors={errors}
             onClose={() => setPanel(null)}
             onExport={openExport}
           />
@@ -581,7 +596,7 @@ export function SessionView({
             orgId={ref.orgId}
             teamId={ref.teamId}
             projectId={projectId}
-            at={snap.events[0]?.ts ?? null}
+            at={startedAt}
             me={actor}
             onClose={() => setPanel(null)}
           />
@@ -600,7 +615,7 @@ export function SessionView({
             orgId={ref.orgId}
             teamId={ref.teamId}
             brief={snap.brief}
-            errors={snap.errors}
+            errors={errors}
             onCompare={(b) => {
               setCompare(b);
               if (phone) setPanel(null);
@@ -627,7 +642,7 @@ export function SessionView({
           other={comparing}
           onOther={setCompare}
           onClose={() => setCompare(null)}
-          errors={snap.errors}
+          errors={errors}
         />
       ) : panel === "export" && paper ? (
         <PaperView model={paper} door={exp.door} s={s} />
@@ -635,6 +650,7 @@ export function SessionView({
         <>
           <div className={past ? "past" : undefined}>
             <Stream
+              handle={stream}
               events={view.events}
               s={view.state ?? s}
               me={actor}
@@ -649,7 +665,7 @@ export function SessionView({
                     rows={rows.data ?? []}
                     mine={mine}
                     projectId={projectId}
-                    at={snap.events[0]?.ts ?? null}
+                    at={startedAt}
                     me={actor}
                     onTold={() => setPanel("told")}
                   />
@@ -693,11 +709,58 @@ function liveStepOf(s: SessionState): string | null {
 }
 
 /**
- * The gate's survival rule: once the pending approval has scrolled out of view (or the windowed
- * stream has unmounted it), a chip in the strip under the top row says how many wait and taps
- * back to it.
+ * When the newest event this browser holds reached it, on this browser's own clock: the arrival
+ * of a live event (stream/clock.ts), or the moment the history came in. The log's `ts` is a
+ * logical counter (0, 1, 2…) and reads as the epoch, so "the stream is as of 14:02", the stamp
+ * beside the presence stack and "What it last saw" all take this instead.
  */
-function GateChip({ count, id }: { count: number; id: string | undefined }) {
+function useHeardAt(lastEventId: string | null): number | null {
+  const [at, setAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (lastEventId) setAt(arrivalOf(lastEventId) ?? Date.now());
+  }, [lastEventId]);
+  return at;
+}
+
+/** How long a refusal stays said in a drawer or the compare view when nothing answers it. */
+const REFUSAL_MS = 8_000;
+
+/**
+ * The refusals worth showing beside the work: the server's errors while they are news. They go
+ * when this person's next act lands in the log (it answers the refusal) or after `REFUSAL_MS`,
+ * so an old "no" never sits at the top of Details through everything that followed.
+ */
+function useRecentRefusals(refusals: string[], client: HenosisClient, meId: string): string[] {
+  const [shown, setShown] = useState<string[]>([]);
+  useEffect(() => {
+    setShown(refusals);
+    if (refusals.length === 0) return;
+    const t = setTimeout(() => setShown([]), REFUSAL_MS);
+    return () => clearTimeout(t);
+  }, [refusals]);
+  useEffect(() => {
+    return client.onLiveEvent((e) => {
+      if (e.actor === meId) setShown([]);
+    });
+  }, [client, meId]);
+  return shown;
+}
+
+/**
+ * The gate's survival rule: once the pending approval has scrolled out of view (or the windowed
+ * stream has unmounted it), a chip in the strip under the top row says how many wait, taps back
+ * to it wherever it is in the log, and lands the keyboard on it.
+ */
+function GateChip({
+  count,
+  id,
+  onFind,
+}: {
+  count: number;
+  id: string | undefined;
+  /** Scroll the stream to the approval's row when it is outside the window (no element yet). */
+  onFind: (approvalId: string) => boolean;
+}) {
   const [away, setAway] = useState(false);
   useEffect(() => {
     if (!id) return;
@@ -734,12 +797,32 @@ function GateChip({ count, id }: { count: number; id: string | undefined }) {
   }, [id]);
   if (!id || count === 0 || !away) return null;
   const back = () => {
-    const el = document.querySelector<HTMLElement>(`[data-approval="${CSS.escape(id)}"]`);
-    if (el) el.scrollIntoView({ block: "center" });
-    else {
-      const scroller = document.querySelector(".scroll");
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    const find = () => document.querySelector<HTMLElement>(`[data-approval="${CSS.escape(id)}"]`);
+    // Into the middle of the view with focus on the notice, so the dial, Approve and the 1–5
+    // keys are the next thing a keyboard reaches (the chip itself goes once the gate shows).
+    const land = (el: HTMLElement) => {
+      el.scrollIntoView({ block: "center" });
+      el.focus({ preventScroll: true });
+    };
+    const mounted = find();
+    if (mounted) {
+      land(mounted);
+      return;
     }
+    // Outside the stream's window the row has no element. The list scrolls to where its layout
+    // puts the row; it mounts over the next frames, is measured, and is then centred for good.
+    if (!onFind(id)) return;
+    let waited = 0;
+    let landed = 0;
+    const settle = () => {
+      const el = find();
+      if (el) {
+        land(el);
+        landed += 1;
+      } else waited += 1;
+      if (landed < 3 && waited < 60) requestAnimationFrame(settle);
+    };
+    requestAnimationFrame(settle);
   };
   return (
     <button type="button" className="chip gatechip" onClick={back}>

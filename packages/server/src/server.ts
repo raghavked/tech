@@ -441,11 +441,17 @@ export class HenosisServer {
             isDriver: st.driver === pp.actor.id,
             kind: pp.actor.kind,
           }));
+        // A turn that ends after the team denied one of its steps is told as stopped, not finished.
+        const turn = e.kind === "agent.turn.ended" ? e.payload.turn : null;
+        const denied =
+          turn !== null &&
+          Object.values(st.approvals).some((a) => a.status === "denied" && a.turn === turn);
         this.notifier.onSessionEvent(projectId, sessionId, e, participants, st.policy, {
           title: st.title,
           ownerId: st.ownerId,
           projectName: host.state().name || ref.name,
           titleOf: (id) => host.state().sessions[id]?.title ?? null,
+          denied,
         });
         if (e.kind === "agent.model.completed" && e.payload.usage)
           this.usageDays.record(st.ownerId ?? "unknown", e.payload.usage);

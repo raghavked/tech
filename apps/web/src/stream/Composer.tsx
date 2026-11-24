@@ -121,12 +121,6 @@ export function Composer({
             );
   return (
     <div className="composer-wrap">
-      {planWaits && !past && (
-        <p className="plan-waits small muted" role="status">
-          <i className="dot awaiting xs" aria-hidden="true" />
-          {copy.composer.planWaits}
-        </p>
-      )}
       <p className="composing small faint" aria-live="polite">
         {writing ?? ""}
       </p>
@@ -146,6 +140,14 @@ export function Composer({
           agentName={agentName}
           frozen={past}
         />
+        {/* Inside the card, on its own row and its solid ground: above the card the wrap fades
+            to nothing, and a line there is drawn over whatever the stream scrolls under it. */}
+        {planWaits && !past && (
+          <p className="plan-waits small muted" role="status">
+            <i className="dot awaiting xs" aria-hidden="true" />
+            {copy.composer.planWaits}
+          </p>
+        )}
         <div className="field">
           <textarea
             ref={ta}

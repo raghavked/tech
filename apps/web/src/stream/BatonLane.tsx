@@ -12,8 +12,8 @@
  * `handoff.accept` and `handoff.decline`, and the ring moves when the event comes back. Calm
  * and reduced motion keep every end state and skip the travel (styles/baton-handoff.css).
  */
-import type { SessionState } from "@henosis/kernel";
-import type { Actor, PresenceEntry } from "@henosis/protocol";
+import { rankOf, type SessionState } from "@henosis/kernel";
+import { type Actor, type PresenceEntry, ROLE_RANK } from "@henosis/protocol";
 import {
   type CSSProperties,
   memo,
@@ -112,6 +112,28 @@ interface Pass {
 }
 const REST: Pass = { id: null, step: "rest", since: null, home: null };
 
+/**
+ * Clients that asked for the baton back. The kernel lets an owner offer the baton to anyone,
+ * themselves included, so taking it back is an offer to oneself that the lane accepts the moment
+ * it lands; only the tab that asked answers, so two tabs never accept the same offer twice.
+ */
+const taking = new WeakSet<HenosisClient>();
+
+/** An owner takes the baton back: from a driver who left, or one who is still here. */
+export function takeBaton(client: HenosisClient, meId: string): void {
+  taking.add(client);
+  client.send({ type: "handoff.request", to: meId });
+}
+
+/** Whether this person may take the baton back: an owner who is not driving, with no offer in the air. */
+export function mayTakeBaton(s: SessionState, meId: string): boolean {
+  return (
+    s.driver !== meId &&
+    rankOf(s, meId) >= ROLE_RANK.owner &&
+    !Object.values(s.handoffs).some((h) => h.status === "pending")
+  );
+}
+
 /** A name inside a copy sentence, marked so it can be set in the serif. */
 const mark = (name: string) => `\u0001${name}\u0001`;
 function rich(sentence: string): ReactNode {
@@ -156,6 +178,13 @@ export const BatonLane = memo(function BatonLane({
     pendings.find((h) => h.to === me.id) ?? pendings.find((h) => h.from === me.id) ?? pendings[0];
   const pendingId = pending?.id ?? null;
   const pendingForMe = pending?.to === me.id;
+  // Taking it back is an offer to oneself (`takeBaton`): answered here, once, as it lands.
+  const ownTake = pending && pending.from === me.id && pending.to === me.id ? pending.id : null;
+  useEffect(() => {
+    if (!ownTake || !taking.has(client)) return;
+    taking.delete(client);
+    client.send({ type: "handoff.accept", handoffId: ownTake });
+  }, [ownTake, client]);
 
   const [pass, setPass] = useState<Pass>(() =>
     pendingId ? { id: pendingId, step: "offered", since: null, home: s.driver } : REST,
@@ -168,9 +197,11 @@ export const BatonLane = memo(function BatonLane({
   // What the polite region says when an offer starts and when one is declined.
   const offerSaid = !pending
     ? ""
-    : pendingForMe
-      ? copy.stream.offeredYou(name(pending.from))
-      : copy.composer.baton.offersTo(name(pending.from), name(pending.to));
+    : ownTake
+      ? copy.composer.baton.taking
+      : pendingForMe
+        ? copy.stream.offeredYou(name(pending.from))
+        : copy.composer.baton.offersTo(name(pending.from), name(pending.to));
   const declineSaid = tracked
     ? copy.composer.baton.saidDeclined(name(tracked.to), s.driver ? name(s.driver) : null)
     : "";
@@ -291,11 +322,16 @@ export const BatonLane = memo(function BatonLane({
   const settled = SETTLED.includes(pass.step);
   const iDrive = s.driver === me.id;
   const mayHandOff =
-    !frozen && settled && !pending && (iDrive || s.participants[me.id]?.role === "owner");
+    !frozen && settled && !pending && (iDrive || rankOf(s, me.id) >= ROLE_RANK.owner);
   const canTake = (id: string) => mayHandOff && id !== me.id && id !== s.driver && online.has(id);
   const someoneToTake = seats.some(canTake);
+  // An owner who is not driving may take it back from their own seat (`takeBaton`).
+  const canTakeBack = mayHandOff && !iDrive && seats.includes(me.id);
+  const driverAway = s.driver !== null && !online.has(s.driver);
 
-  const open = online.size > 1 || pendingForMe || pass.step !== "rest";
+  // Alone, the lane stays folded, unless the baton sits with someone who left and can be taken.
+  const open =
+    online.size > 1 || pendingForMe || pass.step !== "rest" || (canTakeBack && driverAway);
   const talking = pass.step !== "rest";
 
   // ---- the wait clock: only for an offer that reached this client live ----
@@ -315,7 +351,9 @@ export const BatonLane = memo(function BatonLane({
   if (tracked) {
     const from = who(tracked.from);
     const to = who(tracked.to);
-    if (pass.step === "lift" || pass.step === "roll")
+    if (from === null && to === null && WAITING.includes(pass.step))
+      sentence = copy.composer.baton.taking;
+    else if (pass.step === "lift" || pass.step === "roll")
       sentence = rich(copy.composer.baton.handingOff(from));
     else if (pass.step === "offered")
       sentence = rich(
@@ -414,7 +452,12 @@ export const BatonLane = memo(function BatonLane({
               {seats.map((id, i) => {
                 const mine = id === me.id;
                 const person = name(id);
-                const handOff = canTake(id) ? copy.composer.baton.handOffTo(person) : null;
+                const takeBack = mine && canTakeBack;
+                const handOff = takeBack
+                  ? copy.composer.baton.takeBack
+                  : canTake(id)
+                    ? copy.composer.baton.handOffTo(person)
+                    : null;
                 const inner = (
                   <>
                     <Avatar
@@ -431,7 +474,7 @@ export const BatonLane = memo(function BatonLane({
                       </span>
                       {handOff && (
                         <span className="verb" aria-hidden="true">
-                          {copy.details.handOff}
+                          {takeBack ? copy.composer.baton.takeVerb : copy.details.handOff}
                         </span>
                       )}
                     </span>
@@ -445,7 +488,11 @@ export const BatonLane = memo(function BatonLane({
                     key={id}
                     style={at}
                     aria-label={handOff}
-                    onClick={() => client.send({ type: "handoff.request", to: id })}
+                    onClick={() =>
+                      takeBack
+                        ? takeBaton(client, me.id)
+                        : client.send({ type: "handoff.request", to: id })
+                    }
                   >
                     {inner}
                   </button>
@@ -480,7 +527,11 @@ export const BatonLane = memo(function BatonLane({
               </div>
               <p className="baton-rest">
                 <span>{rich(atRest)}</span>
-                {someoneToTake && <span className="pick">{copy.composer.baton.pick}</span>}
+                {canTakeBack ? (
+                  <span className="pick">{copy.composer.baton.takeHint}</span>
+                ) : (
+                  someoneToTake && <span className="pick">{copy.composer.baton.pick}</span>
+                )}
               </p>
             </div>
             <div className={`baton-fold line${talking ? " open" : ""}`} inert={!talking}>

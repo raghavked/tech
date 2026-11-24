@@ -35,6 +35,12 @@
   font-size: 11.5px; /* ids, hashes, counts: one size smaller than the sentence they sit in */
   color: inherit;
 }
+/* a command inside a sentence ("run node --test …"): mono, a size under the words around it */
+.paper code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  color: inherit;
+}
 .paper .muted {
   color: var(--paper-ink-2);
 }

@@ -8,18 +8,32 @@
  */
 import { isRatingsRule, ruleFor, type SessionState } from "@henosis/kernel";
 import type { Actor, SessionEvent } from "@henosis/protocol";
-import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type { HenosisClient } from "../client.js";
 import { copy } from "../copy.js";
 import type { TurnMark } from "../replay.js";
 import { Avatar, ICONS, Icon, Mark } from "../ui.js";
 import { ApprovalNotice } from "./ApprovalNotice.js";
-import { type Block, estimateHeight, type Step } from "./blocks.js";
+import { type Block, estimateHeight, type Step, stepLine } from "./blocks.js";
 import { isFresh, timeOf } from "./clock.js";
 import { PlanCard } from "./PlanCard.js";
 import { Seal } from "./Seal.js";
 import { useBlocks } from "./useBlocks.js";
-import { VirtualList } from "./VirtualList.js";
+import { VirtualList, type VirtualListHandle } from "./VirtualList.js";
+
+export interface StreamHandle {
+  /** Scroll the stream to an approval's row, mounted or not. False when the stream has no such row. */
+  toApproval: (approvalId: string) => boolean;
+}
 
 /** A padlock on the 16-grid for the step held at a release gate (not in ICONS: the set is shared). */
 const LOCK = "M3.5 7.5h9v6h-9zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2";
@@ -47,7 +61,10 @@ export function Stream({
   past = null,
   lit = null,
   arrival = null,
+  handle,
 }: {
+  /** Filled with the stream's handle: the top row's chip brings a waiting approval into view. */
+  handle?: RefObject<StreamHandle | null> | undefined;
   events: SessionEvent[];
   s: SessionState;
   me: Actor;
@@ -62,6 +79,18 @@ export function Stream({
   arrival?: ReactNode;
 }) {
   const { blocks, version } = useBlocks(events, s, me.id);
+  // The approval's row may be outside the window (unmounted), so the list scrolls to its key.
+  const list = useRef<VirtualListHandle>(null);
+  useImperativeHandle(
+    handle,
+    () => ({
+      toApproval: (approvalId) => {
+        const row = blocks.find((b) => b.kind === "approval" && b.approvalId === approvalId);
+        return row ? (list.current?.scrollToKey(row.id) ?? false) : false;
+      },
+    }),
+    [blocks],
+  );
   // Which tool steps are expanded lives here, so a row keeps it when it is unmounted off-screen.
   const [openSteps, setOpenSteps] = useState<ReadonlySet<string>>(() => new Set());
   const toggleStep = useCallback(
@@ -135,6 +164,7 @@ export function Stream({
       {arrival}
       {blocks.length === 0 && !arrival && <p className="muted stream-empty">{copy.stream.empty}</p>}
       <VirtualList
+        handle={list}
         items={blocks}
         version={version}
         keyOf={blockKey}
@@ -317,7 +347,8 @@ export function StepLine({
   open: boolean;
   onToggle: (id: string) => void;
 }) {
-  const line = state === "done" || state === "fail" ? step.done : step.doing;
+  // A step that was denied, refused or failed never reads as done: "Deploy to production · denied".
+  const line = state === "done" || state === "fail" ? stepLine(step) : step.doing;
   const held = state === "held" || state === "gate";
   const result =
     state === "live"

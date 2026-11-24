@@ -133,6 +133,8 @@ export interface SessionMeta {
   projectName?: string;
   /** The title of another session of the project, for a notice that names it. */
   titleOf?: (sessionId: string) => string | null;
+  /** With `agent.turn.ended`: an approval asked for in that turn was denied by the team. */
+  denied?: boolean;
 }
 
 /** How many devices one person may subscribe; the oldest goes when one more arrives. */
@@ -398,7 +400,19 @@ export class Notifier {
         break;
       case "agent.turn.ended": {
         const summary = e.payload.summary;
-        if (e.payload.reason === "done" && summary.startsWith("DONE")) {
+        if (e.payload.reason === "done" && summary.startsWith("DONE") && meta.denied) {
+          // The turn ran to its end, but on the team's denial: it stopped, it did not finish.
+          for (const p of deciders)
+            this.notify(p.id, {
+              kind: "blocked",
+              who: agentName,
+              verb: "stopped:",
+              what: finishedWhat(summary),
+              body: `${where} · the team denied a step`,
+              link,
+              tag: `stopped:${sessionId}:${e.payload.turn}`,
+            });
+        } else if (e.payload.reason === "done" && summary.startsWith("DONE")) {
           for (const p of deciders)
             this.notify(p.id, {
               kind: "done",

@@ -119,4 +119,51 @@ describe("notifications", () => {
     expect(other.tag).toBe("done:henosis://p/default/s/s1");
     expect(server.notifier.list("dee")).toHaveLength(2);
   });
+
+  it("says a finished turn as one sentence, and never calls a denied one finished", () => {
+    const people = [
+      { id: "eve", name: "Eve", role: "owner", isDriver: true, kind: "human" },
+      { id: "agent", name: "s9 agent", role: "contributor", isDriver: false, kind: "agent" },
+    ];
+    const ended = (turn: number, summary: string) =>
+      ({
+        id: `e${turn}`,
+        prev: null,
+        seq: turn,
+        branch: "main",
+        ts: turn,
+        actor: "agent",
+        kind: "agent.turn.ended",
+        payload: { turn, reason: "done", summary },
+      }) as const;
+    const meta = { title: "Doubler", ownerId: "eve" };
+    // The model's own "Done:" and full stop are not said twice.
+    server.notifier.onSessionEvent(
+      "default",
+      "s9",
+      ended(1, "DONE Done: plan doubler, module, tests doubler complete."),
+      people,
+      undefined,
+      meta,
+    );
+    const done = server.notifier.list("eve").find((n) => n.tag === "done:s9:1");
+    expect(done?.kind).toBe("done");
+    expect(done?.title).toBe("Eve's agent finished plan doubler, module, tests doubler complete.");
+    // A turn that ended on the team's denial is not a success: no "finished", no check.
+    server.notifier.onSessionEvent(
+      "default",
+      "s9",
+      ended(2, "DONE Deployment was denied by the team; not retrying."),
+      people,
+      undefined,
+      { ...meta, denied: true },
+    );
+    const denied = server.notifier.list("eve").find((n) => n.tag === "stopped:s9:2");
+    expect(denied?.kind).toBe("blocked");
+    expect(denied?.title).toBe(
+      "Eve's agent stopped: Deployment was denied by the team; not retrying.",
+    );
+    expect(denied?.title).not.toMatch(/finished|\.\./);
+    expect(denied?.body).toBe("Doubler · the team denied a step");
+  });
 });

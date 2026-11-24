@@ -21,7 +21,7 @@ import {
 } from "@henosis/kernel";
 import type { ApprovalRule, SessionEvent, ToolCall } from "@henosis/protocol";
 import { average, copy } from "./copy.js";
-import { type Block, blocksOf, describeCall, resultOf } from "./stream/blocks.js";
+import { type Block, blocksOf, describeCall, resultOf, stepLine } from "./stream/blocks.js";
 
 export type Door = "session" | "audit" | "markdown";
 
@@ -42,6 +42,20 @@ const KEYED =
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/g;
 const PREFIXED = /\b(?:sk|ghp|gho|ghs|xox[abp]|AKIA)[-_][A-Za-z0-9\-_]{8,}/g;
 
+/** A value written bare: a number, a boolean or null. */
+const BARE = /^(?:-?\d+(?:\.\d+)?|true|false|null)$/;
+
+/**
+ * A keyed value that is a figure, not a secret: a token count (`"estTokens":600`,
+ * `max_tokens=4096`) or a flag (`"secret":false`). A plan's estimates are the common case, and
+ * paper must not say "2 masked" for a session that carried no secret. A number under any other
+ * secret key (`password=123456`, `csrf_token=839201`) is still masked.
+ */
+function isFigure(key: string, value: string): boolean {
+  if (!BARE.test(value)) return false;
+  return /tokens$/i.test(key) || !/\d/.test(value);
+}
+
 /**
  * Masks what looks like a secret: a keyed value (`STRIPE_KEY=…`, `"token": "…"`), a bearer
  * token, a vendor-prefixed key. Returns the text and how many were masked. The runner does not
@@ -50,10 +64,14 @@ const PREFIXED = /\b(?:sk|ghp|gho|ghs|xox[abp]|AKIA)[-_][A-Za-z0-9\-_]{8,}/g;
 export function maskSecrets(text: string): { text: string; masked: number } {
   let masked = 0;
   const out = text
-    .replace(KEYED, (_m, q1: string, key: string, q2: string, sep: string) => {
-      masked += 1;
-      return `${q1}${key}${q2}${sep}${MASK}`;
-    })
+    .replace(
+      KEYED,
+      (m: string, q1: string, key: string, q2: string, sep: string, value: string) => {
+        if (isFigure(key, value)) return m;
+        masked += 1;
+        return `${q1}${key}${q2}${sep}${MASK}`;
+      },
+    )
     .replace(BEARER, (_m, pre: string) => {
       masked += 1;
       return `${pre}${MASK}`;
@@ -685,7 +703,8 @@ function paperRowsOf(
     case "agent": {
       let masked = 0;
       const steps: PaperStep[] = b.steps.map((st) => {
-        const text = maskSecrets(st.done);
+        // Paper says what happened too: a denied deploy prints "Deploy to production · denied".
+        const text = maskSecrets(stepLine(st));
         const args = maskSecrets(st.args);
         const m = Math.max(text.masked, args.masked) + maskSecrets(st.output).masked;
         masked += m;

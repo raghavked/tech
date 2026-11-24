@@ -22,7 +22,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api, type SessionRow, useFetch } from "../api.js";
 import { ratingProgress } from "../approvalsQueue.js";
 import type { HenosisClient } from "../client.js";
-import { average, copy } from "../copy.js";
+import { average, copy, status as statusWords } from "../copy.js";
 import { EmptyState } from "../empty.js";
 import { isComposing, PRESENCE_COMPOSING_TEAM } from "../presence.js";
 import type { TurnMark } from "../replay.js";
@@ -30,8 +30,10 @@ import { paths } from "../router.js";
 import { SpendRing } from "../SpendRing.js";
 import { AgentCard, Avatar, ErrorLine, ICONS, Icon } from "../ui.js";
 import { ReplayToggle } from "../views/ReplayScrubber.js";
+import { mayTakeBaton, takeBaton } from "./BatonLane.js";
 import { describeCall } from "./blocks.js";
 import { BUDGET_WARN } from "./TokenMeter.js";
+import { useDrawer } from "./useDrawer.js";
 
 export type Face = "team" | "details";
 
@@ -88,6 +90,7 @@ export function Drawer({
   const here = presence.filter((p) => p.online).length;
   const label = face === "team" ? copy.panel.title : copy.details.title;
   const closeLabel = face === "team" ? copy.panel.close : copy.details.close;
+  const drawer = useDrawer(onClose);
   return (
     <>
       <button
@@ -96,7 +99,7 @@ export function Drawer({
         aria-label={closeLabel}
         onClick={onClose}
       />
-      <aside className={`drawer ${face}`} aria-label={label}>
+      <aside {...drawer} className={`drawer ${face}`} aria-label={label}>
         <div className="drawer-head">
           <fieldset className="seg" aria-label={copy.panel.face}>
             <button
@@ -317,6 +320,17 @@ function TeamFace({
                   {copy.details.handOff}
                 </button>
               )}
+              {/* An owner who is not driving takes it back: from a driver who left, or one still here. */}
+              {isMe && mayTakeBaton(s, me.id) && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  data-shortcut="handoff"
+                  onClick={() => takeBaton(client, me.id)}
+                >
+                  {copy.composer.baton.takeBack}
+                </button>
+              )}
               {!isMe && iOwn && !drives && (
                 <select
                   className="select sm"
@@ -515,6 +529,7 @@ function DetailsFace({
 }) {
   const name = (id: string) => s.participants[id]?.actor.name ?? id;
   const [forkName, setForkName] = useState("");
+  const [forkError, setForkError] = useState<string | null>(null);
   const [files, setFiles] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
   const [memOpen, setMemOpen] = useState(false);
@@ -591,7 +606,12 @@ function DetailsFace({
         )}
         <p className="control">
           <span className="muted">
-            {copy.details.control(s.intent.control, s.intent.interrupt, s.turn)}
+            {copy.details.control(
+              statusWords[s.status as keyof typeof statusWords] ?? s.status,
+              paused,
+              s.intent.interrupt,
+              s.turn,
+            )}
           </span>
           <button
             type="button"
@@ -673,21 +693,37 @@ function DetailsFace({
           className="row fork"
           onSubmit={(e) => {
             e.preventDefault();
-            if (forkName.trim()) client.send({ type: "fork", branch: forkName.trim() });
+            const name = forkName.trim();
+            if (!name) return;
+            // A name the kernel would refuse is said here, beside the field, and stays typed.
+            const refused = forkRefusal(name, branches);
+            setForkError(refused);
+            if (refused) return;
+            client.send({ type: "fork", branch: name });
             setForkName("");
           }}
         >
           <input
             className="input mono grow"
             aria-label={copy.details.branchName}
+            aria-invalid={forkError ? true : undefined}
+            aria-describedby={forkError ? "fork-error" : undefined}
             placeholder={copy.details.branchHint}
             value={forkName}
-            onChange={(e) => setForkName(e.target.value)}
+            onChange={(e) => {
+              setForkName(e.target.value);
+              setForkError(null);
+            }}
           />
           <button type="submit" className="btn sm">
             {copy.details.fork}
           </button>
         </form>
+        {forkError && (
+          <p className="small danger fork-error" id="fork-error" role="alert">
+            {forkError}
+          </p>
+        )}
         <p className="row fileline">
           <button
             type="button"
@@ -701,7 +737,8 @@ function DetailsFace({
             )}
             {s.checkpoints.length > 0 && copy.details.checkpoints(s.checkpoints.length)}
           </button>
-          <span className="grow" />
+          {/* a spacer of its own: `.grow` shares its name with the phone queue's gate card */}
+          <span className="spacer" />
           <button
             type="button"
             className="btn ghost sm"
@@ -824,6 +861,16 @@ function DetailsFace({
   );
 }
 
+/** The kernel's rule for a branch name (session.ts `fork`), checked before anything is sent. */
+const BRANCH_NAME = /^[a-z0-9][a-z0-9._/-]{0,63}$/;
+
+/** Why a fork by this name would be refused, in the product's words, or null when it would go. */
+export function forkRefusal(name: string, branches: readonly string[]): string | null {
+  if (!BRANCH_NAME.test(name)) return copy.details.branchInvalid;
+  if (branches.includes(name)) return copy.details.branchTaken(name);
+  return null;
+}
+
 /** token-usage: the spend ring beside the big number, the four-way split as its legend, and the last turns on one scale. */
 export function UsageSection({ s }: { s: SessionState }) {
   const b = budgetStatus(s);
@@ -888,7 +935,11 @@ export function UsageSection({ s }: { s: SessionState }) {
       <p className="small muted">
         {b.budget === null ? copy.usage.softNone : b.over ? copy.usage.overLine : copy.usage.soft}
       </p>
-      {turns.length === 0 && <p className="muted small">{copy.usage.noTurns}</p>}
+      {turns.length === 0 && (
+        <p className="muted small">
+          {s.turn > 0 ? copy.usage.turnInProgress(s.turn) : copy.usage.noTurns}
+        </p>
+      )}
       {turns.length > 0 && (
         <div className="turns">
           {turns.map((t, i) => {

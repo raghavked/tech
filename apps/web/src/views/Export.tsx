@@ -26,6 +26,8 @@ import {
   rowCount,
   shortHash,
 } from "../print.js";
+import { Ask } from "../stream/ApprovalNotice.js";
+import { useDrawer } from "../stream/useDrawer.js";
 import { ICONS, Icon, Mark } from "../ui.js";
 
 const DOORS: Door[] = ["session", "audit", "markdown"];
@@ -134,10 +136,11 @@ export function ExportSheet({
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   });
+  const drawer = useDrawer(onClose);
   return (
     <>
       <button type="button" className="scrim sheet-scrim" aria-label={w.close} onClick={onClose} />
-      <aside className="drawer export" aria-label={w.title}>
+      <aside {...drawer} className="drawer export" aria-label={w.title}>
         <div className="drawer-head">
           <span>{w.title}</span>
           <button
@@ -511,8 +514,10 @@ function Row({ r }: { r: PaperRow }) {
           <div className="t">{r.gate ? copy.approval.releaseGate : copy.approval.label}</div>
           <div className={`p-gate${r.gate ? "" : " plain"}`}>
             <div className="p-gh">
-              {copy.approval.wantsTo}
-              {r.ask} · {r.approval.call.risk}
+              <span>
+                {copy.approval.wantsTo}
+                <Ask text={r.ask} /> · {r.approval.call.risk}
+              </span>
               <span className="rl">{r.rule}</span>
             </div>
             {r.votes.length > 0 && (
@@ -572,7 +577,7 @@ function LedgerLine({ r }: { r: LedgerRow }) {
         {r.role && r.role !== r.who && <small>{r.role}</small>}
       </td>
       <td className="a">
-        {r.did}
+        <Ask text={r.did} />
         {r.rule && <span className="rl"> {r.rule}</span>}
         {r.quote && <q> {r.quote}</q>}
         {r.masked > 0 && <span className="amber mono"> · {w.masked(r.masked)}</span>}

@@ -59,6 +59,7 @@ export function BranchCompare({
   onClose: () => void;
   errors: string[];
 }) {
+  const w = copy.branches;
   const here = s.branch;
   const cmp = useFetch(
     // Counted from the other branch to here, so "+" is what this branch adds.
@@ -77,21 +78,21 @@ export function BranchCompare({
   const others = ["main", ...Object.keys(s.branches)].filter((b) => b !== here);
   const files = cmp.data?.files ?? [];
   const note = (f: Compare["files"][number]) =>
-    !f.inA ? `only on ${here}` : !f.inB ? `only on ${other}` : "";
+    !f.inA ? w.onlyOn(here) : !f.inB ? w.onlyOn(other) : "";
 
   return (
-    <section className="column page compare" aria-label={`Compare ${here} with ${other}`}>
+    <section className="column page compare" aria-label={w.label(here, other)}>
       <p className="row">
         <button type="button" className="btn ghost sm" onClick={onClose}>
           <Icon d={ICONS.back} size={14} />
-          Conversation
+          {w.back}
         </button>
       </p>
       <div className="sides">
         <div className="side">
           <span className="serif">
             {here}
-            <span className="muted"> · here</span>
+            <span className="muted">{copy.details.here}</span>
           </span>
         </div>
         <div className="side">
@@ -100,7 +101,7 @@ export function BranchCompare({
             {others.length > 1 && (
               <select
                 className="select sm"
-                aria-label="Compare with"
+                aria-label={w.withLabel}
                 value={other}
                 onChange={(e) => onOther(e.target.value)}
               >
@@ -116,11 +117,9 @@ export function BranchCompare({
       {cmp.error && <p className="small danger">{cmp.error}</p>}
 
       <section className="group">
-        <h2>Files that differ</h2>
-        {!cmp.data && !cmp.error && <p className="muted">Comparing…</p>}
-        {cmp.data && files.length === 0 && (
-          <EmptyState spot="unite" text={copy.branches.nothingDiffers} />
-        )}
+        <h2>{w.filesTitle}</h2>
+        {!cmp.data && !cmp.error && <p className="muted">{w.comparing}</p>}
+        {cmp.data && files.length === 0 && <EmptyState spot="unite" text={w.nothingDiffers} />}
         {files.length > 0 && (
           <div className="list">
             {files.map((f) => (
@@ -135,7 +134,7 @@ export function BranchCompare({
       </section>
 
       <section className="group">
-        <h2>Last turns</h2>
+        <h2>{w.turnsTitle}</h2>
         <div className="sides">
           <Turns branch={here} turns={cmp.data?.turns.b ?? []} />
           <Turns branch={other} turns={cmp.data?.turns.a ?? []} />
@@ -145,10 +144,7 @@ export function BranchCompare({
       <section className="group">
         {folded ? (
           <div className={`divider${folded.conflicts.length ? " danger" : ""}`}>
-            United {other} into {here}
-            {folded.conflicts.length
-              ? ` · ${folded.conflicts.length} conflict${folded.conflicts.length === 1 ? "" : "s"}`
-              : " · no conflicts"}
+            {w.united(other, here, folded.conflicts.length)}
           </div>
         ) : (
           <p className="row">
@@ -159,20 +155,17 @@ export function BranchCompare({
               onClick={() => client.send({ type: "merge", source: other })}
             >
               <Mark size={14} ground="choc" />
-              Unite {other} into {here}
+              {w.unite(other, here)}
             </button>
-            {!canFold && <span className="small faint">Folding needs the driver or an owner.</span>}
+            {!canFold && <span className="small faint">{w.uniteNeeds}</span>}
           </p>
         )}
       </section>
 
       {s.openConflicts.length > 0 && (
         <section className="group">
-          <h2>Conflicts</h2>
-          <p className="small muted">
-            Both sides changed these; the file now carries both versions between markers until the
-            agent or a person rewrites it.
-          </p>
+          <h2>{w.conflictsTitle}</h2>
+          <p className="small muted">{w.conflictsLine}</p>
           <div className="list">
             {s.openConflicts.map((p) => (
               <ConflictRow
@@ -204,12 +197,13 @@ function Counts({ plus, minus }: { plus: number; minus: number }) {
 function Turns({ branch, turns }: { branch: string; turns: TurnGlimpse[] }) {
   return (
     <div className="side" data-branch={branch}>
-      {turns.length === 0 && <p className="muted small">No turns yet.</p>}
+      {turns.length === 0 && <p className="muted small">{copy.branches.noTurns}</p>}
       {turns.map((t) => (
         <p className="turn" key={t.turn}>
-          <b>Turn {t.turn}</b> {t.text.replace(/^(DONE|continuing):?\s*/i, "") || "(no summary)"}
+          <b>{copy.usage.turn(t.turn)}</b>{" "}
+          {t.text.replace(/^(DONE|continuing):?\s*/i, "") || copy.branches.noSummary}
           <span className="faint">
-            {t.toolCalls ? ` · ${t.toolCalls} tool call${t.toolCalls === 1 ? "" : "s"}` : ""}
+            {t.toolCalls ? ` · ${copy.branches.toolCalls(t.toolCalls)}` : ""}
             {t.reason && t.reason !== "done" ? ` · ${t.reason}` : ""}
           </span>
         </p>
@@ -247,7 +241,7 @@ function ConflictRow({
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? "Close" : "Open file"}
+          {open ? copy.branches.closeFile : copy.branches.openFile}
         </button>
       </div>
       {open && (
@@ -255,7 +249,7 @@ function ConflictRow({
           {file.error ? (
             <span className="danger">{file.error}</span>
           ) : !file.data ? (
-            "Loading…"
+            copy.loading
           ) : (
             file.data.content.split("\n").map((line, i) => (
               <span

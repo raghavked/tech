@@ -409,7 +409,7 @@ a branch clean / conflicted; time travel off / on.
 
 **Copy.** "Soft budget · nothing stops at 100%", "Edit budget" / "Raise budget", "+3 ahead of main",
 "held until a pick: tests (Bo and Ana disagree)", "since 14:02", "Scrub back through the agent's turns;
-nothing is sent.", "Folding needs the driver or an owner".
+nothing is sent.", "Uniting needs the driver or an owner".
 
 **Fix before build.** The team-panel fix: fold the Branches file list by default, move Usage above
 Branches past the 80 % tick, one labelled action plus a menu per branch row so Switch / Compare / Unite

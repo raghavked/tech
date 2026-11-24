@@ -11,23 +11,37 @@
  * the stream's right-hand meta rule holds: people carry a time, the agent carries
  * "turn N · step k of m".
  */
-import type { SessionState } from "@henosis/kernel";
+import { PLAN_NOT_APPROVED, type SessionState } from "@henosis/kernel";
 import type { SessionEvent, ToolCall } from "@henosis/protocol";
 import { copy } from "../copy.js";
 import { ICONS } from "../ui.js";
+
+/**
+ * Why a step did not happen: the team denied its approval, a rule refused it (the plan is not
+ * approved yet, another session holds the file), or the tool itself failed.
+ */
+export type StepWhy = "denied" | "refused" | "failed";
 
 export interface Step {
   id: string;
   name: string;
   doing: string;
   done: string;
+  /** The wording for a step that did not happen: "Deploy to production", never "Deployed". */
+  tried: string;
   icon: string;
   args: string;
   ok: boolean | null;
+  /** Set with `ok: false`; null while the step runs and once it succeeded. */
+  why: StepWhy | null;
   output: string;
-  /** The mono result at the right once the step finished: "exit 0", "212 lines", "+64 −0". */
+  /** The mono result at the right once the step finished: "exit 0", "212 lines", "denied". */
   result: string;
 }
+
+/** The step's line once it has finished: what it did, or what it tried when it did not happen. */
+export const stepLine = (st: Pick<Step, "ok" | "done" | "tried">): string =>
+  st.ok === false ? st.tried : st.done;
 
 export type AgentBlock = {
   kind: "agent";
@@ -73,12 +87,14 @@ export type Block =
 
 /**
  * What a tool call does, in words (copy.steps): `ask` for the approval sentence, `doing`/`done`
- * for the step; `verb` and `object` are the same ask split so the object can be set in mono.
+ * for the step and `tried` for one that did not happen; `verb` and `object` are the same ask
+ * split so the object can be set in mono.
  */
 export function describeCall(call: ToolCall): {
   ask: string;
   doing: string;
   done: string;
+  tried: string;
   icon: string;
   verb: string;
   object: string;
@@ -128,11 +144,11 @@ export function describeCall(call: ToolCall): {
   }
 }
 
-/** The mono result at the right of a finished step. */
-export function resultOf(step: Pick<Step, "name" | "ok" | "output">): string {
+/** The mono result at the right of a finished step; one that did not happen says why. */
+export function resultOf(step: Pick<Step, "name" | "ok" | "output" | "why">): string {
   const r = copy.steps.result;
   if (step.ok === null) return "";
-  if (!step.ok) return r.failed;
+  if (!step.ok) return r[step.why ?? "failed"];
   switch (step.name) {
     case "shell.run":
       return r.exitOk;
@@ -171,6 +187,8 @@ export class BlockFolder {
   /** The active plan's step ids in order, and which one is running (for "step k of m"). */
   private planSteps: string[] = [];
   private planK: number | null = null;
+  /** A write was refused by another session's claim since the last tool call was requested. */
+  private blocked = false;
 
   reset(): void {
     this.blocks = [];
@@ -181,6 +199,7 @@ export class BlockFolder {
     this.turn = 0;
     this.planSteps = [];
     this.planK = null;
+    this.blocked = false;
     this.version += 1;
   }
 
@@ -197,7 +216,10 @@ export class BlockFolder {
     return this.blocks;
   }
 
-  /** Henosis one event. `s` is the state after it (or any later state; names only). */
+  /**
+   * Henosis one event. `s` is the state after it, or any later state: it is read for names and
+   * for whether a call's approval was denied, and a decided approval never changes again.
+   */
   push(e: SessionEvent, s: SessionState, meId: string): void {
     const name = (id: string) => s.participants[id]?.actor.name ?? id;
     const out = this.blocks;
@@ -273,12 +295,15 @@ export class BlockFolder {
           name: e.payload.call.name,
           doing: d.doing,
           done: d.done,
+          tried: d.tried,
           icon: d.icon,
           args: JSON.stringify(e.payload.call.args, null, 1),
           ok: null,
+          why: null,
           output: "",
           result: "",
         };
+        this.blocked = false;
         if (!this.agent) {
           const block: AgentBlock = {
             kind: "agent",
@@ -306,7 +331,13 @@ export class BlockFolder {
       case "agent.tool.completed": {
         const hit = this.steps.get(e.payload.result.callId);
         if (hit) {
-          const done = { ...hit.step, ok: e.payload.result.ok, output: e.payload.result.output };
+          const { ok, output } = e.payload.result;
+          const done = {
+            ...hit.step,
+            ok,
+            output,
+            why: ok ? null : this.whyNot(hit.step, output, s),
+          };
           const step: Step = { ...done, result: resultOf(done) };
           const prev = out[hit.blockIndex];
           if (prev && prev.kind === "agent") {
@@ -350,7 +381,7 @@ export class BlockFolder {
         break;
       }
       case "plan.decided":
-        divider(copy.stream.planDecided(name(e.actor), e.payload.status));
+        divider(copy.stream.planDecided(name(e.actor), e.payload.status, e.payload.note ?? ""));
         break;
       case "project.directive.applied":
         divider(copy.stream.projectDirection(name(e.payload.author), e.payload.input.text));
@@ -409,6 +440,7 @@ export class BlockFolder {
         );
         break;
       case "workspace.blocked":
+        this.blocked = true;
         divider(copy.stream.writeRefused(e.payload.path, e.payload.holderSessionId), true);
         break;
       case "fleet.contention.mirrored":
@@ -425,6 +457,19 @@ export class BlockFolder {
       default:
         break;
     }
+  }
+
+  /**
+   * Why a call that came back `ok: false` did not happen. Denied: the team voted its approval
+   * down. Refused: the plan gate turned it away, or another session's claim refused the write
+   * (the log says so just before the result). Anything else is the tool's own failure.
+   */
+  private whyNot(step: Step, output: string, s: SessionState): StepWhy {
+    const denied = Object.values(s.approvals).some(
+      (a) => a.call.id === step.id && a.status === "denied",
+    );
+    if (denied) return "denied";
+    return this.blocked || output === PLAN_NOT_APPROVED ? "refused" : "failed";
   }
 
   private stepOf(): { k: number; m: number } | null {

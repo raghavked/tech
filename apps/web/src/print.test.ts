@@ -99,6 +99,23 @@ describe("maskSecrets", () => {
     );
     expect(r.masked).toBe(3);
   });
+  it("leaves a plan's token estimates and other figures alone", () => {
+    // The arguments of plan.propose as the stream prints them: counts, never secrets.
+    const args = JSON.stringify({
+      goal: "Build a billing page",
+      steps: [
+        { title: "Write src/billing.mjs", estTokens: 600, risk: "write" },
+        { title: "Write and run the test", estTokens: 900, risk: "exec" },
+      ],
+    });
+    expect(maskSecrets(args)).toEqual({ text: args, masked: 0 });
+    expect(maskSecrets("max_tokens=4096 tokenBudget: 20000").masked).toBe(0);
+    expect(maskSecrets('{"secret":false,"api_key":null}').masked).toBe(0);
+    // A number under a key that names a secret is still one, and so is a quoted token.
+    expect(maskSecrets("password=123456").text).toBe(`password=${MASK}`);
+    expect(maskSecrets('{"accessTokens":"t0k3n"}').text).toBe(`{"accessTokens":${MASK}}`);
+    expect(maskSecrets("csrf_token=839201").masked).toBe(1);
+  });
   it("leaves ordinary text alone", () => {
     expect(maskSecrets("read invoice/render.ts · monkey=banana")).toEqual({
       text: "read invoice/render.ts · monkey=banana",

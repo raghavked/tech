@@ -67,6 +67,20 @@ export function bottomOf(layout: Layout, viewHeight: number): number {
   return Math.max(0, layout.total - viewHeight);
 }
 
+/**
+ * The scroll offset that brings row `row` into the middle of the viewport, mounted or not: its
+ * measured or estimated top, less half the room left around it. A row taller than the viewport
+ * sits at its top. Never negative; the scroller clamps the far end itself.
+ */
+export function centreOf(layout: Layout, row: number, viewHeight: number): number {
+  const n = layout.tops.length;
+  if (n === 0) return 0;
+  const i = Math.min(n - 1, Math.max(0, row));
+  const top = layout.tops[i] ?? 0;
+  const height = (i + 1 < n ? (layout.tops[i + 1] ?? layout.total) : layout.total) - top;
+  return Math.max(0, top - Math.max(0, (viewHeight - height) / 2));
+}
+
 /** True when the viewport is within `slack` px of the end of the list. */
 export function atBottom(layout: Layout, viewTop: number, viewHeight: number, slack = 48): boolean {
   return viewTop + viewHeight >= layout.total - slack;

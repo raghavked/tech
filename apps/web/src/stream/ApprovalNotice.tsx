@@ -20,9 +20,9 @@ import {
 } from "@henosis/kernel";
 import type { Actor } from "@henosis/protocol";
 import { type KeyboardEvent, memo, useState } from "react";
-import { DEFAULT_RATING, ratingProgress } from "../approvalsQueue.js";
+import { askParts, DEFAULT_RATING, ratingProgress } from "../approvalsQueue.js";
 import type { HenosisClient } from "../client.js";
-import { average, copy } from "../copy.js";
+import { average, copy, countOf } from "../copy.js";
 import { isTyping } from "../shortcuts.js";
 import { Avatar, ICONS, Icon, ratingLevel } from "../ui.js";
 import { describeCall } from "./blocks.js";
@@ -127,6 +127,8 @@ function ApprovalNoticeRow({
       className={`notice ${gate ? "gate" : a.call.risk}${isFresh(a.id) ? " enter" : ""}${lit ? " lit" : ""}`}
       aria-label={copy.approval.label}
       data-approval={a.id}
+      // The top row's chip lands focus here, so the dial, Approve and the 1–5 keys are next.
+      tabIndex={-1}
       onKeyDown={onKeyDown}
     >
       <span className="kind">
@@ -555,10 +557,7 @@ function Tally({ gate, decides }: { gate: DialGate; decides: boolean }) {
         ))}
       </span>
       <span className="progress">
-        <span className="mono">
-          {gate.count} of {gate.min}
-        </span>{" "}
-        {copy.approval.ratersWord} ·{" "}
+        <span className="mono">{countOf(gate.count, gate.min)}</span> {copy.approval.ratersWord} ·{" "}
         {gate.count ? (
           <>
             <span className="mono avg">{average(gate.average)}</span> {copy.approval.average}
@@ -569,6 +568,21 @@ function Tally({ gate, decides }: { gate: DialGate; decides: boolean }) {
       </span>
       <span className="verdict">{decides ? copy.approval.yoursDecides : stillNeeds(gate)}</span>
     </div>
+  );
+}
+
+/**
+ * An ask as a person reads it: the words plain and a command set in mono. The ask's own
+ * backticks ("run `pnpm test`") mark the command and are never printed.
+ */
+export function Ask({ text }: { text: string }) {
+  return askParts(text).map((p, i) =>
+    p.code ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence never reorder
+      <code key={i}>{p.code}</code>
+    ) : (
+      p.text
+    ),
   );
 }
 
@@ -609,7 +623,7 @@ function Decided({
           <Icon d={ICONS.check} size={14} className={fresh ? "draw" : ""} />
         ))}
       <span>
-        {granted ? copy.approval.approved : copy.approval.denied}: {ask}
+        {granted ? copy.approval.approved : copy.approval.denied}: <Ask text={ask} />
         {by.length ? ` · ${by.join(", ")}` : ""}
         {gate && granted && rated.length
           ? copy.approval.gateSummary(rated.length, average(avg))

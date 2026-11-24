@@ -146,15 +146,17 @@ test.describe("phone layout", () => {
     // The scrim fills the viewport and the open drawer covers its centre: tap the strip beside it.
     await page.getByRole("button", { name: "Close menu" }).click({ position: { x: 370, y: 400 } });
     await expect(sidebar).not.toBeInViewport();
-    await expect(details(page)).toHaveCount(0);
+    // On a phone the drawer is a modal bottom sheet: the same faces, named the same, as a dialog.
+    const sheet = (name: string) => page.getByRole("dialog", { name });
+    await expect(sheet("Details")).toHaveCount(0);
     await page.getByRole("button", { name: "Details" }).click();
-    await expect(details(page)).toContainText("Intent");
-    await expect(details(page)).toContainText("Catch-up");
+    await expect(sheet("Details")).toContainText("Intent");
+    await expect(sheet("Details")).toContainText("Catch-up");
     // The same sheet, the other face.
-    await details(page).getByRole("button", { name: "Team", exact: true }).click();
-    await expect(myRow(page)).toContainText("Ana");
-    await team(page).getByRole("button", { name: "Close team" }).click();
-    await expect(team(page)).toHaveCount(0);
+    await sheet("Details").getByRole("button", { name: "Team", exact: true }).click();
+    await expect(sheet("Team").locator(".person", { hasText: "you" })).toContainText("Ana");
+    await sheet("Team").getByRole("button", { name: "Close team" }).click();
+    await expect(sheet("Team")).toHaveCount(0);
     await expect(page.getByPlaceholder("Steer the agent")).toBeVisible();
   });
 });
