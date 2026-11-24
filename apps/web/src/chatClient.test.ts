@@ -74,6 +74,61 @@ describe("ChatClient.send while the socket is away", () => {
     expect(ws.sent).toHaveLength(4);
   });
 
+  it("shows what it holds as pending, and keeps it for the tab until it has gone out", () => {
+    const kept = new Map<string, string>();
+    Object.assign(globalThis, {
+      sessionStorage: {
+        getItem: (k: string) => kept.get(k) ?? null,
+        setItem: (k: string, v: string) => void kept.set(k, v),
+        removeItem: (k: string) => void kept.delete(k),
+      },
+    });
+    const c = new ChatClient();
+    let renders = 0;
+    c.subscribe(() => {
+      renders += 1;
+    });
+    c.connect("ws://x/ws", "default", "bo", "Bo");
+    expect(c.snapshot.pending).toEqual([]);
+    c.send({ type: "chat.say", groupId: "g", text: "truly offline message" });
+    // The view is told: a held message is drawn as waiting, not swallowed.
+    expect(c.snapshot.pending).toEqual([
+      { type: "chat.say", groupId: "g", text: "truly offline message" },
+    ]);
+    // A read marker is held once per group however often the composer asks, and is not stored.
+    const before = renders;
+    c.send({ type: "chat.read", groupId: "g" });
+    c.send({ type: "chat.read", groupId: "g" });
+    expect(c.pending.map((m) => m.type)).toEqual(["chat.say", "chat.read"]);
+    expect(renders).toBe(before + 1);
+    expect(JSON.parse(kept.get("henosis.chat.held:default:bo") ?? "[]")).toEqual([
+      { type: "chat.say", groupId: "g", text: "truly offline message" },
+    ]);
+
+    // The page is left (or reloaded) before the socket returns: the tab still has the message.
+    c.disconnect();
+    expect(c.snapshot.pending).toEqual([]);
+    const again = new ChatClient();
+    again.connect("ws://x/ws", "default", "bo", "Bo");
+    expect(again.snapshot.pending).toEqual([
+      { type: "chat.say", groupId: "g", text: "truly offline message" },
+    ]);
+    // Another person in the same tab is not handed Bo's words.
+    const ana = new ChatClient();
+    ana.connect("ws://x/ws", "default", "ana", "Ana");
+    expect(ana.snapshot.pending).toEqual([]);
+    ana.disconnect();
+
+    const ws = FakeSocket.instances[1] as FakeSocket;
+    ws.open();
+    expect(ws.sent.map((s) => (JSON.parse(s) as { type: string }).type)).toEqual([
+      "chat.subscribe",
+      "chat.say",
+    ]);
+    expect(again.snapshot.pending).toEqual([]);
+    expect(kept.has("henosis.chat.held:default:bo")).toBe(false);
+  });
+
   it("drops what was kept when the client disconnects", () => {
     const c = new ChatClient();
     c.connect("ws://x/ws", "default", "bo", "Bo");

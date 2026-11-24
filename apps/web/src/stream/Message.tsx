@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Announce } from "../chat/shared.js";
 import type { HenosisClient } from "../client.js";
 import { copy } from "../copy.js";
 import type { TurnMark } from "../replay.js";
@@ -159,8 +160,23 @@ export function Stream({
   const name = (id: string) => s.participants[id]?.actor.name ?? id;
   const contentions = Object.values(s.contentions).filter((c) => !c.resolved);
   const canPick = s.driver === me.id || s.participants[me.id]?.role === "owner";
+  // The newest words from someone else, said once to a screen reader (the rows are windowed,
+  // so the list itself is not a live region); nothing is said while looking back.
+  const heard = past
+    ? undefined
+    : [...blocks]
+        .reverse()
+        .find((b) => (b.kind === "human" && b.actorId !== me.id) || (b.kind === "agent" && b.text));
   return (
     <section className="column stream" aria-label={copy.stream.label}>
+      <Announce
+        id={heard?.id ?? null}
+        text={
+          heard && (heard.kind === "human" || heard.kind === "agent")
+            ? copy.chat.heard(heard.kind === "human" ? heard.who : agentName, heard.text)
+            : ""
+        }
+      />
       {arrival}
       {blocks.length === 0 && !arrival && <p className="muted stream-empty">{copy.stream.empty}</p>}
       <VirtualList

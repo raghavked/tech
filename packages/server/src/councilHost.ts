@@ -45,7 +45,13 @@ import {
   sameCouncilMember,
 } from "@henosis/chat";
 import type { AgentProfile } from "@henosis/fleet";
-import { KernelError, type PlanRecord, shortId } from "@henosis/kernel";
+import {
+  KernelError,
+  type PlanRecord,
+  type SessionState,
+  shortId,
+  type TurnRecord,
+} from "@henosis/kernel";
 import {
   type Actor,
   GOAL_SCOPE,
@@ -126,6 +132,26 @@ export function titleOfTask(task: string, max = 72): string {
 /** The sentence a report carries, from a turn summary: the DONE and "continuing" markers off. */
 function reportText(summary: string, reason: string): string {
   return summary.replace(/^(DONE|continuing):?\s*/i, "").trim() || reason;
+}
+
+/**
+ * What a turn that ended in a member session says of its step: DONE is done, unless the last
+ * thing the agent tried was denied by the team (it stopped there, it did not finish); a blocked,
+ * errored or cancelled turn is blocked; anything else is still work in progress.
+ */
+export function reportStatusOf(
+  approvals: SessionState["approvals"],
+  turn: Pick<TurnRecord, "reason" | "summary" | "toolResults">,
+): CouncilReportStatus | null {
+  if (turn.reason === "blocked" || turn.reason === "error" || turn.reason === "cancelled")
+    return "blocked";
+  if (turn.reason !== "done" || !/^DONE\b/.test(turn.summary)) return null;
+  const last = turn.toolResults[turn.toolResults.length - 1];
+  const refused =
+    last !== undefined &&
+    !last.ok &&
+    Object.values(approvals).some((a) => a.status === "denied" && a.call.id === last.callId);
+  return refused ? "blocked" : "done";
 }
 
 export class CouncilHost {
@@ -416,8 +442,9 @@ export class CouncilHost {
 
   /**
    * Every turn that ended in a member session after a step's directive is the owner's report
-   * on that step: DONE is done, a blocked, errored or cancelled turn is blocked, anything else
-   * is still work in progress. Idempotent over the log, so a restart relays what it missed.
+   * on that step (`reportStatusOf`): DONE is done unless the agent stopped on a refusal, a
+   * blocked, errored or cancelled turn is blocked, anything else is still work in progress.
+   * Idempotent over the log, so a restart relays what it missed.
    * Returns true when a report was recorded.
    */
   private relayReports(id: string): boolean {
@@ -441,10 +468,7 @@ export class CouncilHost {
         .reverse()
         .find((t) => t.endedSeq !== null && t.startedSeq > directive.seq);
       if (!turn || turn.reason === null) continue;
-      let status: CouncilReportStatus | null = null;
-      if (turn.reason === "done" && /^DONE\b/.test(turn.summary)) status = "done";
-      else if (turn.reason === "blocked" || turn.reason === "error" || turn.reason === "cancelled")
-        status = "blocked";
+      const status = reportStatusOf(st.approvals, turn);
       if (!status) continue;
       const text = reportText(turn.summary, turn.reason);
       const last = c.reports[step.id];
@@ -475,16 +499,16 @@ export class CouncilHost {
     this.carried.set(councilId, byMember);
   }
 
+  /**
+   * The conclusion in one line. The steps' reports and the dissent are in the log beside it
+   * (`reports`, `synthesis.dissent`), so every surface draws them itself instead of reading
+   * them back out of this sentence.
+   */
   private summaryOf(c: Council): string {
     const steps = c.synthesis?.steps ?? [];
+    if (steps.length === 0) return "Every model answered. No plan was asked for.";
     const done = steps.filter((s) => c.reports[s.id]?.status === "done").length;
-    const lines = [`${done} of ${steps.length} steps done`];
-    for (const s of steps) {
-      const r = c.reports[s.id];
-      if (r?.text) lines.push(`- ${s.title} (${s.owner.name}): ${r.text}`);
-    }
-    for (const d of c.synthesis?.dissent ?? []) lines.push(`dissent, ${d.member.name}: ${d.text}`);
-    return lines.join("\n");
+    return `${done} of ${steps.length} steps done.`;
   }
 
   // ---- events --------------------------------------------------------------------------
@@ -501,6 +525,8 @@ export class CouncilHost {
         break;
       case "council.concluded":
         this.letGo(e.payload.councilId);
+        if (e.payload.outcome === "abandoned")
+          this.closePlan(e.payload.councilId, e.payload.summary);
         this.wake(e.payload.councilId);
         break;
       case "council.round.started":
@@ -531,6 +557,32 @@ export class CouncilHost {
     } catch (err) {
       this.opts.log?.(
         `council ${councilId}: claims not released: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * An abandoned council leaves no plan open: the plan in the chair's session is recorded as
+   * rejected by that session's owner, with the council's last word as the note, so nobody can
+   * rate or approve a plan nobody will work on.
+   */
+  private closePlan(councilId: string, why: string): void {
+    try {
+      const c = this.chat.council(councilId);
+      const ph = this.projectOf(c);
+      if (!c.synthesis || !ph) return;
+      const sh = this.openIfStored(ph, this.councilSessionId(c));
+      const plan = sh?.session.state().plans[c.synthesis.planId];
+      if (!sh || !plan || (plan.status !== "proposed" && plan.status !== "approved")) return;
+      const ownerId = c.chair.userId ?? c.by;
+      const owner: Actor = { id: ownerId, kind: "human", name: this.opts.personName(ownerId) };
+      const joined = !sh.session.state().participants[ownerId];
+      if (joined) sh.session.join(MAIN_BRANCH, owner, "owner");
+      sh.session.decidePlan(MAIN_BRANCH, ownerId, plan.id, "rejected", why);
+      if (joined) sh.session.leave(MAIN_BRANCH, ownerId);
+    } catch (err) {
+      this.opts.log?.(
+        `council ${councilId}: the plan stayed open: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

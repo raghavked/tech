@@ -2,9 +2,11 @@
  * The members drawer (members-drawer): one add field that offers people and live agents
  * together, its results inline so the list pushes down; role chips (Creator on solid apricot,
  * Host on the wash, Member plain) that are a menu only where you may change them; Leave on your
- * row, Remove on hover with an inline confirm that names what stays; agent rows with owner ·
- * status · what it is on, Open, and the lock where you may not remove; the Changes ledger from
- * the group log, never sent to the agents.
+ * row, Remove on hover, focus or touch with an inline confirm that names what stays; agent rows
+ * with owner · status · what it is on, Open, and the lock where you may not remove; the Changes
+ * ledger from the group log, never sent to the agents. Keyboard: Escape closes the role menu,
+ * then the confirm, then the drawer; the menu takes the arrow keys; focus goes back to what
+ * opened each of them.
  */
 import {
   type ChatEvent,
@@ -17,13 +19,14 @@ import {
   roleOf,
 } from "@henosis/chat";
 import { compactTokens } from "@henosis/kernel";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
 import type { AgentRow, ChatDirectoryListing } from "../api.js";
 import { copy } from "../copy.js";
 import { paths } from "../router.js";
 import { Avatar, ICONS, Icon, Mark, useJustJoined } from "../ui.js";
 import {
   AgentTile,
+  Confirm,
   type DirAgent,
   type Live,
   Match,
@@ -31,6 +34,7 @@ import {
   nameOfIn,
   statusCls,
   statusWord,
+  useDrawerKeys,
 } from "./shared.js";
 
 type Candidate =
@@ -86,6 +90,7 @@ export function MembersDrawer({
   const [confirm, setConfirm] = useState<string | null>(null);
   const [also, setAlso] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
+  useDrawerKeys(onClose);
   const needle = q.trim().toLowerCase();
   const matches = needle
     ? candidates
@@ -112,6 +117,12 @@ export function MembersDrawer({
     setQ("");
   };
   const onKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape" && q) {
+      // Escape clears what was typed first; the drawer closes on the next one.
+      e.preventDefault();
+      setQ("");
+      return;
+    }
     if (matches.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -123,7 +134,7 @@ export function MembersDrawer({
       e.preventDefault();
       const c = matches[sel];
       if (c) add(c);
-    } else if (e.key === "Escape") setQ("");
+    }
   };
   const agentsOwnedBy = (userId: string) =>
     agents.filter((a) => live.get(a.sessionId)?.ownerId === userId);
@@ -151,7 +162,12 @@ export function MembersDrawer({
         aria-label={copy.chat.closeMembers}
         onClick={onClose}
       />
-      <aside className="drawer members" aria-label={copy.chat.members}>
+      <aside
+        className="drawer members"
+        aria-label={copy.chat.members}
+        tabIndex={-1}
+        data-focus-home
+      >
         <div className="drawer-head">
           <span className="serif">{copy.chat.members}</span>
           <span className="sub">
@@ -301,37 +317,13 @@ export function MembersDrawer({
                       <span className={`rolechip ${role}`}>{roleWord(role)}</span>
                     )}
                     {menu === p.userId && (
-                      <div className="rolemenu" role="menu">
-                        {(["host", "member"] as const).map((r) => (
-                          <button
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={role === r}
-                            className={`o${role === r ? " on" : ""}`}
-                            key={r}
-                            onClick={() => {
-                              onRole(p.userId, r);
-                              setMenu(null);
-                            }}
-                          >
-                            <span>
-                              <span className="t">{roleWord(r)}</span>
-                              <span className="d">
-                                {r === "host"
-                                  ? copy.chat.roleHostDetail
-                                  : copy.chat.roleMemberDetail}
-                              </span>
-                            </span>
-                            {role === r && <Icon d={ICONS.check} size={14} />}
-                          </button>
-                        ))}
-                        <div className="o off" aria-disabled="true">
-                          <span>
-                            <span className="t">{copy.chat.roleCreator}</span>
-                            <span className="d">{copy.chat.roleCreatorFixed(creatorName)}</span>
-                          </span>
-                        </div>
-                      </div>
+                      <RoleMenu
+                        label={`${copy.chat.roleMenu}: ${memberName(p)}`}
+                        role={role}
+                        creatorName={creatorName}
+                        onPick={(r) => onRole(p.userId, r)}
+                        onClose={() => setMenu(null)}
+                      />
                     )}
                     {me && (
                       <button
@@ -343,13 +335,14 @@ export function MembersDrawer({
                         {copy.chat.leave}
                       </button>
                     )}
-                    {canRemove && confirm !== p.userId && (
+                    {canRemove && (
                       <button
                         type="button"
                         className="btn ghost sm danger-text"
                         aria-label={`${copy.chat.remove}: ${memberName(p)}`}
+                        aria-expanded={confirm === p.userId}
                         onClick={() => {
-                          setConfirm(p.userId);
+                          setConfirm(confirm === p.userId ? null : p.userId);
                           setAlso(false);
                         }}
                       >
@@ -359,10 +352,9 @@ export function MembersDrawer({
                   </span>
                 </div>
                 {confirm === p.userId && (
-                  <div
-                    className="confirm"
-                    role="alertdialog"
-                    aria-label={copy.chat.removeAsk(memberName(p), group.name)}
+                  <Confirm
+                    label={copy.chat.removeAsk(memberName(p), group.name)}
+                    onKeep={() => setConfirm(null)}
                   >
                     <p>
                       <b>{copy.chat.removeAsk(memberName(p), group.name)}</b>{" "}
@@ -384,6 +376,7 @@ export function MembersDrawer({
                       <button
                         type="button"
                         className="btn ghost sm"
+                        data-keep
                         onClick={() => setConfirm(null)}
                       >
                         {copy.chat.keep}
@@ -399,7 +392,7 @@ export function MembersDrawer({
                         </label>
                       )}
                     </div>
-                  </div>
+                  </Confirm>
                 )}
               </div>
             );
@@ -484,6 +477,100 @@ export function MembersDrawer({
         </p>
       </aside>
     </>
+  );
+}
+
+/**
+ * The role menu under a chip: the current role has focus when it opens, the arrow keys (and
+ * Home and End) move between the roles, Escape or a press outside closes it, and focus goes
+ * back to the chip.
+ */
+function RoleMenu({
+  label,
+  role,
+  creatorName,
+  onPick,
+  onClose,
+}: {
+  label: string;
+  role: "creator" | "host" | "member";
+  creatorName: string;
+  onPick: (role: GroupRole) => void;
+  onClose: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+  const items = () => [
+    ...(box.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? []),
+  ];
+  const toChip = () =>
+    box.current?.parentElement?.querySelector<HTMLElement>(".rolechip.menu")?.focus();
+  useEffect(() => {
+    const el = box.current;
+    const all = [...(el?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+    (all.find((x) => x.getAttribute("aria-checked") === "true") ?? all[0])?.focus();
+    // A press anywhere but the chip and its menu puts the menu away.
+    const onDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && el?.parentElement?.contains(e.target)) return;
+      close.current();
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, []);
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const all = items();
+    const at = all.findIndex((x) => x === document.activeElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      all[(i + all.length) % all.length]?.focus();
+    };
+    if (e.key === "ArrowDown") go(at + 1);
+    else if (e.key === "ArrowUp") go(at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(all.length - 1);
+    else if (e.key === "Escape" || e.key === "Tab") {
+      // Escape stops here (the drawer stays open); either key hands focus back to the chip.
+      e.preventDefault();
+      e.stopPropagation();
+      toChip();
+      onClose();
+    }
+  };
+  return (
+    <div className="rolemenu" role="menu" aria-label={label} ref={box} onKeyDown={onKeyDown}>
+      {(["host", "member"] as const).map((r) => (
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={role === r}
+          tabIndex={-1}
+          className={`o${role === r ? " on" : ""}`}
+          key={r}
+          onClick={() => {
+            onPick(r);
+            toChip();
+            onClose();
+          }}
+        >
+          <span>
+            <span className="t">{roleWord(r)}</span>
+            <span className="d">
+              {r === "host" ? copy.chat.roleHostDetail : copy.chat.roleMemberDetail}
+            </span>
+          </span>
+          {role === r && <Icon d={ICONS.check} size={14} />}
+        </button>
+      ))}
+      <div className="o off" aria-disabled="true">
+        <span>
+          <span className="t">{copy.chat.roleCreator}</span>
+          <span className="d">{copy.chat.roleCreatorFixed(creatorName)}</span>
+        </span>
+      </div>
+    </div>
   );
 }
 

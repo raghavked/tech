@@ -89,6 +89,7 @@ import {
   MirrorStore,
   StoreBusyError,
 } from "./store/index.js";
+import { schemaSentence } from "./schemaSentence.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 
@@ -1892,10 +1893,7 @@ export class HenosisServer {
         msg = AnyClientMessageSchema.parse(JSON.parse(raw.toString()));
       } catch (err) {
         badMessages += 1;
-        send({
-          type: "error",
-          message: `bad message: ${err instanceof Error ? err.message.slice(0, 400) : String(err)}`,
-        });
+        send({ type: "error", message: schemaSentence(err) });
         // A socket that never said anything the protocol knows is not a client.
         if (goodMessages === 0 && badMessages >= MAX_BAD_MESSAGES) ws.close(1008, "bad messages");
         return;

@@ -3,6 +3,8 @@
  * three scope sections (Team, Projects, Direct) and one row shape: emblem · serif name with the
  * purpose and a scope tag · the attributed last line · time · the people | agents stack · a
  * chocolate count, an apricot @n, or nothing when read. The New group sheet owns that gesture.
+ * Under them, "Groups you can join": the groups whose scope takes this person in and who are
+ * not in them yet, each with Join (what the New group sheet's scope cards promise).
  */
 import {
   type Answering,
@@ -54,11 +56,16 @@ export function GroupsList({
   directory,
   answering,
   me,
+  joinable,
+  onJoin,
 }: {
   orgId: string;
   orgName: string;
   state: ChatState;
   groups: Group[];
+  /** Groups this person is not in and whose scope lets them join on their own. */
+  joinable: Group[];
+  onJoin: (g: Group) => void;
   meId: string;
   live: Live;
   directory: ChatDirectoryListing | null;
@@ -214,6 +221,49 @@ export function GroupsList({
             </div>
           </section>
         ))}
+      {joinable.length > 0 && (
+        <section className="gsection" aria-label={copy.chat.sectionJoin}>
+          <header>
+            <h2>{copy.chat.sectionJoin}</h2>
+            <span className="sub">{copy.chat.sectionJoinSub}</span>
+            <span className="right">{copy.chat.groupCount(joinable.length)}</span>
+          </header>
+          <div className="glist">
+            {joinable.map((g) => (
+              <div className="grouprow read joinable" key={g.id}>
+                <span className={`em ${g.scope.projectId ? "project" : "team"}`}>#</span>
+                <span className="head">
+                  <a className="name" href={paths.chat(orgId, g.id)}>
+                    <Hash />
+                    {g.name}
+                  </a>
+                  {g.purpose && <span className="purpose">{g.purpose}</span>}
+                  <span className="scope">{scopeTag(me, g, "team")}</span>
+                </span>
+                <span className="last">
+                  <span className="q faint">
+                    {copy.chat.joinLine(
+                      g.members.filter((m) => m.kind === "human").length,
+                      g.members.filter((m) => m.kind === "agent").length,
+                      nameOfIn(g, directory)(g.createdBy),
+                    )}
+                  </span>
+                </span>
+                <span className="side">
+                  <button
+                    type="button"
+                    className="btn sm"
+                    aria-label={copy.chat.joinGroup(g.name)}
+                    onClick={() => onJoin(g)}
+                  >
+                    {copy.chat.join}
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

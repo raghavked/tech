@@ -507,7 +507,7 @@ describe("a server of workspaces, probed from inside", () => {
       members: [mine],
       discussionRounds: 300,
     });
-    await q.wait(() => q.errors().some((e) => e.startsWith("bad message")));
+    await q.wait(() => q.errors().some((e) => e.startsWith("Not sent.")));
     await pause(100);
     expect(calls.length).toBe(spent);
     // A council in a workspace on its own key has a ceiling even when nobody named one.

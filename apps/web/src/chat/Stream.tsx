@@ -3,10 +3,13 @@
  * looked away · n" as the one warm rule, every human message on the left with "you" as a meta
  * word, the agent's reply as prose behind a navy→chocolate rule, three mention marks, join
  * lines from the member events, read markers as tiny stacks, and the typing line while an
- * agent member answers a mention. The chat never shows tool steps.
+ * agent member answers a mention. What this person said while the socket was away sits at the
+ * end as "waiting to send" until it goes out, and each new line from someone else is said once
+ * in a polite live region. The chat never shows tool steps.
  */
 import {
   type Answering,
+  type ChatClientMessage,
   type ChatEvent,
   type ChatMember,
   type ChatState,
@@ -22,6 +25,7 @@ import { paths } from "../router.js";
 import { Avatar, ErrorLine, ICONS, Icon, Loader, Mark } from "../ui.js";
 import {
   AgentTile,
+  Announce,
   dayLabel,
   dayOf,
   joinNames,
@@ -50,6 +54,7 @@ export function Stream({
   answering,
   readAtOpen,
   errors,
+  pending,
 }: {
   group: Group;
   state: ChatState;
@@ -61,6 +66,8 @@ export function Stream({
   /** The seq this person had read when the group opened: where the warm rule goes. */
   readAtOpen: number;
   errors: string[];
+  /** What the chat client holds until the socket is back (chatClient.ts). */
+  pending: readonly ChatClientMessage[];
 }) {
   const messages = state.messages[group.id] ?? [];
   const nameOf = nameOfIn(group, directory);
@@ -98,8 +105,22 @@ export function Stream({
     if (!at || (at.author.kind === "human" && at.author.userId === p.userId)) continue;
     markers.set(at.id, [...(markers.get(at.id) ?? []), p]);
   }
+  // Said while the socket was away: drawn at the end, muted, until the server has them.
+  const waiting = pending.flatMap((m) =>
+    m.type === "chat.say" && m.groupId === group.id ? [m.text] : [],
+  );
+  // The newest line from someone else, for the live region.
+  const heard = [...messages]
+    .reverse()
+    .find((m) => !(m.author.kind === "human" && m.author.userId === meId));
+  const heardBy = (m: Message) => {
+    if (m.author.kind === "human") return nameOf(m.author.userId);
+    const sessionId = m.author.sessionId;
+    const member = group.members.find((x) => x.kind === "agent" && x.sessionId === sessionId);
+    return member ? memberName(member) : sessionId;
+  };
   const end = useRef<HTMLDivElement>(null);
-  const lastKey = `${items[items.length - 1]?.seq ?? -1}:${answering.length}`;
+  const lastKey = `${items[items.length - 1]?.seq ?? -1}:${answering.length}:${waiting.length}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when something lands
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -108,7 +129,9 @@ export function Stream({
   return (
     <section className="column chatcol" aria-label={copy.chat.messages}>
       <ErrorLine errors={errors} />
-      {messages.length === 0 && <p className="empty-line">{copy.chat.empty}</p>}
+      {messages.length === 0 && waiting.length === 0 && (
+        <p className="empty-line">{copy.chat.empty}</p>
+      )}
       {items.map((it) => {
         if (it.kind === "join")
           return <JoinLine key={it.e.id} e={it.e} nameOf={nameOf} live={live} />;
@@ -163,6 +186,24 @@ export function Stream({
         .map((a) => (
           <TypingLine key={a.sessionId} a={a} group={group} live={live} nameOf={nameOf} />
         ))}
+      {waiting.map((text, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: held messages have no id until they are sent
+        <div className="msg human mine waiting" key={i}>
+          <div className="meta">
+            <span className="who">{nameOf(meId)}</span>
+            <span className="you">{copy.chat.youWord}</span>
+            <span className="when">{copy.chat.waitingToSend}</span>
+          </div>
+          <div className="text">
+            <Runs text={text} members={group.members} meId={meId} />
+          </div>
+        </div>
+      ))}
+      <Announce
+        key={group.id}
+        id={heard?.id ?? null}
+        text={heard ? copy.chat.heard(heardBy(heard), heard.text) : ""}
+      />
       <div ref={end} />
     </section>
   );

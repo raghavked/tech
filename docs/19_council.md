@@ -75,12 +75,15 @@ reused for the owner (their member session in the project, in a crew named for t
 with a directive that is the step itself (its title and detail; which council and step it is
 rides in the directive's `ref`, never in its words), and the host relays each session's next
 turn summary back as `council.reported`: done when the turn finished, blocked when it stopped
-on a refusal. When every step reports done, the host concludes. One council has at most 8
-member models, 5 discussion rounds and a plan of 6 rounds, so one `convene` is a bounded
-number of model calls; in a workspace on its own key a council has a budget of 400,000 tokens
-when the convener names none.
-A council stops early when the budget is spent, when the convener ends it, or when a round
-has no answers.
+on a refusal or when the last thing the agent tried was denied by the team. When every step
+reports done, the host concludes with one line ("5 of 5 steps done."); the steps' reports and
+the dissent stay in the log beside it, and each surface draws them from there. One council has
+at most 8 member models, 5 discussion rounds and a plan of 6 rounds, so one `convene` is a
+bounded number of model calls; in a workspace on its own key a council has a budget of 400,000
+tokens when the convener names none.
+A council stops early when the budget is spent, when the convener ends it ("Ended by Ana."),
+or when a round has no answers. An abandoned council leaves no plan open: the host records
+the plan in the chair's session as rejected, with the council's last word as the note.
 
 Member models run through the same `Model` interface as sessions (`packages/runner`): the
 scripted model answers deterministically offline (a stance from a hash of task and member);

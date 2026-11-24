@@ -486,7 +486,8 @@ export class Chat {
     const g = this.group(c.groupId);
     if (c.by !== by && !this.directory.isLead(by, g.scope))
       throw new KernelError("unauthorized", "only the convener or a lead ends a council");
-    return this.conclude(councilId, "abandoned", summary.trim() || `ended by ${by}`);
+    const who = this.directory.person(by)?.name ?? by;
+    return this.conclude(councilId, "abandoned", summary.trim() || `Ended by ${who}.`);
   }
 
   // The host's side: it runs the rounds and records them. Trusted, like an agent's reply.

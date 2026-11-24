@@ -21,7 +21,7 @@ import { GroupsList } from "../chat/GroupsList.js";
 import { MembersDrawer } from "../chat/MembersDrawer.js";
 import { NewGroupSheet } from "../chat/NewGroupSheet.js";
 import { Stream } from "../chat/Stream.js";
-import { Hash, liveOf, MemberStack } from "../chat/shared.js";
+import { canJoin, Hash, liveOf, MemberStack } from "../chat/shared.js";
 import { ChatClient } from "../chatClient.js";
 import { wsUrl } from "../client.js";
 import { copy } from "../copy.js";
@@ -126,6 +126,7 @@ export function ChatView({
           e.payload.task === pendingTask.current
         ) {
           pendingTask.current = null;
+          setConvening(false);
           toast(copy.council.convened(e.payload.members.length));
           navigate(paths.council(orgId, e.payload.groupId, e.payload.councilId));
           dispatchEvent(new Event("henosis:chat"));
@@ -143,6 +144,16 @@ export function ChatView({
               "mention",
             );
           }
+        }
+        // Joining a group that was already there (not the one this person just started).
+        if (
+          e.kind === "group.member.added" &&
+          e.actor === meId &&
+          e.payload.member.kind === "human" &&
+          e.payload.member.userId === meId
+        ) {
+          const g = client.snapshot.state?.groups[e.payload.groupId];
+          if (g && g.createdBy !== meId) toast(copy.chat.joinedGroup(g.name));
         }
         if (e.kind === "group.member.added" && e.actor === meId && groupId === e.payload.groupId) {
           const m = e.payload.member;
@@ -181,6 +192,8 @@ export function ChatView({
       meName={identity.name}
       directory={directory.data}
       names={snap.names}
+      connected={snap.connected}
+      reconnecting={snap.reconnecting}
       onCheck={onCheck}
       onClose={() => {
         setCreating(false);
@@ -193,8 +206,21 @@ export function ChatView({
     />
   );
 
+  // A person adds themselves to a group whose scope takes them in (chat/shared.tsx canJoin).
+  const join = (groupId: string) =>
+    client.send({
+      type: "chat.add",
+      groupId,
+      member: { kind: "human", userId: meId, name: identity.name },
+    });
+
   if (!groupId || !s || !group) {
     const groups = s ? Object.values(s.groups).filter((g) => isMember(g, meId)) : [];
+    const joinable = s
+      ? Object.values(s.groups)
+          .filter((g) => canJoin(g, meId, me, orgId))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
     // The phone subtitle (mobile-chat): "3 groups · 2 unread".
     const totalUnread = s ? groups.reduce((n, g) => n + unreadIn(s, meId, g.id), 0) : 0;
     return (
@@ -210,9 +236,14 @@ export function ChatView({
           />
         }
         right={
-          <button type="button" className="btn primary sm" onClick={() => setCreating(true)}>
+          <button
+            type="button"
+            className="btn primary sm"
+            aria-label={copy.chat.newGroup}
+            onClick={() => setCreating(true)}
+          >
             <Icon d={ICONS.plus} size={14} />
-            {copy.chat.newGroup}
+            <span className="lbl">{copy.chat.newGroup}</span>
           </button>
         }
       >
@@ -244,6 +275,8 @@ export function ChatView({
               directory={directory.data}
               answering={snap.answering}
               me={me}
+              joinable={joinable}
+              onJoin={(g) => join(g.id)}
             />
           </>
         )}
@@ -252,6 +285,11 @@ export function ChatView({
   }
 
   const mine = isMember(group, meId);
+  // The seq of this person's latest message here: it moves when what the composer sent arrives.
+  const landed = (s.messages[group.id] ?? []).reduce(
+    (seq, m) => (m.author.kind === "human" && m.author.userId === meId ? m.seq : seq),
+    -1,
+  );
   const instructModel = (member: CouncilMember, text: string) => {
     if (!councilId) return;
     client.send({ type: "chat.council.instruct", councilId, profileId: member.profileId, text });
@@ -261,6 +299,9 @@ export function ChatView({
       group={group}
       meId={meId}
       directory={directory.data}
+      connected={snap.connected}
+      reconnecting={snap.reconnecting}
+      errors={snap.errors}
       onClose={() => {
         setConvening(false);
         if (convene) navigate(paths.chat(orgId, group.id));
@@ -314,11 +355,12 @@ export function ChatView({
           <button
             type="button"
             className={`btn sm${members ? " on" : ""}`}
+            aria-label={copy.council.panel}
             aria-pressed={members}
             onClick={() => setMembers((v) => !v)}
           >
             <Icon d={ICONS.columns} size={14} />
-            {copy.council.panel}
+            <span className="lbl">{copy.council.panel}</span>
           </button>
         }
         below={
@@ -336,7 +378,6 @@ export function ChatView({
               council={council}
               meId={meId}
               directory={directory.data}
-              onInstruct={instructModel}
               onClose={() => setMembers(false)}
             />
           ) : null
@@ -351,6 +392,8 @@ export function ChatView({
             member={target}
             meId={meId}
             directory={directory.data}
+            errors={snap.errors}
+            pending={snap.pending}
             onInstruct={instructModel}
           />
         ) : (
@@ -390,17 +433,19 @@ export function ChatView({
               aria-label={copy.council.convene}
               onClick={() => setConvening(true)}
             >
-              {copy.council.conveneShort}
+              <Icon d={ICONS.crew} size={14} />
+              <span className="lbl">{copy.council.conveneShort}</span>
             </button>
           )}
           <button
             type="button"
             className={`btn sm${members ? " on" : ""}`}
+            aria-label={copy.chat.members}
             aria-pressed={members}
             onClick={() => setMembers((v) => !v)}
           >
             <Icon d={ICONS.columns} size={14} />
-            {copy.chat.members}
+            <span className="lbl">{copy.chat.members}</span>
           </button>
         </>
       }
@@ -462,6 +507,7 @@ export function ChatView({
         answering={snap.answering}
         readAtOpen={readAtOpen}
         errors={snap.errors}
+        pending={snap.pending}
       />
       {mine ? (
         <Composer
@@ -470,12 +516,30 @@ export function ChatView({
           read={s.reads[meId]?.[group.id] ?? -1}
           live={live}
           directory={directory.data}
+          landed={landed}
+          errors={snap.errors}
           onSay={(text) => client.send({ type: "chat.say", groupId: group.id, text })}
           onRead={() => client.send({ type: "chat.read", groupId: group.id })}
         />
       ) : (
         <div className="composer-wrap">
-          <p className="hint small muted">{copy.chat.notAMember}</p>
+          {canJoin(group, meId, me, orgId) ? (
+            <div className="notin">
+              <span className="small muted">{copy.chat.notInYet}</span>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={!snap.connected}
+                onClick={() => join(group.id)}
+              >
+                {copy.chat.joinGroup(group.name)}
+              </button>
+            </div>
+          ) : (
+            <div className="notin">
+              <span className="small muted">{copy.chat.notAMember}</span>
+            </div>
+          )}
         </div>
       )}
     </Shell>

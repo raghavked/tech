@@ -5,11 +5,13 @@
  * council with its people at it (CouncilTable.tsx), the rounds as sections with
  * each model's answer as a card, the discussion as a stream with stance words, the chair's
  * plan as the plan card with owners and the team's ratings, the assignments as live agent
- * cards, the conclusion with its dissent, and a token meter); and the instruct room, a
- * one-to-one with one model whose words land as steers in that agent's session. Everything
- * renders from the chat reducer's `councils`; the ratings come from the chair's session.
+ * cards, the conclusion with each step's report and the dissent, and a token meter); and the
+ * instruct room, a one-to-one with one model whose words land as steers in that agent's
+ * session. Everything renders from the chat reducer's `councils`; the ratings come from the
+ * chair's session. Once a council has concluded its plan is a record: no dial, no decisions.
  */
 import {
+  type ChatClientMessage,
   type Council,
   type CouncilMember,
   type CouncilRound,
@@ -23,7 +25,15 @@ import {
   sameCouncilMember,
 } from "@henosis/chat";
 import { usageTotal } from "@henosis/protocol";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   api,
   type ChatDirectoryListing,
@@ -32,6 +42,14 @@ import {
   type SessionRow,
   useFetch,
 } from "../api.js";
+import {
+  Confirm,
+  TEXT_MAX,
+  TooLong,
+  useDrawerKeys,
+  useModal,
+  useSentDraft,
+} from "../chat/shared.js";
 import { HenosisClient, wsUrl } from "../client.js";
 import { copy } from "../copy.js";
 import {
@@ -78,16 +96,30 @@ export interface ConveneInput {
 
 // ---- the convene sheet ----------------------------------------------------------------------
 
+/**
+ * A modal dialog (chat/shared.tsx `useModal`): focus lands in Task, Tab stays inside, Escape
+ * closes. It stays open after Convene until the council's event arrives (the page then moves
+ * into its room) and says what the server refused instead of closing over it; while the socket
+ * is away it keeps what was typed and waits.
+ */
 export function ConveneSheet({
   group,
   meId,
   directory,
+  connected,
+  reconnecting,
+  errors,
   onClose,
   onConvene,
 }: {
   group: Group;
   meId: string;
   directory: ChatDirectoryListing | null;
+  /** The chat socket is open: a council is only convened while it is. */
+  connected: boolean;
+  reconnecting: boolean;
+  /** The chat client's errors: a convene the server refuses is said here, in the sheet. */
+  errors: readonly string[];
   onClose: () => void;
   onConvene: (input: ConveneInput) => void;
 }) {
@@ -105,6 +137,13 @@ export function ConveneSheet({
   const [vote, setVote] = useState(true);
   const [budget, setBudget] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const taskId = useId();
+  const chairId = useId();
+  const budgetId = useId();
+  useModal(box, onClose);
   // The profiles arrive a moment after the sheet opens: the convener's own model is in by
   // default, and the chair is proposed once, unless the person already chose one.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when the list first lands
@@ -112,6 +151,19 @@ export function ConveneSheet({
     if (mine) setPicked((prev) => (prev.size ? prev : new Set([mine.profileId])));
     if (proposed) setChair((prev) => prev || proposed.profileId);
   }, [mine?.profileId, proposed?.profileId]);
+  // What the server refuses while the convene is out comes back here, with the sheet as it was.
+  const errorsSeen = useRef(errors);
+  useEffect(() => {
+    if (errorsSeen.current === errors) return;
+    errorsSeen.current = errors;
+    if (!sending) return;
+    setSending(false);
+    setError(errors[errors.length - 1] ?? null);
+  }, [errors, sending]);
+  // A socket that drops while the convene is out may have lost it: Convene is offered again.
+  useEffect(() => {
+    if (reconnecting) setSending(false);
+  }, [reconnecting]);
   const toggle = (id: string) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -129,10 +181,13 @@ export function ConveneSheet({
       ...(isManagerModel(m) ? [copy.council.manager] : []),
       ...(modelWord(m) ? [modelWord(m)] : []),
     ].join(" · ");
+  const tooLong = task.trim().length > TEXT_MAX;
+  const ready = task.trim().length > 0 && !tooLong && chosen.length > 0 && connected && !sending;
   const submit = () => {
     const t = task.trim();
     if (!t) return setError(copy.council.needsTask);
     if (chosen.length === 0 || !chairRow) return setError(copy.council.needsMembers);
+    if (!ready) return;
     const rounds: CouncilRound[] = [];
     if (individual) rounds.push("individual");
     if (discussion) rounds.push("discussion");
@@ -141,6 +196,8 @@ export function ConveneSheet({
     if (rounds.length === 0) rounds.push("individual");
     const n = Math.max(0, Math.min(5, Number.parseInt(discussionRounds, 10) || 0));
     const b = Number.parseInt(budget, 10);
+    setError(null);
+    setSending(true);
     onConvene({
       groupId: group.id,
       task: t,
@@ -150,160 +207,197 @@ export function ConveneSheet({
       discussionRounds: discussion ? Math.max(1, n) : 0,
       budget: Number.isFinite(b) && b > 0 ? b : null,
     });
-    onClose();
   };
+  const round = (
+    label: string,
+    checked: boolean,
+    onChange: (on: boolean) => void,
+    disabled = false,
+  ) => (
+    <label className={`pick${checked ? " on" : ""}${disabled ? " off" : ""}`}>
+      <span className="meta">
+        <span className="nm">{label}</span>
+      </span>
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="cb" aria-hidden="true">
+        <Icon d={ICONS.check} size={13} />
+      </span>
+    </label>
+  );
   return (
-    <div className="sheet-wrap">
+    <div className="sheet-wrap convene-wrap">
       <button
         type="button"
         className="sheet-dim"
+        tabIndex={-1}
         aria-label={copy.council.cancel}
         onClick={onClose}
       />
-      <form
+      <div
         className="sheet convene"
-        aria-label={copy.council.sheet}
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
       >
-        <div className="row">
-          <span className="serif grow">{copy.council.sheet}</span>
-          <button
-            type="button"
-            className="btn ghost icon sm"
-            aria-label={copy.council.cancel}
-            onClick={onClose}
-          >
-            <Icon d={ICONS.close} size={14} />
-          </button>
-        </div>
-        <p className="small muted">{copy.council.intro}</p>
-        <label className="field">
-          {copy.council.task}
-          <textarea
-            className="input"
-            rows={3}
-            aria-label={copy.council.task}
-            placeholder={copy.council.taskHint}
-            value={task}
-            onChange={(e) => setTask(e.target.value)}
-          />
-        </label>
-        <h3>{copy.council.members}</h3>
-        <p className="small faint">{copy.council.membersHint}</p>
-        <fieldset className="picks" aria-label={copy.council.members}>
-          {models.map((m) => (
-            <label className="pick" key={m.profileId}>
-              <input
-                type="checkbox"
-                aria-label={m.name}
-                checked={picked.has(m.profileId)}
-                onChange={() => toggle(m.profileId)}
+        <form
+          className="form"
+          aria-label={copy.council.sheet}
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <div className="head">
+            <div>
+              <h2 id={titleId}>{copy.council.sheet}</h2>
+              <p className="sub">{copy.council.intro}</p>
+            </div>
+            <button
+              type="button"
+              className="btn ghost icon sm x"
+              aria-label={copy.council.cancel}
+              onClick={onClose}
+            >
+              <Icon d={ICONS.close} size={14} />
+            </button>
+          </div>
+          <div className="body">
+            <div className="field">
+              <label className="lbl" htmlFor={taskId}>
+                {copy.council.task}
+              </label>
+              <textarea
+                id={taskId}
+                className="input"
+                rows={3}
+                placeholder={copy.council.taskHint}
+                value={task}
+                aria-invalid={tooLong || undefined}
+                data-autofocus
+                onChange={(e) => setTask(e.target.value)}
               />
-              <Avatar id={m.profileId} name={m.name} agent />
-              <span className="serif">{m.name}</span>
-              <span className="small faint ellipsis">{modelLine(m)}</span>
-            </label>
-          ))}
-          {directory && models.length === 0 && (
-            <span className="small faint">{copy.council.noModels}</span>
-          )}
-        </fieldset>
-        <label className="field">
-          {copy.council.chair}
-          <select
-            className="select"
-            aria-label={copy.council.chair}
-            value={chairRow?.profileId ?? ""}
-            onChange={(e) => setChair(e.target.value)}
-          >
-            {models.map((m) => (
-              <option key={m.profileId} value={m.profileId}>
-                {m.name}
-                {isManagerModel(m) ? ` · ${copy.council.manager}` : ""}
-              </option>
-            ))}
-          </select>
-          <span className="small faint">{copy.council.chairHint}</span>
-        </label>
-        <h3>{copy.council.rounds}</h3>
-        <fieldset className="picks rounds" aria-label={copy.council.rounds}>
-          <label className="pick">
-            <input
-              type="checkbox"
-              checked={individual}
-              onChange={(e) => setIndividual(e.target.checked)}
-            />
-            {copy.council.roundIndividual}
-          </label>
-          <label className="pick">
-            <input
-              type="checkbox"
-              checked={discussion}
-              onChange={(e) => setDiscussion(e.target.checked)}
-            />
-            {copy.council.roundDiscussion}
-            <input
-              className="input sm n"
-              type="number"
-              min={1}
-              max={5}
-              aria-label={copy.council.discussionRounds}
-              value={discussionRounds}
-              disabled={!discussion}
-              onChange={(e) => setDiscussionRounds(e.target.value)}
-            />
-          </label>
-          <label className="pick">
-            <input
-              type="checkbox"
-              checked={synthesis}
-              onChange={(e) => setSynthesis(e.target.checked)}
-            />
-            {copy.council.roundSynthesis}
-          </label>
-          <label className="pick">
-            <input
-              type="checkbox"
-              checked={synthesis && vote}
-              disabled={!synthesis}
-              onChange={(e) => setVote(e.target.checked)}
-            />
-            {copy.council.roundVote}
-          </label>
-        </fieldset>
-        <label className="field">
-          {copy.council.budget}
-          <input
-            className="input"
-            type="number"
-            min={1}
-            aria-label={copy.council.budget}
-            placeholder={copy.council.budgetHint}
-            value={budget}
-            onChange={(e) => setBudget(e.target.value)}
-          />
-        </label>
-        {error && (
-          <p className="small danger" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="row" style={{ justifyContent: "flex-end", paddingTop: 8 }}>
-          <button type="button" className="btn sm" onClick={onClose}>
-            {copy.council.cancel}
-          </button>
-          <button
-            type="submit"
-            className="btn primary sm"
-            disabled={!task.trim() || chosen.length === 0}
-          >
-            {copy.council.start}
-          </button>
-        </div>
-      </form>
+              <TooLong text={task} say={copy.council.taskTooLong} />
+            </div>
+            <fieldset className="field" aria-label={copy.council.members}>
+              <span className="lbl">
+                {copy.council.members}
+                <span className="hint">{copy.chat.picked(chosen.length, models.length)}</span>
+              </span>
+              <span className="help">{copy.council.membersHint}</span>
+              <div className="picks">
+                {models.map((m) => {
+                  const on = picked.has(m.profileId);
+                  return (
+                    <label className={`pick model${on ? " on" : ""}`} key={m.profileId}>
+                      <Avatar id={m.profileId} name={m.name} agent />
+                      <span className="meta">
+                        <span className="nm serif">{m.name}</span>
+                        <span className="s">{modelLine(m)}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label={m.name}
+                        checked={on}
+                        onChange={() => toggle(m.profileId)}
+                      />
+                      <span className="cb" aria-hidden="true">
+                        <Icon d={ICONS.check} size={13} />
+                      </span>
+                    </label>
+                  );
+                })}
+                {directory && models.length === 0 && (
+                  <span className="help">{copy.council.noModels}</span>
+                )}
+              </div>
+            </fieldset>
+            <div className="field">
+              <label className="lbl" htmlFor={chairId}>
+                {copy.council.chair}
+              </label>
+              <select
+                id={chairId}
+                className="select"
+                value={chairRow?.profileId ?? ""}
+                onChange={(e) => setChair(e.target.value)}
+              >
+                {models.map((m) => (
+                  <option key={m.profileId} value={m.profileId}>
+                    {m.name}
+                    {isManagerModel(m) ? ` · ${copy.council.manager}` : ""}
+                  </option>
+                ))}
+              </select>
+              <span className="help">{copy.council.chairHint}</span>
+            </div>
+            <fieldset className="field" aria-label={copy.council.rounds}>
+              <span className="lbl">{copy.council.rounds}</span>
+              <div className="picks rounds">
+                {round(copy.council.roundIndividual, individual, setIndividual)}
+                <div className="with-n">
+                  {round(copy.council.roundDiscussion, discussion, setDiscussion)}
+                  <input
+                    className="input sm n"
+                    type="number"
+                    min={1}
+                    max={5}
+                    aria-label={copy.council.discussionRounds}
+                    title={copy.council.discussionRounds}
+                    value={discussionRounds}
+                    disabled={!discussion}
+                    onChange={(e) => setDiscussionRounds(e.target.value)}
+                  />
+                </div>
+                {round(copy.council.roundSynthesis, synthesis, setSynthesis)}
+                {round(copy.council.roundVote, synthesis && vote, setVote, !synthesis)}
+              </div>
+            </fieldset>
+            <div className="field">
+              <span className="lbl">
+                <label htmlFor={budgetId}>{copy.council.budget}</label>
+                <span className="hint">{copy.chat.optional}</span>
+              </span>
+              <input
+                id={budgetId}
+                className="input"
+                type="number"
+                min={1}
+                placeholder={copy.council.budgetHint}
+                value={budget}
+                onChange={(e) => setBudget(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="foot">
+            {error && (
+              <span className="small danger say" role="alert">
+                {error}
+              </span>
+            )}
+            {!error && reconnecting && (
+              <span className="small muted say" role="status">
+                {copy.council.conveneWhenBack}
+              </span>
+            )}
+            <span className="right">
+              <button type="button" className="btn sm" onClick={onClose}>
+                {copy.council.cancel}
+              </button>
+              <button type="submit" className="btn primary sm" disabled={!ready}>
+                {sending ? copy.council.starting : copy.council.start}
+              </button>
+            </span>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -467,6 +561,8 @@ export function CouncilRoom({
       : null,
   });
   const room = useRef<HTMLElement>(null);
+  const [ending, setEnding] = useState(false);
+  const concluded = council.status === "concluded";
   const arrive = (el: HTMLElement | null | undefined) => {
     if (!el) return;
     el.scrollIntoView({ block: "center", behavior: motionNow() === "full" ? "smooth" : "auto" });
@@ -492,7 +588,13 @@ export function CouncilRoom({
     );
   };
   return (
-    <section className="column page council" aria-label={copy.council.room} ref={room}>
+    <section
+      className="column page council"
+      aria-label={copy.council.room}
+      ref={room}
+      tabIndex={-1}
+      data-focus-home
+    >
       <header className="council-head">
         <div className="row wrap">
           <a className="small" href={paths.chat(orgId, group.id)}>
@@ -510,18 +612,48 @@ export function CouncilRoom({
           {copy.council.convenedBy(nameOf(council.by), modelsOf(council).length)} ·{" "}
           {copy.council.chairIs(council.chair.name)}
         </p>
-        {council.status !== "concluded" && council.by === meId && (
+        {!concluded && council.by === meId && (
           <div className="row">
             <button
               type="button"
               className="btn ghost sm danger"
-              onClick={() => {
-                if (confirm(copy.council.endConfirm)) onEnd();
-              }}
+              aria-expanded={ending}
+              onClick={() => setEnding((v) => !v)}
             >
               {copy.council.end}
             </button>
           </div>
+        )}
+        {!concluded && council.by === meId && ending && (
+          <Confirm
+            label={copy.council.endAsk}
+            className="endcouncil"
+            onKeep={() => setEnding(false)}
+          >
+            <p>
+              <b>{copy.council.endAsk}</b> {copy.council.endMeans}
+            </p>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn sm danger-solid"
+                onClick={() => {
+                  setEnding(false);
+                  onEnd();
+                }}
+              >
+                {copy.council.end}
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                data-keep
+                onClick={() => setEnding(false)}
+              >
+                {copy.council.keepGoing}
+              </button>
+            </div>
+          </Confirm>
         )}
       </header>
 
@@ -558,6 +690,7 @@ export function CouncilRoom({
                   me={plan.actor}
                   client={plan.client}
                   owners={owners}
+                  closed={concluded}
                 />
               )}
               {council.synthesis && !planRecord && (
@@ -693,7 +826,30 @@ export function CouncilRoom({
                 {copy.usage.chip(usageTotal(council.usage).toLocaleString("en-US"))}
               </span>
             </div>
-            {council.summary && <p>{council.summary}</p>}
+            {council.summary && <p className="summary">{council.summary}</p>}
+            {steps.some((st) => council.reports[st.id]) && (
+              <ol className="reports" aria-label={copy.council.reports}>
+                {steps.map((st) => {
+                  const report = council.reports[st.id];
+                  return (
+                    <li key={st.id}>
+                      <span className="t">
+                        <span className="serif">{st.title}</span>
+                        <span className="small faint">{st.owner.name}</span>
+                        <Pill
+                          kind="status"
+                          status={report?.status === "done" ? "done" : "blocked"}
+                          size="sm"
+                        >
+                          {report ? copy.council.report[report.status] : copy.council.noReport}
+                        </Pill>
+                      </span>
+                      {report?.text && <span className="small muted">{report.text}</span>}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
             {council.synthesis && council.synthesis.dissent.length > 0 ? (
               <Dissent council={council} />
             ) : (
@@ -846,7 +1002,6 @@ export function CouncilMembersPanel({
   council,
   meId,
   directory,
-  onInstruct,
   onClose,
 }: {
   orgId: string;
@@ -854,27 +1009,27 @@ export function CouncilMembersPanel({
   council: Council;
   meId: string;
   directory: ChatDirectoryListing | null;
-  onInstruct: (member: CouncilMember, text: string) => void;
   onClose: () => void;
 }) {
   const models = memberModels(directory);
   const nameOf = (id: string) => personName(group, directory, id) ?? id;
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const closed = council.status === "concluded";
+  useDrawerKeys(onClose);
   return (
     <>
       <button
         type="button"
         className="scrim sheet-scrim"
+        tabIndex={-1}
         aria-label={copy.council.closeMembers}
         onClick={onClose}
       />
       <aside className="drawer council-members" aria-label={copy.council.panel}>
         <div className="drawer-head">
-          <span>{copy.council.panel}</span>
+          <span className="serif">{copy.council.panel}</span>
+          <span className="sub">{copy.council.modelCount(modelsOf(council).length)}</span>
           <button
             type="button"
-            className="btn ghost icon sm"
+            className="btn ghost icon sm x"
             aria-label={copy.council.closeMembers}
             onClick={onClose}
           >
@@ -885,58 +1040,36 @@ export function CouncilMembersPanel({
           <h3>{copy.council.members}</h3>
           {modelsOf(council).map((m) => {
             const row = models.find((x) => x.profileId === m.profileId);
-            const draft = drafts[m.profileId] ?? "";
             const chair = sameCouncilMember(m, council.chair);
+            const said = instructionsFor(council, m, meId).length;
+            // One way in per model: its instruct room, where the private words are kept.
             return (
               <div className="member" key={m.profileId}>
-                <div className="person">
-                  <Avatar id={m.profileId} name={m.name} agent />
-                  <span className="name">
+                <Avatar id={m.profileId} name={m.name} agent />
+                <span className="name">
+                  <span className="t">
                     <span className="serif">{m.name}</span>
-                    <span className="small faint">
-                      {" "}
-                      · {ownerWord(m, nameOf)}
-                      {row && isManagerModel(row) ? ` · ${copy.council.manager}` : ""}
-                      {modelWord(row) ? ` · ${modelWord(row)}` : ""}
-                    </span>
+                    {chair && <Pill size="sm">{copy.council.chair}</Pill>}
                   </span>
-                  {chair && <Pill size="sm">{copy.council.chair}</Pill>}
-                </div>
-                {!closed && (
-                  <form
-                    className="row instruct-box"
-                    aria-label={copy.council.instructRoom(m.name)}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const t = draft.trim();
-                      if (!t) return;
-                      onInstruct(m, t);
-                      setDrafts((d) => ({ ...d, [m.profileId]: "" }));
-                    }}
-                  >
-                    <input
-                      className="input sm grow"
-                      aria-label={copy.council.instructRoom(m.name)}
-                      placeholder={copy.council.instructPlaceholder(m.name)}
-                      value={draft}
-                      onChange={(e) => setDrafts((d) => ({ ...d, [m.profileId]: e.target.value }))}
-                    />
-                    <button type="submit" className="btn sm" disabled={!draft.trim()}>
-                      {copy.council.instruct}
-                    </button>
-                  </form>
-                )}
-                <a
-                  className="small"
-                  href={paths.instruct(orgId, group.id, council.id, m.profileId)}
-                >
-                  {copy.council.instructRoom(m.name)}
-                </a>
-                <span className="small faint">
-                  {instructionsFor(council, m, meId).length
-                    ? `${instructionsFor(council, m, meId).length} · ${copy.council.privateTo(ownerWord(m, nameOf))}`
-                    : ""}
+                  <span className="s">
+                    {ownerWord(m, nameOf)}
+                    {row && isManagerModel(row) ? ` · ${copy.council.manager}` : ""}
+                    {modelWord(row) ? ` · ${modelWord(row)}` : ""}
+                  </span>
+                  {said > 0 && (
+                    <span className="s">
+                      {copy.council.instructions(said)} ·{" "}
+                      {copy.council.privateTo(m.userId ? nameOf(m.userId) : copy.council.shared)}
+                    </span>
+                  )}
                 </span>
+                <a
+                  className="open"
+                  href={paths.instruct(orgId, group.id, council.id, m.profileId)}
+                  aria-label={copy.council.instructRoom(m.name)}
+                >
+                  {copy.council.instruct}
+                </a>
               </div>
             );
           })}
@@ -955,6 +1088,8 @@ export function InstructRoom({
   member,
   meId,
   directory,
+  errors,
+  pending,
   onInstruct,
 }: {
   orgId: string;
@@ -963,11 +1098,23 @@ export function InstructRoom({
   member: CouncilMember;
   meId: string;
   directory: ChatDirectoryListing | null;
+  /** The chat client's errors: an instruction the server refuses comes back into the box. */
+  errors: readonly string[];
+  /** What the chat client holds until the socket is back (chatClient.ts). */
+  pending: readonly ChatClientMessage[];
   onInstruct: (member: CouncilMember, text: string) => void;
 }) {
   const nameOf = (id: string) => personName(group, directory, id) ?? id;
   const owner = member.userId ? nameOf(member.userId) : copy.council.shared;
   const [text, setText] = useState("");
+  // Said while the socket was away: shown under the rest until the server has them.
+  const waiting = pending.flatMap((m) =>
+    m.type === "chat.council.instruct" &&
+    m.councilId === council.id &&
+    m.profileId === member.profileId
+      ? [m.text]
+      : [],
+  );
   const end = useRef<HTMLDivElement>(null);
   // The private words and the model's replies that cite this person, in the order they fell.
   const lines = useMemo(() => {
@@ -989,11 +1136,17 @@ export function InstructRoom({
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a line lands
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [last]);
+  }, [last, waiting.length]);
   const closed = council.status === "concluded";
+  // What was sent is remembered until it lands; a refusal puts it back if the box is empty.
+  const mine = lines.filter((l) => l.kind === "instruction" && l.by === meId);
+  const restore = useCallback((sent: string) => setText((now) => (now.trim() ? now : sent)), []);
+  const markSent = useSentDraft(mine[mine.length - 1]?.seq ?? -1, errors, restore);
+  const tooLong = text.trim().length > TEXT_MAX;
   const submit = () => {
     const t = text.trim();
-    if (!t || closed) return;
+    if (!t || closed || tooLong) return;
+    markSent(t);
     onInstruct(member, t);
     setText("");
   };
@@ -1016,7 +1169,7 @@ export function InstructRoom({
             <span className="small muted"> · {copy.council.instructIntro(member.name, owner)}</span>
           </span>
         </div>
-        {lines.length === 0 && (
+        {lines.length === 0 && waiting.length === 0 && (
           <EmptyState text={copy.council.instructEmpty} className="council-empty" />
         )}
         {lines.map((l) =>
@@ -1039,6 +1192,16 @@ export function InstructRoom({
             </div>
           ),
         )}
+        {waiting.map((t, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: held words have no id until they are sent
+          <div className="msg human mine waiting" key={i}>
+            <div className="meta">
+              <span className="who">{nameOf(meId)}</span>
+              <span className="faint small">{copy.chat.waitingToSend}</span>
+            </div>
+            <div className="text">{t}</div>
+          </div>
+        ))}
         <div ref={end} />
       </section>
       <div className="composer-wrap">
@@ -1056,6 +1219,7 @@ export function InstructRoom({
             placeholder={copy.council.instructPlaceholder(member.name)}
             value={text}
             disabled={closed}
+            aria-invalid={tooLong || undefined}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -1065,13 +1229,17 @@ export function InstructRoom({
             }}
           />
           <div className="bar">
-            <span className="small faint">{copy.council.privateTo(owner)}</span>
+            {tooLong ? (
+              <TooLong text={text} say={copy.council.instructTooLong} />
+            ) : (
+              <span className="small faint">{copy.council.privateTo(owner)}</span>
+            )}
             <div className="right">
               <button
                 type="submit"
                 className="send"
                 aria-label={copy.council.instructSend}
-                disabled={!text.trim() || closed}
+                disabled={!text.trim() || closed || tooLong}
               >
                 <Icon d={ICONS.send} />
               </button>

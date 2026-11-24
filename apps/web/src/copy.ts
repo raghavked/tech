@@ -1643,7 +1643,16 @@ export const copy = {
     messages: "Messages",
     groups: "Groups",
     noGroups: "No groups yet. Start one with a person and an agent.",
-    notAMember: "You are not in this group. Ask its creator, a host or a lead to add you.",
+    notAMember: "You are not in this group. Its creator, a host or a lead can add you.",
+    /** A group whose scope takes this person in: they join on their own. */
+    notInYet: "You are not in this group yet.",
+    join: "Join",
+    joinGroup: (group: string) => `Join #${group}`,
+    joinedGroup: (group: string) => `You joined #${group}`,
+    sectionJoin: "Groups you can join",
+    sectionJoinSub: "open to you, and you are not in them yet",
+    joinLine: (people: number, agents: number, creator: string) =>
+      `${plural(people, "person", "people")} · ${plural(agents, "agent")} · started by ${creator}`,
     unknownGroup: "No such group here.",
     joining: "Opening…",
     members: "Members",
@@ -1714,8 +1723,14 @@ export const copy = {
     composer: "Write a message",
     label: "Message",
     placeholder: (group: string) => `Say something in #${group}`,
-    placeholderMention: "Say something; @ mentions a person or an agent",
     send: "Send",
+    /** Under a box whose text is over the wire's limit; Send stays off until it fits. */
+    tooLong: (max: number, now: number) =>
+      `Messages hold up to ${max.toLocaleString("en-US")} characters. This one has ${now.toLocaleString("en-US")}.`,
+    /** A message said while the connection was away, drawn muted until it goes out. */
+    waitingToSend: "waiting to send",
+    /** The line a screen reader hears when someone else's message lands. */
+    heard: (who: string, text: string) => `${who}: ${text}`,
     hintEnter: "to send",
     hintShift: "for a new line",
     hintAt: "to mention a person or an agent",
@@ -1769,7 +1784,7 @@ export const copy = {
     nameHint: "proration",
     nameFree: "free",
     nameTaken: "taken",
-    nameHelp: "Lowercase and dashes. People will say ",
+    nameHelp: (max: number) => `Any words, up to ${max} characters. People will say `,
     purpose: "Purpose",
     purposeHint: "What is this group for?",
     purposeHelp: "Shown next to the name in the list and in the topbar.",
@@ -1779,9 +1794,10 @@ export const copy = {
     scopeOrg: "Whole organisation",
     scopeOrgRule: (org: string) => `Anyone at ${org} can find and join it.`,
     scopeTeam: (team: string) => `Team ${team}`,
-    scopeTeamRule: (team: string) => `The people on ${team} can find it; others need an invite.`,
+    scopeTeamRule: (team: string) =>
+      `The people on ${team} can find and join it. A host adds anyone else.`,
     scopeProject: (project: string) => `Project ${project}`,
-    scopeProjectRule: (project: string) => `Only people and agents on ${project}.`,
+    scopeProjectRule: (project: string) => `For ${project}. A host adds its people and agents.`,
     membersHead: "Members",
     membersHint: "pick people and live agents; you are in it already",
     searchMembers: "Add a person or an agent",
@@ -1791,6 +1807,10 @@ export const copy = {
     youOwner: "you · creator",
     agentNote: (status: string, owner: string) =>
       ` is ${status.toLowerCase()}. A mention reaches it now, and it answers once ${owner} brings it back.`,
+    agentIdleNote: (status: string) =>
+      ` is ${status.toLowerCase()}. A mention starts its next turn.`,
+    /** In the sheet's foot while the connection is away: Create waits, what was typed stays. */
+    createWhenBack: "Reconnecting. Create it when the connection is back.",
     inCircle: (people: number, agents: number) =>
       `${plural(people, "person", "people")} and ${plural(agents, "agent")} in the circle`,
     create: (name: string) => `Create #${name}`,
@@ -1804,7 +1824,9 @@ export const copy = {
     starts: (who: string, name: string) => `${who} starts #${name}.`,
     joinCircle: " join the circle.",
     joinsCircleOne: " joins the circle.",
-    factFind: (scope: string) => `${scope} can find it. Outside it, you or a lead add people.`,
+    /** The preview's first fact, after the scope's name in bold. */
+    factFind: "can find and join it. You, a host or a lead add anyone else.",
+    factInvite: "only. You, a host or a lead add its people.",
     previewAgentName: "Billing page",
     factMentionA: "A message that says ",
     factMentionB: " reaches its session as a steer; its next words come back here as ",
@@ -1855,9 +1877,17 @@ export const copy = {
     budget: "Token budget",
     budgetHint: "Leave empty for none",
     start: "Convene",
+    starting: "Convening…",
+    /** In the sheet's foot while the connection is away: Convene waits, what was typed stays. */
+    conveneWhenBack: "Reconnecting. Convene when the connection is back.",
     cancel: "Cancel",
     convened: (n: number) => `Council convened with ${plural(n, "model")}`,
     needsTask: "Say what the council should work out.",
+    /** Under the Task field and the instruct box when the text is over the wire's limit. */
+    taskTooLong: (max: number, now: number) =>
+      `A task holds up to ${max.toLocaleString("en-US")} characters. This one has ${now.toLocaleString("en-US")}.`,
+    instructTooLong: (max: number, now: number) =>
+      `An instruction holds up to ${max.toLocaleString("en-US")} characters. This one has ${now.toLocaleString("en-US")}.`,
     needsMembers: "Pick at least one member model.",
     /** The rail card and the group's strip: "Council · 4 models · discussion 1 of 1". */
     card: (models: number, label: string) => `Council · ${plural(models, "model")} · ${label}`,
@@ -1886,7 +1916,10 @@ export const copy = {
     chairIs: (name: string) => `chair ${name}`,
     end: "End the council",
     ended: "Council ended",
-    endConfirm: "End this council now? The models stop and the plan is abandoned.",
+    /** The inline confirm under End the council: the question, what it does, the way back. */
+    endAsk: "End this council now?",
+    endMeans: "The models stop and the plan is abandoned.",
+    keepGoing: "Keep going",
     roundTitle: {
       individual: "Each answers alone",
       discussion: (i: number, of: number) => (of > 1 ? `Discussion ${i} of ${of}` : "Discussion"),
@@ -1915,6 +1948,9 @@ export const copy = {
     assigned: (name: string) => `assigned to ${name}`,
     assignmentOpening: "Opening the session…",
     report: { done: "Done", blocked: "Blocked", revised: "Revised" },
+    /** The conclusion's list of steps: what each owner reported, or that nothing came back. */
+    reports: "What each step reported",
+    noReport: "No report",
     reported: (status: string) => `reported ${status}`,
     conclusion: "Conclusion",
     concluded: (outcome: string) => `Concluded · ${outcome}`,
@@ -1926,6 +1962,9 @@ export const copy = {
     instructIntro: (name: string, owner: string) =>
       `A private word to ${name}. Only ${owner} and the chair see it; the model cites you in its next council message.`,
     instructPlaceholder: (name: string) => `Tell ${name} something in private`,
+    /** The members panel: how many models sit in the council, and a model's private words. */
+    modelCount: (n: number) => plural(n, "model"),
+    instructions: (n: number) => plural(n, "private word"),
     instructLabel: "Instruction",
     instructSend: "Send",
     instructEmpty: "Nothing said in private yet.",

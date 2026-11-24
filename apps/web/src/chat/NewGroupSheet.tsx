@@ -2,17 +2,19 @@
  * The New group sheet (new-group): two halves over the shell. Left, the form: NAME with `#` as
  * a serif prefix and the live "free" check, PURPOSE, SCOPE as radio cards each stating its
  * rule, MEMBERS as one search bar over two pick lists of one shape (people, live agents) with
- * "you · creator" already in, a warn-soft note for a pick that is not running, and the roster
+ * "you · creator" already in, a warn-soft note for a pick that waits on someone, and the roster
  * footer with "Create #name". Right, "How it will open": the group page in miniature, updated
  * as you pick, with three facts under it. The preview composer has no Team | Agent segment.
+ * The sheet is a modal dialog: focus lands in Name, Tab stays inside, Escape closes, and focus
+ * goes back to what opened it (chat/shared.tsx `useModal`).
  */
-import type { ChatMember, ChatScope } from "@henosis/chat";
-import { useEffect, useState } from "react";
+import { type ChatMember, type ChatScope, GROUP_NAME_MAX } from "@henosis/chat";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ChatDirectoryListing, Me } from "../api.js";
 import { copy } from "../copy.js";
 import { initials } from "../identity.js";
 import { Avatar, ICONS, Icon, Mark } from "../ui.js";
-import { AgentTile, Hash, joinNames, statusCls, statusWord } from "./shared.js";
+import { AgentTile, Hash, joinNames, statusCls, statusWord, useModal } from "./shared.js";
 
 export interface NewGroupInput {
   name: string;
@@ -29,6 +31,8 @@ export function NewGroupSheet({
   meName,
   directory,
   names,
+  connected,
+  reconnecting,
   onCheck,
   onClose,
   onCreate,
@@ -41,6 +45,10 @@ export function NewGroupSheet({
   directory: ChatDirectoryListing | null;
   /** What the server said about names typed so far: true when free. */
   names: Record<string, boolean>;
+  /** The chat socket is open: a group is only created while it is. */
+  connected: boolean;
+  /** The socket dropped and is dialling again: the sheet says so and keeps what was typed. */
+  reconnecting: boolean;
   onCheck: (name: string) => void;
   onClose: () => void;
   onCreate: (input: NewGroupInput) => void;
@@ -52,6 +60,9 @@ export function NewGroupSheet({
   const [liveOnly, setLiveOnly] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [just, setJust] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useModal(box, onClose);
   const projects = (me?.projects ?? []).filter((p) => p.orgId === orgId);
   const teams = [...new Map(projects.map((p) => [p.teamId, p.teamName])).entries()];
   const people = (directory?.people ?? []).filter((p) => p.id !== meId);
@@ -88,7 +99,12 @@ export function NewGroupSheet({
   };
   const pickedPeople = people.filter((p) => picked.has(`human:${p.id}`));
   const pickedAgents = agents.filter((a) => picked.has(`agent:${a.projectId}/${a.sessionId}`));
-  const notRunning = pickedAgents.find((a) => a.live !== "running");
+  // An agent that waits on a person answers only once they act; an idle one starts on the mention.
+  const waiting = pickedAgents.find(
+    (a) => a.live === "paused" || a.live === "blocked" || a.live === "awaiting_approval",
+  );
+  const idle = waiting ? undefined : pickedAgents.find((a) => a.live !== "running");
+  const projectScope = scope.startsWith("project:");
   const scopeOf = (): ChatScope => {
     if (scope.startsWith("team:")) return { teamId: scope.slice(5) };
     if (scope.startsWith("project:")) {
@@ -102,7 +118,7 @@ export function NewGroupSheet({
     : scope.startsWith("project:")
       ? (projects.find((p) => p.projectId === scope.slice(8))?.name ?? "")
       : orgName;
-  const canCreate = trimmed.length > 0 && free !== false;
+  const canCreate = trimmed.length > 0 && free !== false && connected;
   const submit = () => {
     if (!canCreate) return;
     const members: ChatMember[] = [
@@ -140,8 +156,21 @@ export function NewGroupSheet({
   const joinSentence = [...pickedPeople.map((p) => p.name), ...pickedAgents.map((a) => a.title)];
   return (
     <div className="sheet-wrap newgroup-wrap">
-      <button type="button" className="sheet-dim" aria-label={copy.chat.cancel} onClick={onClose} />
-      <div className="sheet newgroup">
+      <button
+        type="button"
+        className="sheet-dim"
+        tabIndex={-1}
+        aria-label={copy.chat.cancel}
+        onClick={onClose}
+      />
+      <div
+        className="sheet newgroup"
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <form
           className="form"
           aria-label={copy.chat.newGroup}
@@ -152,7 +181,7 @@ export function NewGroupSheet({
         >
           <div className="head">
             <div>
-              <h2>{copy.chat.newGroup}</h2>
+              <h2 id={titleId}>{copy.chat.newGroup}</h2>
               <p className="sub">{copy.chat.newGroupSub}</p>
             </div>
             <button
@@ -176,7 +205,8 @@ export function NewGroupSheet({
                     aria-label={copy.chat.name}
                     placeholder={copy.chat.nameHint}
                     value={name}
-                    maxLength={80}
+                    maxLength={GROUP_NAME_MAX}
+                    data-autofocus
                     onChange={(e) => setName(e.target.value)}
                   />
                   {trimmed && free === true && (
@@ -190,7 +220,7 @@ export function NewGroupSheet({
                   )}
                 </label>
                 <span className="help">
-                  {copy.chat.nameHelp}
+                  {copy.chat.nameHelp(GROUP_NAME_MAX)}
                   <code>#{trimmed || copy.chat.nameHint}</code>.
                 </span>
               </div>
@@ -368,12 +398,21 @@ export function NewGroupSheet({
                   )}
                 </fieldset>
               </div>
-              {notRunning && (
+              {waiting && (
                 <p className="note">
                   <Icon d={ICONS.bell} size={14} />
                   <span>
-                    <b>{notRunning.title}</b>
-                    {copy.chat.agentNote(statusWord(notRunning.live), nameOf(notRunning.ownerId))}
+                    <b>{waiting.title}</b>
+                    {copy.chat.agentNote(statusWord(waiting.live), nameOf(waiting.ownerId))}
+                  </span>
+                </p>
+              )}
+              {idle && (
+                <p className="note quiet">
+                  <Icon d={ICONS.handoff} size={14} />
+                  <span>
+                    <b>{idle.title}</b>
+                    {copy.chat.agentIdleNote(statusWord(idle.live))}
                   </span>
                 </p>
               )}
@@ -399,6 +438,11 @@ export function NewGroupSheet({
               </span>
               {copy.chat.inCircle(pickedPeople.length + 1, pickedAgents.length)}
             </span>
+            {reconnecting && (
+              <span className="small muted away" role="status">
+                {copy.chat.createWhenBack}
+              </span>
+            )}
             <span className="right">
               <button type="button" className="btn sm" onClick={onClose}>
                 {copy.chat.cancel}
@@ -517,7 +561,6 @@ export function NewGroupSheet({
                   )}
                 </div>
                 <div className="row">
-                  <span className="ph small">{copy.chat.placeholderMention}</span>
                   <span className="send" aria-hidden="true">
                     <Icon d={ICONS.send} size={14} />
                   </span>
@@ -528,7 +571,7 @@ export function NewGroupSheet({
               <div className="fact">
                 <Icon d={ICONS.columns} size={14} />
                 <span>
-                  <b>{scopeWord}</b> {copy.chat.factFind(scopeWord).slice(scopeWord.length + 1)}
+                  <b>{scopeWord}</b> {projectScope ? copy.chat.factInvite : copy.chat.factFind}
                 </span>
               </div>
               <div className="fact">

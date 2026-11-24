@@ -375,7 +375,7 @@ describe("the reducer and the protocol through a whole council", () => {
     expect(chat.council(c.id)).toMatchObject({
       status: "concluded",
       outcome: "abandoned",
-      summary: "ended by dee",
+      summary: "Ended by Dee.",
     });
     const d = chat.convene("bo", g.id, { task: "Again", members: [boModel] });
     chat.endCouncil("bo", d.id, "changed my mind");

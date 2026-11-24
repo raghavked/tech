@@ -10,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,7 +20,16 @@ import type { ChatDirectoryListing } from "../api.js";
 import { copy } from "../copy.js";
 import { closeHint } from "../shell.js";
 import { Avatar, ICONS, Icon } from "../ui.js";
-import { AgentTile, type Live, Match, nameOfIn, statusWord } from "./shared.js";
+import {
+  AgentTile,
+  type Live,
+  Match,
+  nameOfIn,
+  statusWord,
+  TEXT_MAX,
+  TooLong,
+  useSentDraft,
+} from "./shared.js";
 
 interface Option {
   m: ChatMember;
@@ -33,6 +43,8 @@ export function Composer({
   read,
   live,
   directory,
+  landed,
+  errors,
   onSay,
   onRead,
 }: {
@@ -42,11 +54,18 @@ export function Composer({
   read: number;
   live: Live;
   directory: ChatDirectoryListing | null;
+  /** Seq of this person's latest message in the group: it moves when what they sent arrives. */
+  landed: number;
+  /** The chat client's errors: a draft the server refuses comes back into the box. */
+  errors: readonly string[];
   onSay: (text: string) => void;
   onRead: () => void;
 }) {
   const [text, setText] = useState("");
   const [sel, setSel] = useState(0);
+  // Escape puts the @ list away for the word being typed; typing on brings it back.
+  const [closed, setClosed] = useState<string | null>(null);
+  const listId = useId();
   const ta = useRef<HTMLTextAreaElement>(null);
   const nameOf = nameOfIn(group, directory);
   // Mark read while the page is in view: now, when something lands, and when it comes back.
@@ -83,8 +102,9 @@ export function Composer({
       ? { q: (m[1] ?? "").toLowerCase(), start: before.length - (m[1] ?? "").length - 1 }
       : null;
   }, [text]);
+  const queryKey = query ? `${query.start}:${query.q}` : null;
   const options = useMemo<Option[]>(() => {
-    if (!query) return [];
+    if (!query || closed === `${query.start}:${query.q}`) return [];
     const hit = group.members.filter((m) => {
       const hay = [memberName(m), memberId(m)].map((x) => x.toLowerCase());
       return hay.some((h) => h.startsWith(query.q)) || hay.some((h) => h.includes(query.q));
@@ -102,7 +122,7 @@ export function Composer({
         });
     }
     return out.slice(0, 6);
-  }, [group.members, query, live]);
+  }, [group.members, query, live, closed]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the cursor when the list changes
   useEffect(() => setSel(0), [options.length, query?.q]);
 
@@ -126,18 +146,24 @@ export function Composer({
     caretAfter.current = query.start + memberName(m).length + 2;
     setText(next);
   };
-  const submit = () => {
-    const t = text.trim();
-    if (!t) return;
-    onSay(t);
-    setText("");
-    if (ta.current) ta.current.style.height = "auto";
-  };
-  const grow = () => {
+  // The box grows with what it holds, also when a refused draft is put back into it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again whenever the text changes
+  useLayoutEffect(() => {
     const el = ta.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text]);
+  // What was sent stays remembered until it arrives; a refusal puts it back if the box is empty.
+  const restore = useCallback((sent: string) => setText((now) => (now.trim() ? now : sent)), []);
+  const markSent = useSentDraft(landed, errors, restore);
+  const tooLong = text.trim().length > TEXT_MAX;
+  const submit = () => {
+    const t = text.trim();
+    if (!t || tooLong) return;
+    markSent(t);
+    onSay(t);
+    setText("");
   };
   const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (options.length > 0) {
@@ -155,6 +181,13 @@ export function Composer({
         e.preventDefault();
         const o = options[sel];
         if (o) pick(o.m);
+        return;
+      }
+      if (e.key === "Escape") {
+        // The list closes and the key stops here: the drawer beside the page stays open.
+        e.preventDefault();
+        e.stopPropagation();
+        setClosed(queryKey);
         return;
       }
     }
@@ -179,14 +212,21 @@ export function Composer({
           aria-label={copy.chat.label}
           placeholder={copy.chat.placeholder(group.name)}
           value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            grow();
-          }}
+          aria-autocomplete="list"
+          aria-haspopup="listbox"
+          aria-controls={options.length > 0 ? listId : undefined}
+          aria-activedescendant={options.length > 0 ? `${listId}-${sel}` : undefined}
+          aria-invalid={tooLong || undefined}
+          onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
         />
         {options.length > 0 && query && (
-          <div className="mention-list" role="listbox" aria-label={copy.chat.mentionList}>
+          <div
+            className="mention-list"
+            id={listId}
+            role="listbox"
+            aria-label={copy.chat.mentionList}
+          >
             <div className="head">
               {copy.chat.mentionHead(group.name)}
               <span className="q">
@@ -200,7 +240,9 @@ export function Composer({
                 <button
                   type="button"
                   role="option"
+                  id={`${listId}-${i}`}
                   aria-selected={i === sel}
+                  tabIndex={-1}
                   className={i === sel ? "on" : ""}
                   key={memberKey(m)}
                   onMouseDown={(e) => e.preventDefault()}
@@ -252,13 +294,13 @@ export function Composer({
           </div>
         )}
         <div className="bar">
-          <span className="small faint">{copy.chat.placeholderMention}</span>
+          <TooLong text={text} />
           <div className="right">
             <button
               type="submit"
               className="send"
               aria-label={copy.chat.send}
-              disabled={!text.trim()}
+              disabled={!text.trim() || tooLong}
             >
               <Icon d={ICONS.send} />
             </button>

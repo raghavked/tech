@@ -13,6 +13,11 @@ import {
   MAX_DISCUSSION_ROUNDS,
 } from "./events.js";
 
+/** The most characters a message, a council task or a private instruction holds. */
+export const CHAT_TEXT_MAX = 4000;
+/** The most characters a group name holds. */
+export const GROUP_NAME_MAX = 80;
+
 export const ChatClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("chat.subscribe"),
@@ -26,7 +31,7 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat.unsubscribe") }),
   z.object({
     type: z.literal("chat.create"),
-    name: z.string().min(1).max(80),
+    name: z.string().min(1).max(GROUP_NAME_MAX),
     scope: ChatScope.default({}),
     purpose: z.string().max(400).default(""),
     members: z.array(ChatMember).default([]),
@@ -36,13 +41,13 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("chat.rename"),
     groupId: z.string(),
-    name: z.string().min(1).max(80),
+    name: z.string().min(1).max(GROUP_NAME_MAX),
     purpose: z.string().max(400).optional(),
   }),
   z.object({
     type: z.literal("chat.say"),
     groupId: z.string(),
-    text: z.string().min(1).max(4000),
+    text: z.string().min(1).max(CHAT_TEXT_MAX),
     replyTo: z.string().optional(),
   }),
   z.object({ type: z.literal("chat.read"), groupId: z.string() }),
@@ -51,7 +56,7 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("chat.council.convene"),
     groupId: z.string().min(1),
-    task: z.string().min(1).max(4000),
+    task: z.string().min(1).max(CHAT_TEXT_MAX),
     members: z.array(CouncilMember).min(1).max(MAX_COUNCIL_MEMBERS),
     /** Defaults to the convener's own model among the members, else the first member. */
     chair: CouncilMember.optional(),
@@ -68,7 +73,7 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
     type: z.literal("chat.council.instruct"),
     councilId: z.string().min(1),
     profileId: z.string().min(1),
-    text: z.string().min(1).max(4000),
+    text: z.string().min(1).max(CHAT_TEXT_MAX),
   }),
   /** End a council early (the convener or a lead). */
   z.object({
@@ -84,7 +89,7 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
     role: GroupRole,
   }),
   /** Is this name free for a new group? Answered with `chat.name` as the name is typed. */
-  z.object({ type: z.literal("chat.check"), name: z.string().max(80) }),
+  z.object({ type: z.literal("chat.check"), name: z.string().max(GROUP_NAME_MAX) }),
 ]);
 export type ChatClientMessage = z.infer<typeof ChatClientMessage>;
 

@@ -56,6 +56,7 @@ export const PlanCard = memo(
     prev.planId === next.planId &&
     prev.client === next.client &&
     prev.me.id === next.me.id &&
+    prev.closed === next.closed &&
     ownersSig(prev.owners) === ownersSig(next.owners) &&
     planSig(prev.s, prev.planId, prev.me.id) === planSig(next.s, next.planId, next.me.id),
 );
@@ -83,6 +84,7 @@ function PlanCardRow({
   me,
   client,
   owners,
+  closed = false,
 }: {
   s: SessionState;
   planId: string;
@@ -90,6 +92,8 @@ function PlanCardRow({
   client: HenosisClient;
   /** The council (docs/19_council.md): the member model that owns each step, by step id. */
   owners?: Record<string, string>;
+  /** The council has concluded: the plan is a record, with no dial to turn and no decision. */
+  closed?: boolean;
 }) {
   const p = s.plans[planId];
   const [note, setNote] = useState("");
@@ -101,9 +105,10 @@ function PlanCardRow({
   const live = !p.supersededBy;
   const moment = momentOf(p);
   const showDial = live && human && rank >= ROLE_RANK.contributor;
-  const canRate = showDial && p.status === "proposed";
+  const canRate = showDial && !closed && p.status === "proposed";
   const canDecide =
     live &&
+    !closed &&
     human &&
     rank >= ROLE_RANK.driver &&
     (p.status === "proposed" || p.status === "approved");
@@ -155,7 +160,10 @@ function PlanCardRow({
     >
       <div className="head">
         <span className="serif">{copy.plan.heading(p.steps.length)}</span>
-        <span className="small faint">{copy.plan.proposedOn(p.turn)}</span>
+        {/* A council's plan is not written on a turn of this session, and turn 0 is none. */}
+        {!owners && p.turn > 0 && (
+          <span className="small faint">{copy.plan.proposedOn(p.turn)}</span>
+        )}
         <span className={`status plan-${p.status}`}>{statusWord}</span>
       </div>
       <p className="goal">
@@ -283,8 +291,8 @@ function PlanCardRow({
         // The person who said no, their note as a quote, what the agent does now, one action.
         <div className="decision">
           {p.note && <q className="serif">{p.note}</q>}
-          <p className="small muted so">{copy.bad.rejectedSo}</p>
-          {human && (
+          {!closed && <p className="small muted so">{copy.bad.rejectedSo}</p>}
+          {human && !closed && (
             <button
               type="button"
               className="btn primary sm"

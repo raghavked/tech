@@ -3707,14 +3707,62 @@ a.btn:hover {
   font-size: 13.5px;
 }
 
+/* said while the connection was away (chatClient.ts pending): there, muted, until it goes out */
+.msg.waiting .text {
+  color: var(--ink-3);
+}
+.msg.waiting .meta .when,
+.msg.waiting .meta .small {
+  font-style: italic;
+}
+/* someone who is not in the group: one line, and Join where the group's scope takes them in */
+.composer-wrap .notin {
+  width: min(var(--col), 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--line);
+  background: var(--surface);
+  text-align: center;
+}
+/* Groups you can join: the list's row with a link for a name and Join at the side */
+.grouprow.joinable:hover {
+  transform: none;
+  box-shadow: none;
+}
+.grouprow.joinable .name {
+  text-decoration: none;
+}
+.grouprow.joinable .name:hover {
+  text-decoration: underline;
+}
+.grouprow.joinable .side {
+  justify-content: center;
+}
+
 /* ---- the members drawer ---- */
 .drawer.members {
   width: min(470px, 100%);
   padding: 0;
   gap: 0;
-  position: relative;
-  z-index: 4;
   --avatar-edge: var(--surface);
+}
+/* beside the column the drawer is its own layer, so the role menu opens over what follows; on a
+   phone it is the one bottom sheet (fixed, above its scrim) and must not take these */
+@media (min-width: 481px) {
+  .drawer.members {
+    position: relative;
+    z-index: 4;
+  }
+}
+.drawer.members:focus,
+.column.page.council:focus {
+  outline: 0;
 }
 .drawer.members .drawer-head {
   display: flex;
@@ -4034,12 +4082,21 @@ a.btn:hover {
   min-height: 28px;
   padding: 0 9px;
   font-size: 12.5px;
-  display: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) ease;
 }
+/* in the tab order always; seen when the row is hovered, holds focus, or asks its question */
 .drawer.members .mrow:hover .side .btn.ghost.sm,
-.drawer.members .mrow .side .btn.ghost.sm.show,
-.drawer.members .mrow .side .btn.ghost.sm:focus-visible {
-  display: inline-flex;
+.drawer.members .mrow:focus-within .side .btn.ghost.sm,
+.drawer.members .mrow.asking .side .btn.ghost.sm,
+.drawer.members .mrow .side .btn.ghost.sm.show {
+  opacity: 1;
+}
+/* a finger has no hover: the row's actions are simply there */
+@media (hover: none) {
+  .drawer.members .mrow .side .btn.ghost.sm {
+    opacity: 1;
+  }
 }
 .drawer.members .danger-text {
   color: var(--danger-ink);
@@ -4092,6 +4149,10 @@ a.btn:hover {
 .rolechip.menu {
   cursor: pointer;
 }
+/* the chip that is a button keeps the chip's type, not the button's */
+.drawer.members button.rolechip {
+  font: 500 12px var(--font);
+}
 .rolechip.menu:hover {
   box-shadow: var(--glow);
 }
@@ -4131,6 +4192,10 @@ a.btn:hover {
 }
 .rolemenu .o:hover {
   background: var(--surface-2);
+}
+.rolemenu .o:focus-visible {
+  outline: 0;
+  box-shadow: var(--glow);
 }
 .rolemenu .o.on {
   background: var(--select-wash);
@@ -4379,6 +4444,12 @@ a.btn:hover {
   color: var(--ink);
   font: inherit;
   outline: none;
+}
+/* the field wears the ring (:focus-within above), not the input inside it */
+.newgroup .namefield input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+  border-radius: 0;
 }
 .newgroup .namefield .ok {
   display: inline-flex;
@@ -4693,6 +4764,15 @@ a.btn:hover {
   color: var(--warn);
   margin-top: 2px;
   flex: none;
+}
+.newgroup .note.quiet {
+  background: var(--surface-2);
+}
+.newgroup .note.quiet .ic {
+  color: var(--ink-3);
+}
+.newgroup .form .foot .away {
+  min-width: 0;
 }
 .newgroup .note b {
   font-weight: 500;
@@ -10496,21 +10576,274 @@ a.btn:hover {
    group, the room (task, rounds, answer cards, the discussion stream, the plan, the assignments,
    the conclusion), the members panel with its instruct boxes, the instruct room, the rail card */
 .sheet.convene {
-  width: min(520px, 100%);
-  gap: 10px;
+  width: min(560px, 100%);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sheet);
 }
-.sheet.convene textarea.input {
-  resize: vertical;
-  min-height: 72px;
+.sheet.convene:focus,
+.sheet.newgroup:focus {
+  outline: 0;
 }
-.sheet .picks.rounds {
-  max-height: none;
+.convene .form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
-.sheet .pick .input.n {
-  width: 56px;
-  min-height: 28px;
-  padding: 2px 8px;
+.convene .form .head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 24px 12px;
+}
+.convene .form .head h2 {
+  font-size: 26px;
+  margin: 0;
+}
+.convene .form .head .sub {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  margin: 4px 0 0;
+}
+.convene .form .head .x {
   margin-left: auto;
+  flex: none;
+}
+.convene .form .body {
+  overflow: auto;
+  padding: 4px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+}
+.convene .form .foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.convene .form .foot .say {
+  flex: 1;
+  min-width: 0;
+}
+.convene .form .foot .right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.convene .field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.convene .lbl {
+  font: var(--t-kicker);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.convene .lbl .hint {
+  margin-left: auto;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 400;
+  font-size: 12.5px;
+}
+.convene .help {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+.convene .field > .input,
+.convene .field > .select {
+  width: 100%;
+  min-height: 44px;
+  font-size: 15px;
+}
+.convene .field > textarea.input {
+  resize: vertical;
+  min-height: 84px;
+  line-height: 1.45;
+}
+.convene .field > .input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.convene .picks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 272px;
+  overflow: auto;
+  /* the rows' focus ring and hover wash reach past the list's edge */
+  margin: 0 -8px;
+  padding: 2px 0;
+}
+.convene .picks.rounds {
+  max-height: none;
+  overflow: visible;
+}
+.convene .pick {
+  display: grid;
+  grid-template-columns: 1fr 22px;
+  gap: 11px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  min-width: 0;
+  min-height: 36px;
+  flex: none;
+  position: relative;
+  --avatar-edge: var(--surface);
+}
+.convene .pick.model {
+  grid-template-columns: 32px 1fr 22px;
+}
+.convene .pick:hover,
+.convene .pick.on {
+  background: var(--surface-2);
+}
+.convene .pick input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+.convene .pick:has(input:focus-visible) {
+  box-shadow: var(--glow);
+}
+.convene .pick.off {
+  opacity: 0.55;
+  cursor: default;
+}
+.convene .pick .meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+  min-width: 0;
+}
+.convene .pick .meta .nm {
+  font-size: 14.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.convene .pick .meta .nm.serif {
+  font-size: 16.5px;
+}
+.convene .pick .meta .s {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.convene .pick .avatar {
+  --size: 32px;
+  font-size: 12px;
+}
+.convene .pick.on .avatar {
+  box-shadow: 0 0 0 2px var(--apricot-deep);
+}
+.convene .pick .cb {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1.5px solid var(--line);
+  display: grid;
+  place-items: center;
+  color: var(--accent-fg);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.convene .pick .cb .ic {
+  opacity: 0;
+  stroke-width: 2.6;
+}
+.convene .pick.on .cb {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.convene .pick.on .cb .ic {
+  opacity: 1;
+}
+/* the discussion row: the pick, and how many rounds of it beside the pick */
+.convene .with-n {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.convene .with-n .input.n {
+  position: absolute;
+  right: 42px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 60px;
+  min-height: 30px;
+  padding: 2px 8px;
+}
+.convene .with-n .pick .meta {
+  padding-right: 72px;
+}
+/* the rounds are four switches, not a list of picks: the tick says it, the row stays plain */
+.convene .picks.rounds .pick.on {
+  background: transparent;
+}
+.convene .picks.rounds .pick:not(.off):hover {
+  background: var(--surface-2);
+}
+/* the line under a box whose text is over the limit (chat/shared.tsx TooLong) */
+.toolong {
+  color: var(--danger-ink);
+}
+.composer .bar .toolong {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .convene-wrap.sheet-wrap {
+    padding: 0;
+    place-items: end center;
+  }
+  .sheet.convene {
+    width: 100%;
+    max-height: 92dvh;
+    border-radius: 26px 26px 0 0;
+  }
+  .convene .form .head {
+    padding: 14px 16px 10px;
+  }
+  .convene .form .body {
+    padding: 4px 16px 16px;
+  }
+  .convene .form .foot {
+    flex-wrap: wrap;
+    padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+  }
+  .convene .form .foot .right {
+    margin-left: 0;
+    width: 100%;
+  }
+  .convene .form .foot .right .btn {
+    flex: 1;
+    min-height: 44px;
+  }
 }
 .council-strip {
   width: min(var(--col), 100%);
@@ -10728,23 +11061,159 @@ a.btn:hover {
 .council-round.conclusion .notice p {
   margin: 0;
 }
-/* the members panel: each model, its owner and model, an instruct box and the room's link */
-.drawer.council-members .member {
+/* a conclusion recorded before the reports were drawn as a list carries its own line breaks */
+.council-round.conclusion .notice p.summary {
+  white-space: pre-line;
+}
+.council-round.conclusion .reports {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+}
+.council-round.conclusion .reports li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.council-round.conclusion .reports li .t {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.council-round.conclusion .reports li .t .serif {
+  font-size: 16px;
+}
+.council-round.conclusion .reports li .t .pill {
+  margin-left: auto;
+  align-self: center;
+}
+/* End the council asks in place (chat/shared.tsx Confirm), the way the members drawer does */
+.council-head .confirm {
+  padding: 10px 14px 10px 18px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+  max-width: 520px;
+  animation: card-in 0.24s var(--ease-arrive) both;
+}
+.council-head .confirm::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--danger);
+}
+.council-head .confirm p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.council-head .confirm p b {
+  font-family: var(--serif);
+  font-weight: 400;
+  color: var(--ink);
+  font-size: 15px;
+}
+.council-head .confirm .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/* the members panel: each model, its owner and model, an instruct box and the room's link */
+.drawer.council-members {
+  padding: 0;
+  gap: 0;
+  --avatar-edge: var(--surface);
+}
+.drawer.council-members .drawer-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 16px 22px 12px;
+  font-weight: 400;
+}
+.drawer.council-members .drawer-head .serif {
+  font-size: 24px;
+  line-height: 1;
+}
+.drawer.council-members .drawer-head .sub {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  flex: 1;
+  min-width: 0;
+}
+.drawer.council-members .drawer-head .x {
+  margin-left: auto;
+  align-self: center;
+}
+.drawer.council-members > .group {
+  margin: 0 22px;
+  padding: 14px 0 18px;
+  border: 0;
+}
+.drawer.council-members .member {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
+  text-align: left;
 }
 .drawer.council-members .member:last-child {
   border-bottom: 0;
 }
+.drawer.council-members .member .avatar {
+  --size: 30px;
+  font-size: 11.5px;
+}
 .drawer.council-members .member .name {
-  flex: 1;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
   min-width: 0;
 }
-.drawer.council-members .instruct-box .input {
+.drawer.council-members .member .name .t {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16.5px;
   min-width: 0;
+}
+.drawer.council-members .member .name .s {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.drawer.council-members .member .open {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent-ink);
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.drawer.council-members .member .open:hover {
+  background: var(--surface-2);
 }
 /* the instruct room: the chat column with the model's card on top */
 .council-intro {

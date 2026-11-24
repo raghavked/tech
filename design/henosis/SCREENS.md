@@ -440,7 +440,7 @@ shadow and the emblem colour. An agent still answering shows the weave and "Bo's
 in the time slot. The New group side panel is closed; the sheet owns that gesture.
 
 **The sheet (New group).** Two halves over the shell: left, NAME (`#` as a serif prefix inside the field,
-the glow on focus, "free" check, "Lowercase and dashes. People will say `#proration`."), PURPOSE, SCOPE as
+the glow on focus, "free" check, "Any words, up to 80 characters. People will say `#proration`."), PURPOSE, SCOPE as
 three radio cards each with its one-sentence rule (Whole organisation / Team Payments / Project Billing
 page; the chosen card apricot-washed with a chocolate radio), MEMBERS as one search bar with On Payments /
 Live now / Everyone chips above two pick lists, PEOPLE and LIVE AGENTS, in one row shape ("you · owner"

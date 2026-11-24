@@ -2,12 +2,13 @@
  * Websocket client for one organisation's groups and chats: folds the chat log with the same
  * reducer the server uses, and keeps the live state beside it (which agent is answering whom,
  * which names are free). When the socket drops it re-dials with backoff and resubscribes; the
- * fresh snapshot replaces what it held.
+ * fresh snapshot replaces what it held. What a person says while the socket is away is held,
+ * shown as waiting (`pending`), kept for the tab's session, and sent after the next subscribe.
  */
 import {
   type Answering,
   applyAnswering,
-  type ChatClientMessage,
+  ChatClientMessage,
   type ChatEvent,
   type ChatServerMessage,
   type ChatState,
@@ -30,6 +31,8 @@ export interface ChatSnapshot {
   answering: Answering[];
   /** Names the server has been asked about: true when free for a new group. */
   names: Record<string, boolean>;
+  /** What was said while the socket was away and has not gone out yet, oldest first. */
+  pending: readonly ChatClientMessage[];
 }
 
 type Incoming = ChatServerMessage | { type: "error"; message: string };
@@ -43,6 +46,7 @@ const EMPTY: ChatSnapshot = {
   retry: null,
   answering: [],
   names: {},
+  pending: [],
 };
 
 /** What a person meant, kept while the socket is away; a name check is only worth asking once. */
@@ -58,6 +62,35 @@ const KEPT_WHILE_AWAY = new Set<ChatClientMessage["type"]>([
   "chat.council.instruct",
   "chat.council.end",
 ]);
+
+/** Where a tab keeps what it holds for one person in one organisation (sessionStorage). */
+const heldKey = (orgId: string, userId: string) => `henosis.chat.held:${orgId}:${userId}`;
+
+/** What the tab kept from before a reload; anything that no longer parses is dropped. */
+function loadHeld(key: string): ChatClientMessage[] {
+  try {
+    const raw = sessionStorage.getItem(key);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((m) => {
+      const parsed = ChatClientMessage.safeParse(m);
+      return parsed.success && KEPT_WHILE_AWAY.has(parsed.data.type) ? [parsed.data] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Keep the held messages for the tab; a read marker is not worth keeping across a reload. */
+function saveHeld(key: string, held: readonly ChatClientMessage[]): void {
+  try {
+    const worth = held.filter((m) => m.type !== "chat.read");
+    if (worth.length) sessionStorage.setItem(key, JSON.stringify(worth));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // storage is full or off: the messages are still held in memory
+  }
+}
 
 export class ChatClient {
   private ws: WebSocket | null = null;
@@ -86,7 +119,9 @@ export class ChatClient {
   connect(url: string, orgId: string, userId: string, name: string): void {
     this.disconnect();
     this.target = { url, orgId, userId, name };
-    this.emit({ ...EMPTY });
+    // What this person said here before a reload, or before leaving the page, is still meant.
+    this.held = loadHeld(heldKey(orgId, userId));
+    this.emit({ ...EMPTY, pending: this.held });
     this.dial();
   }
 
@@ -109,7 +144,7 @@ export class ChatClient {
       this.send({ type: "chat.subscribe", orgId, userId, name, ...(token ? { token } : {}) });
       // What was meant while the socket was away goes out now, in order, after the subscribe.
       const held = this.held;
-      this.held = [];
+      this.setHeld([]);
       for (const msg of held) this.send(msg);
     };
     ws.onclose = () => {
@@ -164,6 +199,7 @@ export class ChatClient {
   disconnect(): void {
     this.target = null;
     this.reconnector.reset();
+    // Dropped from memory only: the tab's storage keeps them for this person's next connect.
     this.held = [];
     const ws = this.ws;
     this.ws = null;
@@ -171,7 +207,13 @@ export class ChatClient {
       ws.onclose = null;
       ws.close();
     }
-    this.emit({ connected: false, reconnecting: false, retry: null });
+    this.emit({ connected: false, reconnecting: false, retry: null, pending: [] });
+  }
+
+  private setHeld(held: ChatClientMessage[]): void {
+    this.held = held;
+    if (this.target) saveHeld(heldKey(this.target.orgId, this.target.userId), held);
+    this.emit({ pending: held });
   }
 
   /**
@@ -186,10 +228,17 @@ export class ChatClient {
       ws.send(JSON.stringify(msg));
       return;
     }
-    if (this.target && KEPT_WHILE_AWAY.has(msg.type)) this.held.push(msg);
+    if (!this.target || !KEPT_WHILE_AWAY.has(msg.type)) return;
+    // One read marker per group is enough, and the composer asks again on every render.
+    if (
+      msg.type === "chat.read" &&
+      this.held.some((h) => h.type === "chat.read" && h.groupId === msg.groupId)
+    )
+      return;
+    this.setHeld([...this.held, msg]);
   }
 
-  /** Messages waiting for the socket, oldest first (tests). */
+  /** Messages waiting for the socket, oldest first. */
   get pending(): readonly ChatClientMessage[] {
     return this.held;
   }

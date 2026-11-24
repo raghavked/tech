@@ -22,7 +22,12 @@ import {
 } from "@henosis/runner";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { type CouncilView, plainStepText, titleOfTask } from "../src/councilHost.js";
+import {
+  type CouncilView,
+  plainStepText,
+  reportStatusOf,
+  titleOfTask,
+} from "../src/councilHost.js";
 import { HenosisServer } from "../src/server.js";
 
 const sessionPolicy = {
@@ -471,7 +476,7 @@ describe("the council host", () => {
     await anaWs.until((s) => s.councils[id]?.status === "concluded");
     const done = council(id);
     expect(done.outcome).toBe("done");
-    expect(done.summary.startsWith("4 of 4 steps done")).toBe(true);
+    expect(done.summary).toBe("4 of 4 steps done.");
     for (const s of synthesis.steps) {
       const r = done.reports[s.id];
       expect(r?.status).toBe("done");
@@ -609,6 +614,119 @@ describe("the council host", () => {
     await waitFor(() => council(c.id).status === "concluded");
     expect(council(c.id)).toMatchObject({ outcome: "abandoned", summary: "the plan was rejected" });
     expect((await view(c.id)).vote).toBe("rejected");
+  });
+
+  it("ending a council while its plan waits closes the plan: nobody approves it afterwards", async () => {
+    const chat = server.chat("nw").chat;
+    const group = Object.values(chat.state().groups).find((g) => g.name === "Rollout");
+    if (!group) throw new Error("no group");
+    const c = chat.convene("ana", group.id, {
+      task: "Move the ledger",
+      members: [ana, bo],
+      chair: dee,
+      discussionRounds: 0,
+    });
+    await waitFor(() => council(c.id).rounds.some((r) => r.round === "vote"));
+    const v = await view(c.id);
+    if (!v.plan) throw new Error("no plan");
+    expect(v.plan.status).toBe("proposed");
+    const sh = server.project("billing").hosts.get(v.plan.sessionId);
+    if (!sh) throw new Error("no council session");
+    chat.endCouncil("ana", c.id);
+    // The summary names the person, not the user id.
+    expect(council(c.id)).toMatchObject({ outcome: "abandoned", summary: "Ended by Ana." });
+    // The plan in the chair's session is closed with the council: rejected, with that word.
+    const plan = sh.session.state().plans[v.plan.planId];
+    expect(plan?.status).toBe("rejected");
+    expect(plan?.note).toBe("Ended by Ana.");
+    expect((await view(c.id)).vote).toBe("rejected");
+    // The probe: a person in the session cannot approve the abandoned council's plan.
+    sh.session.join(M, { id: "ana", kind: "human", name: "Ana" }, "owner");
+    expect(() => sh.session.decidePlan(M, "ana", v.plan?.planId ?? "", "approved")).toThrow(
+      /already rejected/,
+    );
+    expect(() => sh.session.ratePlan(M, "ana", v.plan?.planId ?? "", 5)).toThrow(
+      /already rejected/,
+    );
+    expect(council(c.id).assignments).toEqual({});
+    expect(server.council("nw").active()).toEqual([]);
+  });
+
+  it("a council with no plan round concludes in a sentence, not a count of no steps", async () => {
+    const chat = server.chat("nw").chat;
+    const group = Object.values(chat.state().groups).find((g) => g.name === "Rollout");
+    if (!group) throw new Error("no group");
+    const c = chat.convene("ana", group.id, {
+      task: "Name the release",
+      members: [ana, bo],
+      rounds: ["individual"],
+    });
+    await waitFor(() => council(c.id).status === "concluded");
+    expect(council(c.id)).toMatchObject({
+      outcome: "done",
+      summary: "Every model answered. No plan was asked for.",
+    });
+  });
+
+  it("a message over the schema's limit is refused in a sentence, not a zod dump", async () => {
+    const chat = server.chat("nw").chat;
+    const group = Object.values(chat.state().groups).find((g) => g.name === "Rollout");
+    if (!group) throw new Error("no group");
+    const ws = new ChatClient(url());
+    await ws.open();
+    ws.send({ type: "chat.subscribe", orgId: "nw", userId: "ana" });
+    await ws.until((s) => s.orgId === "nw");
+    const before = chat.state().messages[group.id]?.length ?? 0;
+    ws.send({ type: "chat.say", groupId: group.id, text: "word ".repeat(1500) });
+    await waitFor(() => ws.errors.length > 0);
+    expect(ws.errors).toEqual(["Not sent. The text holds at most 4,000 characters."]);
+    ws.send({ type: "chat.council.convene", groupId: group.id, task: "", members: [ana] });
+    await waitFor(() => ws.errors.length > 1);
+    expect(ws.errors[1]).toBe("Not sent. The task is empty.");
+    ws.send({ type: "no.such.message" });
+    await waitFor(() => ws.errors.length > 2);
+    expect(ws.errors[2]).toBe("Not sent. The server did not understand that message.");
+    expect(ws.errors.join(" ")).not.toMatch(/[[{"]/);
+    expect(chat.state().messages[group.id]?.length ?? 0).toBe(before);
+    ws.close();
+  });
+
+  it("a step whose turn stopped on a denied call reports blocked, never done", () => {
+    const call = { id: "c1", name: "shell.run", args: {}, risk: "exec" as const };
+    const approval = (status: "pending" | "granted" | "denied") => ({
+      a1: {
+        id: "a1",
+        call,
+        votes: {},
+        ballots: {},
+        status,
+        requestedSeq: 4,
+        turn: 2,
+        planId: null,
+        stepIndex: null,
+      },
+    });
+    const refusedTurn = {
+      reason: "done",
+      summary: "DONE The test run was refused; stopping here until the team decides.",
+      toolResults: [{ callId: "c1", ok: false, output: "shell.run denied by the team" }],
+    };
+    expect(reportStatusOf(approval("denied"), refusedTurn)).toBe("blocked");
+    // A call that failed on its own (a path another session holds) does not block the report.
+    expect(reportStatusOf({}, refusedTurn)).toBe("done");
+    expect(
+      reportStatusOf(approval("granted"), {
+        reason: "done",
+        summary: "DONE: module, tests complete.",
+        toolResults: [{ callId: "c1", ok: true, output: "ok" }],
+      }),
+    ).toBe("done");
+    expect(reportStatusOf({}, { reason: "done", summary: "continuing: x", toolResults: [] })).toBe(
+      null,
+    );
+    expect(reportStatusOf({}, { reason: "error", summary: "boom", toolResults: [] })).toBe(
+      "blocked",
+    );
   });
 
   it("a restart resumes a council waiting for its vote and relays the reports it missed", async () => {

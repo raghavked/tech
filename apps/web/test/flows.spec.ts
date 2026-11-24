@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 /**
  * Flows beyond the smoke: project direction, peer contention, fork and fold, memory, inbox.
@@ -82,6 +82,23 @@ async function withPageState(page: Page, errors: string[], check: () => Promise<
     ].join("\n");
     throw new Error(`${err instanceof Error ? err.message : String(err)}\n\n${detail}`);
   }
+}
+
+/**
+ * Press Escape until `layer` is gone. Escape closes one thing at a time, nearest first, and a
+ * decision toast in the corner (another flow's approval reaching this person) is nearer than a
+ * menu, an inline question or a drawer, so the first press may go to it.
+ */
+async function escapeFrom(page: Page, layer: Locator) {
+  await expect
+    .poll(
+      async () => {
+        await page.keyboard.press("Escape");
+        return await layer.count();
+      },
+      { timeout: 10_000, intervals: [200] },
+    )
+    .toBe(0);
 }
 
 // Under a release gate the primary reads "Approve with N" (N the rating it sends).
@@ -591,6 +608,16 @@ test("a group of Ana, Bo and her agent: Bo's mention steers the agent and its re
     .click();
   const sheet = ana.getByRole("form", { name: "New group" });
   await expect(sheet).toBeVisible();
+  // The sheet is a modal dialog: focus is in Name, Tab stays inside it, Escape closes it.
+  const dialog = ana.getByRole("dialog", { name: "New group" });
+  await expect(dialog).toBeVisible();
+  await expect(sheet.getByLabel("Name")).toBeFocused();
+  await ana.keyboard.press("Shift+Tab");
+  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await ana.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await ana.getByRole("button", { name: "New group" }).click();
+  await expect(sheet.getByLabel("Name")).toBeFocused();
   await sheet.getByLabel("Name").fill(groupName);
   await sheet.getByLabel("Purpose").fill("Greeter rollout");
   await sheet.getByRole("radio", { name: "Project Chat" }).check();
@@ -603,6 +630,30 @@ test("a group of Ana, Bo and her agent: Bo's mention steers the agent and its re
   await expect(members).toContainText("Ana (you)");
   await expect(members).toContainText("Bo");
   await expect(members).toContainText(session);
+  // The drawer by keyboard: Remove takes focus without a hover and asks in place, with focus on
+  // the safe answer; Escape answers Keep, and the drawer stays.
+  const removeBo = members.getByRole("button", { name: "Remove: Bo" });
+  await removeBo.focus();
+  await expect(removeBo).toBeFocused();
+  await ana.keyboard.press("Enter");
+  const removeAsk = members.getByRole("alertdialog", { name: `Remove Bo from #${groupName}?` });
+  await expect(removeAsk.getByRole("button", { name: "Keep" })).toBeFocused();
+  await escapeFrom(ana, removeAsk);
+  await expect(members).toBeVisible();
+  await expect(removeBo).toBeFocused();
+  // The role menu: the arrow keys move in it, Escape closes it and hands focus back to the chip.
+  const roleOfBo = members.getByRole("button", { name: "Change role: Bo" });
+  await roleOfBo.click();
+  const roleMenu = members.getByRole("menu", { name: "Change role: Bo" });
+  await expect(roleMenu.getByRole("menuitemradio", { name: /^Member/ })).toBeFocused();
+  await ana.keyboard.press("ArrowUp");
+  await expect(roleMenu.getByRole("menuitemradio", { name: /^Host/ })).toBeFocused();
+  await escapeFrom(ana, roleMenu);
+  await expect(members).toBeVisible();
+  await expect(roleOfBo).toBeFocused();
+  // Escape again closes the drawer and focus goes back to the button that opened it.
+  await escapeFrom(ana, members);
+  await expect(ana.getByRole("button", { name: "Members" })).toBeFocused();
 
   // Bo opens it from his list (the rail names it too: the list row carries the purpose) and
   // mentions the agent, picking it from the @ list.
@@ -612,7 +663,28 @@ test("a group of Ana, Bo and her agent: Bo's mention steers the agent and its re
   await expect(messages(bo)).toBeVisible();
   await expect(messages(bo)).toContainText(session);
   const box = bo.getByLabel("Message", { exact: true });
+  // A message over the limit is not sent and not lost: the box says so and Send waits.
+  await box.fill("word ".repeat(801));
+  await expect(bo.getByRole("form", { name: "Write a message" }).getByRole("status")).toHaveText(
+    "Messages hold up to 4,000 characters. This one has 4,004.",
+  );
+  await expect(bo.getByRole("button", { name: "Send" })).toBeDisabled();
+  await box.press("Enter");
+  await expect(box).toHaveValue(/^(word ){801}$/);
+  // The @ list is tied to the box: the option under the arrow keys is the box's active
+  // descendant, and Escape puts the list away with what was typed still there.
   await box.fill(`@${session.slice(0, 9)}`);
+  const mentions = bo.getByRole("listbox", { name: "Mention" });
+  await expect(mentions).toBeVisible();
+  expect(await box.getAttribute("aria-controls")).toBe(await mentions.getAttribute("id"));
+  expect(await box.getAttribute("aria-activedescendant")).toBe(
+    await mentions.getByRole("option").first().getAttribute("id"),
+  );
+  await box.press("Escape");
+  await expect(mentions).toHaveCount(0);
+  await expect(box).toHaveValue(`@${session.slice(0, 9)}`);
+  await box.fill(`@${session.slice(0, 9)}`);
+  await box.press("Backspace");
   await bo.getByRole("option", { name: new RegExp(session) }).click();
   await expect(box).toHaveValue(`@${session} `);
   await box.pressSequentially(ask);
@@ -626,6 +698,24 @@ test("a group of Ana, Bo and her agent: Bo's mention steers the agent and its re
   });
   await expect(messages(ana).locator(".msg.agent")).toContainText(session);
   await expect(messages(ana).locator(".msg.agent")).toContainText("replied");
+  // What others say is announced: one polite log in the stream carries the newest line.
+  await expect(messages(ana).getByRole("log")).toContainText(`${session}: `);
+
+  // On a phone the members drawer is a sheet over its scrim: a role changes from inside it.
+  await ana.setViewportSize({ width: 390, height: 844 });
+  for (const name of ["Convene a council", "Members"]) {
+    const b = await ana.getByRole("button", { name, exact: true }).boundingBox();
+    expect(b?.width).toBeLessThanOrEqual(40);
+  }
+  expect(await ana.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await ana.getByRole("button", { name: "Members" }).click();
+  const phoneMembers = ana.getByRole("complementary", { name: "Members" });
+  await phoneMembers.getByRole("button", { name: "Change role: Bo" }).click();
+  await phoneMembers.getByRole("menuitemradio", { name: /^Host/ }).click();
+  await expect(phoneMembers.getByRole("button", { name: "Change role: Bo" })).toHaveText("Host");
+  await phoneMembers.getByRole("button", { name: "Close members" }).click();
+  await expect(phoneMembers).toHaveCount(0);
+  await ana.setViewportSize({ width: 1280, height: 720 });
 
   // And in the session the mention is a directive from Bo, in the scope "chat".
   await ana.goto(`/#/p/e2e-chat/s/${session}`);
@@ -669,6 +759,24 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   await ana.getByRole("button", { name: "Convene a council" }).click();
   const convene = ana.getByRole("form", { name: "Convene a council" });
   await expect(convene).toBeVisible();
+  // The sheet is a modal dialog: focus is in Task, Escape closes it and focus goes back.
+  const conveneDialog = ana.getByRole("dialog", { name: "Convene a council" });
+  await expect(conveneDialog).toBeVisible();
+  await expect(convene.getByLabel("Task")).toBeFocused();
+  await ana.keyboard.press("Escape");
+  await expect(conveneDialog).toHaveCount(0);
+  await expect(ana.getByRole("button", { name: "Convene a council" })).toBeFocused();
+  await ana.keyboard.press("Enter");
+  await expect(convene.getByLabel("Task")).toBeFocused();
+  // One model per row, each a checkbox; a task over the limit keeps Convene off.
+  await expect(convene.getByRole("group", { name: "Member models" }).locator("label")).toHaveCount(
+    6,
+  );
+  await convene.getByLabel("Task").fill("word ".repeat(801));
+  await expect(convene.getByRole("status")).toHaveText(
+    "A task holds up to 4,000 characters. This one has 4,004.",
+  );
+  await expect(convene.getByRole("button", { name: "Convene", exact: true })).toBeDisabled();
   await convene.getByLabel("Task").fill(task);
   await expect(convene.getByRole("checkbox", { name: "Ana's agent" })).toBeChecked();
   await convene.getByRole("checkbox", { name: "Bo's agent" }).check();
@@ -771,6 +879,17 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
     )
     .toContain("Concluded · done");
   await expect(conclusion).toContainText(/dissents|No dissent recorded/);
+  // The conclusion is a sentence and a list of what each step reported; the dissent is said once.
+  await expect(conclusion).toContainText("5 of 5 steps done.");
+  await expect(conclusion).not.toContainText("dissent, ");
+  await expect(
+    conclusion.getByRole("list", { name: "What each step reported" }).getByRole("listitem"),
+  ).toHaveCount(5);
+  await expect(conclusion.getByRole("region", { name: "Dissent" })).toHaveCount(1);
+  // The concluded council's plan is a record: nothing on it decides anything any more.
+  await expect(plan.getByRole("button", { name: /Approve now|Ask to revise|Reject/ })).toHaveCount(
+    0,
+  );
   await expect(rail).toContainText("Council · 4 models · concluded: done");
   await expect(table.getByRole("status")).toHaveText("Concluded · done.");
 
@@ -791,6 +910,9 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   const panel = ana.getByRole("complementary", { name: "Members" });
   await expect(panel).toContainText("Ana's agent");
   await expect(panel).toContainText("Chair");
+  // One way in per model: its instruct room.
+  await expect(panel.getByRole("link", { name: /^Instruct / })).toHaveCount(4);
+  await expect(panel.getByRole("textbox")).toHaveCount(0);
   await panel.getByRole("link", { name: "Instruct Bo's agent" }).click();
   await expect(ana).toHaveURL(/\/instruct\/agent(:|%3A)bo$/);
   await expect(ana.getByRole("region", { name: "Instruct Bo's agent" })).toContainText(
@@ -816,6 +938,162 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   await bo.setViewportSize({ width: 390, height: 844 });
   await expect(boSeats.getByRole("button")).toHaveCount(4);
   expect(await bo.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("ending a council closes its plan: nobody approves a plan the council abandoned", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const groupName = `Halt ${token()}`;
+  const task = `Move the ledger ${token()}`;
+  await signIn(page, "Ana", "ana");
+  await page.goto("/#/c/default?new=1");
+  const sheet = page.getByRole("form", { name: "New group" });
+  await sheet.getByLabel("Name").fill(groupName);
+  await sheet.getByRole("radio", { name: "Project Chat" }).check();
+  await sheet.getByRole("button", { name: `Create #${groupName}` }).click();
+  await expect(page).toHaveURL(/#\/c\/default\/grp_/);
+
+  // Two models, no discussion: the plan is up in a few seconds and waits for a rating.
+  await page.getByRole("button", { name: "Convene a council" }).click();
+  const convene = page.getByRole("form", { name: "Convene a council" });
+  await convene.getByLabel("Task").fill(task);
+  await convene.getByRole("checkbox", { name: "Bo's agent" }).check();
+  await convene.getByRole("checkbox", { name: "Discussion", exact: true }).uncheck();
+  await convene.getByLabel("Chair", { exact: true }).selectOption("agent:ana");
+  await convene.getByRole("button", { name: "Convene", exact: true }).click();
+  await expect(page).toHaveURL(/\/council\/cnc_/, { timeout: 15_000 });
+  const room = page.getByRole("region", { name: "Council room" });
+  const plan = room
+    .getByRole("region", { name: "Synthesis" })
+    .getByRole("region", { name: "Plan" });
+  await expect(plan.getByRole("button", { name: "Approve now" })).toBeVisible({ timeout: 40_000 });
+  // A council's plan was not written on a turn of this session.
+  await expect(plan).not.toContainText("proposed on turn");
+
+  // End asks in place, with focus on the safe answer; Escape keeps the council going.
+  const end = room.getByRole("button", { name: "End the council" });
+  await end.click();
+  const ask = room.getByRole("alertdialog", { name: "End this council now?" });
+  await expect(ask).toContainText("The models stop and the plan is abandoned.");
+  await expect(ask.getByRole("button", { name: "Keep going" })).toBeFocused();
+  await escapeFrom(page, ask);
+  await expect(end).toBeFocused();
+  await end.click();
+  await ask.getByRole("button", { name: "End the council" }).click();
+
+  // Concluded, by name; and the plan is closed with it: rejected, no dial to turn, no decision.
+  const conclusion = room.getByRole("region", { name: "Conclusion" });
+  await expect(conclusion).toContainText("Concluded · abandoned");
+  await expect(conclusion).toContainText("Ended by Ana.");
+  await expect(plan).toContainText("rejected", { timeout: 15_000 });
+  await expect(plan.getByRole("button", { name: /Approve now|Ask to revise|Reject/ })).toHaveCount(
+    0,
+  );
+  await expect(plan.getByRole("radio", { disabled: false })).toHaveCount(0);
+  await expect(room.getByRole("region", { name: "Assignments" })).toHaveCount(0);
+});
+
+test("a group for the whole organisation can be found and joined by someone who is not in it", async ({
+  browser,
+}) => {
+  const groupName = `Everyone ${token()}`;
+  const ana = await browser.newPage();
+  await signIn(ana, "Ana", "ana");
+  await ana.goto("/#/c/default?new=1");
+  const sheet = ana.getByRole("form", { name: "New group" });
+  await sheet.getByLabel("Name").fill(groupName);
+  await sheet.getByLabel("Purpose").fill("Open house");
+  // The scope card says what is true: anyone at the organisation can find and join it.
+  await expect(sheet.getByRole("group", { name: "Scope" })).toContainText(
+    "Anyone at Default org can find and join it.",
+  );
+  await expect(sheet.getByRole("radio", { name: "Whole organisation" })).toBeChecked();
+  await sheet.getByRole("button", { name: `Create #${groupName}` }).click();
+  await expect(ana).toHaveURL(/#\/c\/default\/grp_/);
+  const said = `open to all ${token()}`;
+  await ana.getByLabel("Message", { exact: true }).fill(said);
+  await ana.getByLabel("Message", { exact: true }).press("Enter");
+  await expect(ana.getByRole("region", { name: "Messages" })).toContainText(said);
+
+  // Dee is not in it: her list offers it under "Groups you can join", on a phone as well.
+  const dee = await browser.newPage();
+  await dee.setViewportSize({ width: 390, height: 844 });
+  await signIn(dee, "Dee", "dee");
+  await dee.goto("/#/c/default");
+  const open = dee.getByRole("region", { name: "Groups you can join" });
+  await expect(open.getByRole("link", { name: `#${groupName}` })).toBeVisible();
+  // The topbar's New group folds to its icon and keeps its name; nothing spills sideways.
+  const newGroup = await dee.getByRole("button", { name: "New group" }).boundingBox();
+  expect(newGroup?.width).toBeLessThanOrEqual(40);
+  expect(await dee.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // Opened by its link she reads it and is offered the way in; joining gives her the composer.
+  await open.getByRole("link", { name: `#${groupName}` }).click();
+  await expect(dee.getByRole("region", { name: "Messages" })).toContainText(said);
+  await expect(dee.getByLabel("Message", { exact: true })).toHaveCount(0);
+  await dee.getByRole("button", { name: `Join #${groupName}` }).click();
+  await expect(dee.getByLabel("Message", { exact: true })).toBeVisible();
+  await expect(ana.getByRole("region", { name: "Messages" })).toContainText(
+    "Dee joins the circle.",
+  );
+  // And it is hers now: in her groups, no longer on offer.
+  await dee.goto("/#/c/default");
+  await expect(dee.getByRole("link", { name: `#${groupName} · Open house` })).toBeVisible();
+  await expect(open.getByRole("link", { name: `#${groupName}` })).toHaveCount(0);
+});
+
+test("what the server refuses comes back: the draft into its box, the task in its open sheet", async ({
+  page,
+}) => {
+  // The page's socket sends an over-long text in place of anything that starts with REFUSE, so
+  // the server's own limit answers (the composer would not let a person type past it).
+  await page.addInitScript(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      let out = data;
+      if (typeof data === "string" && data.includes('"REFUSE')) {
+        const m = JSON.parse(data) as { type: string; text?: string; task?: string };
+        if (m.type === "chat.say") m.text = "x".repeat(5000);
+        if (m.type === "chat.council.convene") m.task = "x".repeat(5000);
+        out = JSON.stringify(m);
+      }
+      send.call(this, out);
+    };
+  });
+  const groupName = `Limits ${token()}`;
+  await signIn(page, "Ana", "ana");
+  await page.goto("/#/c/default?new=1");
+  const sheet = page.getByRole("form", { name: "New group" });
+  await sheet.getByLabel("Name").fill(groupName);
+  await sheet.getByRole("radio", { name: "Project Chat" }).check();
+  await sheet.getByRole("button", { name: `Create #${groupName}` }).click();
+  await expect(page).toHaveURL(/#\/c\/default\/grp_/);
+
+  // The message: refused in a sentence (never a schema dump), and the draft is back in the box.
+  const box = page.getByLabel("Message", { exact: true });
+  await box.fill("REFUSE this draft comes back");
+  await box.press("Enter");
+  await expect(page.getByRole("status").filter({ hasText: "Not sent." }).first()).toContainText(
+    "Not sent. The text holds at most 4,000 characters.",
+  );
+  await expect(box).toHaveValue("REFUSE this draft comes back");
+  await expect(page.locator("body")).not.toContainText("too_big");
+  // A message that goes through leaves the box.
+  await box.fill("this one is fine");
+  await box.press("Enter");
+  await expect(page.getByRole("region", { name: "Messages" })).toContainText("this one is fine");
+  await expect(box).toHaveValue("");
+
+  // The council's task: the sheet stays open with what was typed and says what was refused.
+  await page.getByRole("button", { name: "Convene a council" }).click();
+  const convene = page.getByRole("form", { name: "Convene a council" });
+  await convene.getByLabel("Task").fill("REFUSE this task stays");
+  await convene.getByRole("button", { name: "Convene", exact: true }).click();
+  await expect(convene.getByRole("alert")).toHaveText(
+    "Not sent. The task holds at most 4,000 characters.",
+  );
+  await expect(convene.getByLabel("Task")).toHaveValue("REFUSE this task stays");
+  await expect(convene.getByRole("button", { name: "Convene", exact: true })).toBeEnabled();
 });
 
 test("welcome an agent: the arrival card, what it was told, and the tour from Settings", async ({
