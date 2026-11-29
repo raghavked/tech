@@ -74,6 +74,7 @@ import { ModelFactory, offlineFromEnv } from "./models.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
+import { schemaSentence } from "./schemaSentence.js";
 import {
   MAX_SAVED_QUERY,
   SAVED_SEARCH_PATH,
@@ -89,7 +90,6 @@ import {
   MirrorStore,
   StoreBusyError,
 } from "./store/index.js";
-import { schemaSentence } from "./schemaSentence.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 

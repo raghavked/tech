@@ -1685,7 +1685,9 @@ export const copy = {
     noGroups: "No groups yet. Start one with a person and an agent.",
     notAMember: "You are not in this group. Its creator, a host or a lead can add you.",
     /** A group whose scope takes this person in: they join on their own. */
-    notInYet: "You are not in this group yet.",
+    notInYet: "You are not in this group yet. Join to read it.",
+    /** In place of the messages, for a person who can see the group but is not in it. */
+    membersRead: "What is said here is read by its members.",
     join: "Join",
     joinGroup: (group: string) => `Join #${group}`,
     joinedGroup: (group: string) => `You joined #${group}`,

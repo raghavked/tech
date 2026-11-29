@@ -14,6 +14,7 @@ import {
   type ChatMember,
   type ChatState,
   type Group,
+  isMember,
   type Message,
   memberName,
   splitMentions,
@@ -130,7 +131,9 @@ export function Stream({
     <section className="column chatcol" aria-label={copy.chat.messages}>
       <ErrorLine errors={errors} />
       {messages.length === 0 && waiting.length === 0 && (
-        <p className="empty-line">{copy.chat.empty}</p>
+        <p className="empty-line">
+          {isMember(group, meId) ? copy.chat.empty : copy.chat.membersRead}
+        </p>
       )}
       {items.map((it) => {
         if (it.kind === "join")

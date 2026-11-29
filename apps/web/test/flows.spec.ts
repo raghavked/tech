@@ -693,11 +693,11 @@ test("a group of Ana, Bo and her agent: Bo's mention steers the agent and its re
   await expect(messages(bo).locator("mark.mention")).toHaveText(`@${session}`);
 
   // The agent's next words come back into the group, under its session title, for everyone.
-  await expect(messages(bo).locator(".msg.agent")).toContainText("to match the team's direction", {
-    timeout: 20_000,
-  });
-  await expect(messages(ana).locator(".msg.agent")).toContainText(session);
-  await expect(messages(ana).locator(".msg.agent")).toContainText("replied");
+  // The reply itself, not the "answering" line that may still be drawn beside it.
+  const said = (p: Page) => messages(p).locator(".msg.agent:not(.typing-line)").last();
+  await expect(said(bo)).toContainText("to match the team's direction", { timeout: 20_000 });
+  await expect(said(ana)).toContainText(session);
+  await expect(said(ana)).toContainText("replied");
   // What others say is announced: one polite log in the stream carries the newest line.
   await expect(messages(ana).getByRole("log")).toContainText(`${session}: `);
 
@@ -1027,11 +1027,15 @@ test("a group for the whole organisation can be found and joined by someone who 
   const newGroup = await dee.getByRole("button", { name: "New group" }).boundingBox();
   expect(newGroup?.width).toBeLessThanOrEqual(40);
   expect(await dee.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  // Opened by its link she reads it and is offered the way in; joining gives her the composer.
+  // Opened by its link she sees the group and the way in, and nothing that was said: a group's
+  // messages are its members'. Joining gives her what was said and the composer.
   await open.getByRole("link", { name: `#${groupName}` }).click();
-  await expect(dee.getByRole("region", { name: "Messages" })).toContainText(said);
+  const messages = dee.getByRole("region", { name: "Messages" });
+  await expect(messages).toContainText("What is said here is read by its members.");
+  await expect(messages).not.toContainText(said);
   await expect(dee.getByLabel("Message", { exact: true })).toHaveCount(0);
   await dee.getByRole("button", { name: `Join #${groupName}` }).click();
+  await expect(messages).toContainText(said);
   await expect(dee.getByLabel("Message", { exact: true })).toBeVisible();
   await expect(ana.getByRole("region", { name: "Messages" })).toContainText(
     "Dee joins the circle.",
