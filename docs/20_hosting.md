@@ -216,7 +216,12 @@ passed to the command and no path outside the scratch copy of the workspace.
   open the store: it answers 503 with `Retry-After` until the first is gone, then takes the
   lease and loads the database as it then is. An instance that was frozen past its lease
   (15 seconds without a renewal) and finds another has taken over ends its process, since
-  what it holds in memory is older than the database. Beneath the lease the store itself
+  what it holds in memory is older than the database. A deployment does not wait for the old
+  one's sockets to close: the new deployment's instance leaves a note beside the lease naming
+  its build (`VERCEL_DEPLOYMENT_ID`), the old instance reads it before its next renewal, closes
+  its clients (they reconnect to the new deployment), writes what is queued, gives the lease
+  back and ends, all within a few seconds. Two instances of one deployment never ask each
+  other, and `henosis serve` names no build, so it neither asks nor hands over. Beneath the lease the store itself
   refuses to replace what another writer stored: an append never overwrites a different
   event at the same place, and a log is created only where none of that id exists, so a
   session id one workspace holds is not taken over through another instance. The documents

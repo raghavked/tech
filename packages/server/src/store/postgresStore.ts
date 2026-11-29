@@ -228,6 +228,24 @@ export class PostgresStore implements Store {
     ]);
   }
 
+  /** Leave a note beside a lease (lease.ts, "hand over"): `who` wants it, until the note runs out. */
+  async askLease(name: string, who: string, ttlMs: number, now = Date.now()): Promise<void> {
+    await this.pool.query(
+      `insert into leases (name, holder, expires_at) values ($1, $2, $3)
+       on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at`,
+      [name, who, now + ttlMs],
+    );
+  }
+
+  /** Who left a note that has not run out; null when nobody did. */
+  async askedLease(name: string, now = Date.now()): Promise<string | null> {
+    const r = await this.pool.query(
+      "select holder from leases where name = $1 and expires_at >= $2",
+      [name, now],
+    );
+    return r.rows.length ? String(r.rows[0]?.holder ?? "") || null : null;
+  }
+
   async listLogs(kind: LogKind): Promise<string[]> {
     const r = await this.pool.query(
       "select distinct log_id from branches where kind = $1 order by log_id",

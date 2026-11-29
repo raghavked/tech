@@ -116,6 +116,49 @@ describe("one process serves a database at a time", () => {
     await a.release();
   });
 
+  it("hands the store to a newer build that asks, and never to another instance of its own", async () => {
+    const open = await database();
+    let yielded = 0;
+    const old = await StoreLease.acquire(open(), {
+      ttlMs: 900,
+      generation: "dpl_old",
+      onYield: () => {
+        yielded += 1;
+        // What a server does here: close its clients and its store, which gives the lease back.
+        void old.release();
+      },
+    });
+    // The old build is alive and renewing; the new one asks, and is serving within a renewal or two.
+    let newYielded = 0;
+    const next = await StoreLease.acquire(open(), {
+      ttlMs: 900,
+      generation: "dpl_new",
+      onYield: () => {
+        newYielded += 1;
+      },
+    });
+    expect(yielded).toBe(1);
+    expect(await next.holds()).toBe(true);
+    expect(await old.holds()).toBe(false);
+    // A second instance of the new build is refused as before, and the holder keeps the store.
+    const twin = await StoreLease.acquire(open(), {
+      ttlMs: 900,
+      waitMs: 1500,
+      generation: "dpl_new",
+    }).catch((err: unknown) => err);
+    expect(twin).toBeInstanceOf(StoreBusyError);
+    await pause(700);
+    expect(newYielded).toBe(0);
+    expect(await next.holds()).toBe(true);
+    // A process that names no build (henosis serve) asks nobody and is refused too.
+    const plain = await StoreLease.acquire(open(), { ttlMs: 900, waitMs: 700 }).catch(
+      (err: unknown) => err,
+    );
+    expect(plain).toBeInstanceOf(StoreBusyError);
+    expect(newYielded).toBe(0);
+    await next.release();
+  });
+
   it("a server that lost the store answers 'try again' and lets its sockets go", async () => {
     const open = await database();
     const root = mkdtempSync(join(tmpdir(), "henosis-lease-"));

@@ -23,6 +23,12 @@ export interface OpenStoreOptions {
    * then stop serving (its memory is older than the database). A server ends its process.
    */
   onLost?: (() => void) | undefined;
+  /**
+   * `postgres`: the build this process runs (a deployment id), and what to do when a process of
+   * another build asks for the store: close and end. See `LeaseOptions.generation`.
+   */
+  generation?: string | undefined;
+  onYield?: (() => void) | undefined;
   /** `postgres`: how long to wait for a holder that stopped renewing; see `LeaseOptions.waitMs`. */
   leaseWaitMs?: number | undefined;
   /**
@@ -58,12 +64,16 @@ export async function openLiveStore(kind: StoreKind, opts: OpenStoreOptions): Pr
 /** Take a database's lease and mirror it; the lease is given back when the mirror closes. */
 export async function mirrorWithLease(
   pg: PostgresStore,
-  opts: Pick<OpenStoreOptions, "log" | "onLost" | "leaseWaitMs"> & { leaseTtlMs?: number } = {},
+  opts: Pick<OpenStoreOptions, "log" | "onLost" | "leaseWaitMs" | "generation" | "onYield"> & {
+    leaseTtlMs?: number;
+  } = {},
 ): Promise<MirrorStore> {
   const stop = () => opts.onLost?.();
   const lease = await StoreLease.acquire(pg, {
     log: opts.log,
     onLost: stop,
+    generation: opts.generation,
+    onYield: opts.onYield,
     ...(opts.leaseWaitMs !== undefined ? { waitMs: opts.leaseWaitMs } : {}),
     ...(opts.leaseTtlMs !== undefined ? { ttlMs: opts.leaseTtlMs } : {}),
   });

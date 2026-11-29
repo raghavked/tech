@@ -50,6 +50,8 @@ const PATH_PARAM = "__path";
 const http = createServer();
 let booting: Promise<HenosisServer> | null = null;
 let attached = false;
+/** The server once it is built, for the hand-over to a newer deployment. */
+let serving: HenosisServer | null = null;
 
 const log = (line: string) => process.stderr.write(`${line}\n`);
 
@@ -68,6 +70,16 @@ async function build(): Promise<HenosisServer> {
     onLost: () => {
       log("henosis function: another instance now serves the store; this one ends");
       process.exit(1);
+    },
+    // A new deployment asks the old one's instance for the store instead of answering "try
+    // again" until the last socket it holds has closed: this instance closes its clients (they
+    // reconnect to the new deployment), writes what is queued, gives the lease back and ends.
+    generation: process.env.VERCEL_DEPLOYMENT_ID,
+    onYield: () => {
+      log("henosis function: a newer deployment asked for the store; this instance hands over");
+      const done = () => process.exit(0);
+      setTimeout(done, 8000).unref();
+      (serving ? serving.close() : Promise.resolve()).then(done, done);
     },
   });
   const token = process.env.HENOSIS_TOKEN;
@@ -91,6 +103,7 @@ async function build(): Promise<HenosisServer> {
   });
   server.attach(http, { wsPath: null, apiPrefix: API_PREFIX });
   attached = true;
+  serving = server;
   log(
     `henosis function up (store ${kind}, auth ${auth.mode}, tenancy ${tenancy}, workspace keys ${keysSecret ? "on" : "off: set HENOSIS_KEYS_SECRET"})`,
   );
