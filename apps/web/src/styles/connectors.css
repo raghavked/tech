@@ -10,8 +10,7 @@
 .cn-card h4 {
   margin: 6px 0 0;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .cn-card .cn-loading,
