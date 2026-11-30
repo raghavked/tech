@@ -184,9 +184,10 @@
   min-width: 0;
 }
 .bm-modelid input {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   width: 220px;
   max-width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 .bm-notes {
   margin: 0;
@@ -424,8 +425,9 @@
 .bm-diff table {
   border-collapse: collapse;
   min-width: 100%;
-  font: var(--t-mono);
+  font: var(--t-num);
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 .bm-diff td {
   padding: 0;
