@@ -845,7 +845,7 @@ mark.mention.agent { background: var(--mention-agent-bg); color: var(--mention-a
 @media (max-width: 1180px) { :root { --rail-w: var(--rail-collapsed); } }
 @media (max-width: 720px) { :root { --drawer-w: 300px; } .drawer { position: fixed; right: 0; top: 0; bottom: 0; z-index: 10; box-shadow: var(--shadow-pop); } }
 @media (max-width: 480px) {
-  :root { --col: 100%; --gutter: 16px; --t-body: 400 16px/24px var(--font); --t-text: 400 16px/24px var(--font); --t-name-sm: 400 18px/24px var(--serif); --t-display: 400 32px/36px var(--serif); --t-title: 400 22px/28px var(--serif); }
+  :root { --col: 100%; --gutter: 16px; --t-body: 400 16px/24px var(--font); --t-text: 400 16px/24px var(--font); --t-name-sm: 600 15px/22px var(--font); --t-display: 600 26px/32px var(--font); --t-title: 600 19px/26px var(--font); }
   .input, .composer textarea { font-size: 16px; }
   .sidebar, .rail { position: fixed; left: 0; top: 0; bottom: 0; width: var(--rail-sheet); z-index: 10; transform: translateX(-100%); transition: transform var(--t-slow) var(--ease-mark); box-shadow: inset -1px 0 0 var(--rail-line); }
   .sidebar.open, .rail.open { transform: none; }
