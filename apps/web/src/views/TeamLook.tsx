@@ -574,7 +574,7 @@ function LookMark({ mark, emblem, size }: { mark: Draft["mark"]; emblem: string;
           y="59"
           textAnchor="middle"
           fill="var(--p-highlight)"
-          style={{ font: "400 32px var(--serif)", letterSpacing: "-0.02em" }}
+          style={{ font: "600 28px var(--font)", letterSpacing: "-0.02em" }}
         >
           {emblem}
         </text>

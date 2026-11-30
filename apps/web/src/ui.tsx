@@ -194,8 +194,9 @@ export function Mark({
           x="48"
           y="59"
           textAnchor="middle"
-          fontFamily="var(--serif)"
-          fontSize={emblem && emblem.length > 1 ? 26 : 32}
+          fontFamily="var(--font)"
+          fontWeight="600"
+          fontSize={emblem && emblem.length > 1 ? 22 : 28}
           fill={dotFill}
         >
           {emblem}
@@ -208,8 +209,9 @@ export function Mark({
               x="48"
               y="60"
               textAnchor="middle"
-              fontFamily="var(--serif)"
-              fontSize="36"
+              fontFamily="var(--font)"
+              fontWeight="600"
+              fontSize="30"
               fill="var(--mark-disc, #2A3244)"
             >
               {emblem}
