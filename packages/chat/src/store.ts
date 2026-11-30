@@ -127,6 +127,9 @@ export interface SaidInput {
   usage?: Usage;
   cites?: CouncilCite[];
   stance?: CouncilStance;
+  /** The model id that answered, and whose API it was called through. */
+  model?: string | undefined;
+  provider?: string | undefined;
 }
 
 /** The actor a council's host-side events are recorded under. */
@@ -522,6 +525,8 @@ export class Chat {
         usage: input.usage ?? ZERO_USAGE,
         cites: input.cites ?? [],
         ...(input.stance ? { stance: input.stance } : {}),
+        ...(input.model ? { model: input.model.slice(0, 160) } : {}),
+        ...(input.provider ? { provider: input.provider.slice(0, 40) } : {}),
       },
     });
   }

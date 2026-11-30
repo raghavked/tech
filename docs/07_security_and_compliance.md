@@ -128,7 +128,7 @@ org), invites its people, and nothing of a workspace is visible to anyone outsid
   accepted an invitation to it. One person can make five.
 
 **Roles.** A workspace has admins and members. An admin manages the members, the
-invitations, the model key, the teams and the projects; a member sees the people, the
+invitations, the model keys, the teams and the projects; a member sees the people, the
 projects and what the workspace runs on, and can leave. The person who
 makes a workspace is its admin, and a workspace keeps at least one: the last admin cannot be
 removed or made a member.
@@ -140,39 +140,88 @@ accepted once and only by a person whose verified token carries that address. Le
 admits anyone who holds it until it expires or an admin withdraws it. An admin sees every
 invitation of the workspace with its state (open, used, expired, withdrawn).
 
-**The model key's lifecycle.** The hosted service has no provider key of its own and reads
-none from the environment (`envKey: false` in `api/server.ts`). Each workspace brings its
-own (`packages/server/src/keys.ts`, `models.ts`, `workspaceApi.ts`).
+**Providers.** A workspace connects a key for one model provider or for several
+(`packages/server/src/keys.ts`, `models.ts`, `providersApi.ts`; Settings, Workspace, "Model
+keys"):
 
-1. *Connect.* An admin pastes the workspace's Anthropic API key in Settings, Workspace. A
+| Provider | Called at | Spoken to through |
+|---|---|---|
+| `anthropic` | Anthropic's API | the Claude adapter (`packages/runner/src/claude.ts`) |
+| `openai` | `https://api.openai.com/v1` | the OpenAI-compatible adapter (`openaiCompat.ts`) |
+| `google` | Gemini's OpenAI-compatible endpoint, `https://generativelanguage.googleapis.com/v1beta/openai` | the same adapter |
+| `custom` | a base URL the workspace gives, with a name it chooses | the same adapter |
+
+`custom` is any endpoint that speaks the Chat Completions format with tool calling: a gateway
+such as OpenRouter, a provider such as Mistral or Groq, or a company's own vLLM or Ollama
+serving open-source models. One custom endpoint per workspace. Each provider has its own
+sealed key, its own default model and its own status. A provider's models are never listed
+from memory: the admin picks the default from what the provider's own `GET <base>/models`
+answers (Anthropic's list for Anthropic), and a provider other than Anthropic runs nothing
+until a model is picked. One connected provider is the workspace's default, the first one
+connected until an admin chooses another.
+
+What runs on what: a session's agent runs on the workspace default unless its owner's agent
+profile names a connected provider or a model id of its own; a member model in a council
+runs on the provider and model its profile names, so one council can seat members on
+different providers answering the same rounds (`19_council.md`, "Member models"). A member
+model whose profile names a provider the workspace has not connected runs as it would in a
+workspace without a key, said once in the server's log and shown in the convene sheet; a
+session in that case runs on the workspace default. Every model call's event records the
+model id and the provider beside its token counts, and `GET /api/usage` sums them in
+`byProvider` (by model and by person within each provider) and per person in `byUser`.
+
+**Where a custom endpoint may point.** The server sends the workspace's key to the base URL
+the workspace gave, from inside the server's own network, so on a server of workspaces the
+URL is held to a rule (`packages/server/src/endpoints.ts`): it is `https`, and every address
+its host resolves to is on the public internet. Loopback, private (10/8, 172.16/12,
+192.168/16, fc00::/7), link-local (169.254/16, where cloud metadata lives, and fe80::/10),
+carrier-shared, multicast, reserved and IPv4-mapped forms of these are refused. The rule is
+applied when the URL is saved and again at every call: the server resolves the name itself,
+refuses a forbidden address, and connects to the address it checked, so a name that changes
+its answer after it was saved gains nothing. No redirect is followed, by this endpoint or by
+any other provider's, so a key goes only to the host it was meant for. `henosis serve` for
+one organisation runs on that organisation's own network: there `http` and private hosts are
+allowed, which is how a team reaches its own Ollama. The policy follows the server's
+tenancy and is not the workspace's to choose.
+
+**A model key's lifecycle.** The hosted service has no provider key of its own and reads
+none from the environment (`envKey: false` in `api/server.ts`). Each workspace brings its
+own. The steps are the same for every provider; "the provider" below is the one the key is
+for.
+
+1. *Connect.* An admin pastes the key in the provider's row in Settings, Workspace. A
    member who tries is answered 403; a person outside the workspace, 404. The server checks
-   the key with Anthropic by listing models with it, which spends no tokens. A key Anthropic
-   refuses is not stored.
+   the key with the provider by listing models with it, which spends no tokens. A key the
+   provider refuses is not stored, and neither is a custom endpoint the rule above refuses.
 2. *Seal.* The key is encrypted with AES-256-GCM under a key derived with HKDF-SHA256 from
    `HENOSIS_KEYS_SECRET` and the workspace id, with a fresh random nonce each time. The
    workspace id and the provider are bound in as associated data, so a sealed key copied
    into another workspace's place does not open.
-3. *Store.* The `keys` document of the store holds, per workspace: the nonce, the
-   authentication tag and the ciphertext; the key's last four characters; who connected it
-   and when; the workspace's default model; whether the provider last accepted it and when
-   that was checked. Nothing else of the key is kept, and nothing in the clear.
-4. *Use.* From the next turn the workspace's session agents and its council's member models
-   run on the key. The server opens it in memory when a turn needs it and sends it to
-   Anthropic and nowhere else. No route answers it again: the API shows the last four
-   characters, who connected it and when. The session log records the model's name and the
-   tokens it used, not the key.
-5. *Refusal.* When Anthropic turns the key down in the middle of a turn, the server remembers
-   it, Settings shows "Refused by Anthropic", and the turn ends with a sentence telling the
-   team an admin can replace the key. An admin can check it again at any time.
+3. *Store.* The `keys` document of the store holds, per workspace and provider: the nonce,
+   the authentication tag and the ciphertext; the key's last four characters; who connected
+   it and when; the provider's default model; whether the provider last accepted it and when
+   that was checked; for a custom endpoint its base URL and name. Beside them it holds which
+   provider is the workspace's default. Nothing else of a key is kept, and nothing in the
+   clear.
+4. *Use.* From the next turn the work that runs on that provider uses the key. The server
+   opens it in memory when a turn needs it and sends it to that provider and nowhere else.
+   No route answers it again: the API shows an admin the last four characters, who connected
+   it and when, and a member only that the provider is connected and which model it runs.
+   The session log records the model's name, the provider and the tokens used, not the key.
+5. *Refusal.* When the provider turns the key down in the middle of a turn (401 or 403), the
+   server remembers it on that provider alone, Settings shows "Refused by" and the provider's
+   name, and the turn ends with a sentence telling the team an admin can replace the key. An
+   admin can check it again at any time.
 6. *Replace and disconnect.* Replacing seals the new key over the old one. Disconnecting
-   deletes the sealed key from the document and returns the workspace to the scripted demo
-   model, which is also what a workspace without a key runs.
+   deletes that provider's sealed key from the document; work that ran on it runs on the
+   workspace default, and a workspace with no key left returns to the scripted demo model,
+   which is also what a workspace without a key runs.
 7. *Rotation.* Changing `HENOSIS_KEYS_SECRET` makes every sealed key unopenable; each
-   workspace then connects its key again. This is the response to a leaked secret, together
-   with each key's owner revoking it at Anthropic.
+   workspace then connects its keys again. This is the response to a leaked secret, together
+   with each key's owner revoking it at its provider.
 
-Usage is billed by Anthropic to the key's owner. `HENOSIS_OFFLINE=1` blocks every provider
-call, a workspace's key included; the key is kept and not called.
+Usage is billed by each provider to its key's owner. `HENOSIS_OFFLINE=1` blocks every
+provider call, every workspace key included; keys are kept and not called.
 
 **The secret.** `HENOSIS_KEYS_SECRET` (16 characters or more) lives in the server's
 environment, not in the store. Without it the server keeps no keys and Settings says so.
@@ -186,8 +235,12 @@ never carries the key, its last four characters or the sealed bytes.
 
 **What this does not do.** The server holds the secret and opens keys in its own memory, so
 a person who controls the running server, or who has both the database and the secret, can
-read them. A workspace's key is one credential that all of its agents use: any member who
-can steer an agent spends on it, and budgets are soft. Per-participant credentials and a
+read them. A workspace's key is one credential that all of its agents on that provider use:
+any member who can steer an agent spends on it, and budgets are soft. A custom endpoint is
+trusted with whatever the agents send it, as any provider is; the rule above keeps it from
+being a way into the server's network, not from being a poor choice of provider. A session
+branch cannot yet be pinned to a model of its own: two models answer the same task side by
+side in a council, not in two branches of one session. Per-participant credentials and a
 broker that keeps secrets out of the server's process are phase 1.
 
 ## What phase 0 does not do

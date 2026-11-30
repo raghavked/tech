@@ -1,7 +1,7 @@
 /**
- * Settings → Workspace: one section per workspace the person is in. The model key the
- * workspace brings (connect, check, replace, disconnect; the default model), its people and
- * their roles, invitation links, and its projects. An admin manages; a member reads.
+ * Settings → Workspace: one section per workspace the person is in. The model keys the
+ * workspace brings (ModelKeys.tsx: one row per provider), its people and their roles,
+ * invitation links, and its projects. An admin manages; a member reads.
  */
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
@@ -10,13 +10,13 @@ import {
   type Workspace,
   type WorkspaceInvite,
   type WorkspaceMembers,
-  type WorkspaceModel,
 } from "../api.js";
 import { copy } from "../copy.js";
 import type { Identity } from "../identity.js";
 import { paths } from "../router.js";
-import { copyText, ICONS, Icon, Loader, toast } from "../ui.js";
+import { copyText, ICONS, Icon, toast } from "../ui.js";
 import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from "../workspaces.js";
+import { ModelKeys } from "./ModelKeys.js";
 import { NetworkCard } from "./NetworkCard.js";
 import { useAuthInfo } from "./SignIn.js";
 
@@ -62,7 +62,7 @@ function Row({
  * question goes focus returns to what the caller names (the control that asked, or what took
  * the place of a row that is gone).
  */
-function Confirm({
+export function Confirm({
   label,
   ask,
   yes,
@@ -123,7 +123,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
       <div className="list">
         <NameRow workspace={workspace} identity={identity} admin={admin} />
       </div>
-      <ModelKey workspace={workspace} identity={identity} />
+      <ModelKeys workspace={workspace} identity={identity} />
       <NetworkCard workspace={workspace} identity={identity} />
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
       {workspace.role && <Projects workspace={workspace} identity={identity} admin={admin} />}
@@ -236,346 +236,6 @@ function NameRow({
         </p>
       )}
     </form>
-  );
-}
-
-/** The key card: what the workspace runs on, and for an admin the ways to change it. */
-function ModelKey({ workspace, identity }: { workspace: Workspace; identity: Identity }) {
-  const m = workspace.model;
-  const [replacing, setReplacing] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const errorId = useId();
-  const card = useRef<HTMLDivElement>(null);
-  // After a press that swaps the controls under it (connect, replace, disconnect, a question
-  // answered), focus goes to the control that took their place instead of the page. The swap
-  // may wait on the workspace being read again, so the wish is kept for a moment and granted
-  // by whichever render first draws the control.
-  const wanted = useRef<{ selector: string; until: number } | null>(null);
-  const grant = () => {
-    const w = wanted.current;
-    if (!w) return;
-    if (Date.now() > w.until) {
-      wanted.current = null;
-      return;
-    }
-    const el = card.current?.querySelector<HTMLElement>(w.selector);
-    if (!el) return;
-    wanted.current = null;
-    el.focus();
-  };
-  useEffect(grant);
-  const focusIn = (selector: string) => {
-    wanted.current = { selector, until: Date.now() + 4000 };
-    setTimeout(grant, 0);
-  };
-  const done = () => {
-    setBusy(null);
-    reloadWorkspaces();
-  };
-  const act = <T,>(
-    what: string,
-    work: () => Promise<T>,
-    said?: (res: T) => string,
-    after?: (ok: boolean) => void,
-  ) => {
-    if (busy) return;
-    setBusy(what);
-    setError(null);
-    work()
-      .then((res) => {
-        const refusal = (res as { error?: string } | null)?.error;
-        if (refusal) setError(refusal);
-        else if (said) toast(said(res));
-        after?.(!refusal);
-      })
-      .catch((err: unknown) => {
-        setError(messageOf(err));
-        after?.(false);
-      })
-      .finally(done);
-  };
-  const showForm = m.canManage && m.storage && (!m.connected || replacing);
-  // A key this server kept without asking the provider (its provider calls are switched off):
-  // "ok" there means stored, so the card does not call it working.
-  const unchecked = m.connected && m.status === "ok" && m.offline === true;
-  return (
-    <div className="ws-card" data-state={m.connected ? m.status : "none"} ref={card}>
-      <h3>
-        <Icon d={ICONS.key} size={14} />
-        {c.modelTitle}
-        {m.connected && (
-          <span
-            className={`pill status ${unchecked ? "paused" : m.status === "ok" ? "running" : "blocked"}`}
-          >
-            {m.status === "refused"
-              ? c.refused
-              : m.status === "unreadable"
-                ? c.unreadable
-                : unchecked
-                  ? c.unchecked
-                  : c.working}
-          </span>
-        )}
-      </h3>
-      {m.connected ? (
-        <>
-          <p className="ws-key">
-            <span className="mono">{m.last4 ? c.connected(m.last4) : c.connectedPlain}</span>
-            {(m.addedByName ?? m.addedBy) && (
-              <span className="small muted">
-                {c.connectedBy(m.addedByName ?? m.addedBy ?? "", shortDate(m.addedAt))}
-              </span>
-            )}
-          </p>
-          {m.status === "refused" && <p className="small danger">{c.refusedLine}</p>}
-          {m.status === "unreadable" && <p className="small danger">{c.unreadableLine}</p>}
-          {m.status === "ok" && m.source !== "workspace" && (
-            <p className="small muted">{c.offlineLine}</p>
-          )}
-        </>
-      ) : m.source === "server" ? (
-        <p className="muted">{c.serverLine(m.running)}</p>
-      ) : (
-        <p className="muted">{m.canManage ? c.demoLine : c.demoMember(workspace.name)}</p>
-      )}
-      {m.canManage && !m.storage && <p className="small danger">{c.noStorage}</p>}
-      {showForm && (
-        <KeyForm
-          busy={busy === "connect"}
-          errorId={error ? errorId : undefined}
-          onEdit={() => setError(null)}
-          onCancel={
-            m.connected
-              ? () => {
-                  setReplacing(false);
-                  setError(null);
-                  focusIn("[data-ws='replace']");
-                }
-              : undefined
-          }
-          onSubmit={(key) =>
-            act(
-              "connect",
-              () =>
-                api.putWorkspaceModel(identity.userId, workspace.id, { key }).then(() => {
-                  setReplacing(false);
-                }),
-              undefined,
-              (ok) => focusIn(ok ? "[data-ws='check']" : ".ws-keyform input"),
-            )
-          }
-        />
-      )}
-      {m.connected && m.canManage && !replacing && (
-        <>
-          <ModelPick workspace={workspace} identity={identity} onError={setError} />
-          {asking ? (
-            <Confirm
-              className="ws-ask"
-              label={c.disconnect}
-              ask={c.disconnectAsk}
-              yes={c.disconnectYes}
-              no={c.keep}
-              busy={busy !== null}
-              onNo={() => {
-                setAsking(false);
-                focusIn("[data-ws='disconnect']");
-              }}
-              onYes={() =>
-                act(
-                  "disconnect",
-                  () =>
-                    api.removeWorkspaceModel(identity.userId, workspace.id).then(() => {
-                      setAsking(false);
-                    }),
-                  undefined,
-                  (ok) => focusIn(ok ? ".ws-keyform input" : "[data-ws='disconnect']"),
-                )
-              }
-            />
-          ) : (
-            <p className="row ws-actions">
-              <button
-                type="button"
-                className="btn sm"
-                data-ws="check"
-                aria-disabled={busy !== null || undefined}
-                onClick={() =>
-                  act(
-                    "check",
-                    () => api.checkWorkspaceModel(identity.userId, workspace.id),
-                    // Nothing was asked of the provider where its calls are switched off.
-                    (res) => (res.model.offline ? c.checkedOffline : c.checked),
-                  )
-                }
-              >
-                {busy === "check" ? <Loader kind="orbit" label={c.connecting} /> : null}
-                {c.check}
-              </button>
-              <button
-                type="button"
-                className="btn sm"
-                data-ws="replace"
-                onClick={() => {
-                  setReplacing(true);
-                  setError(null);
-                  focusIn(".ws-keyform input");
-                }}
-              >
-                {c.replace}
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
-                data-ws="disconnect"
-                onClick={() => setAsking(true)}
-              >
-                {c.disconnect}
-              </button>
-            </p>
-          )}
-        </>
-      )}
-      {m.connected && !m.canManage && <p className="small muted">{c.runsOn(m.running)}</p>}
-      {error && (
-        <p className="small danger" role="alert" id={errorId}>
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function KeyForm({
-  busy,
-  errorId,
-  onSubmit,
-  onEdit,
-  onCancel,
-}: {
-  busy: boolean;
-  /** The id of the card's error line while it is about this field. */
-  errorId?: string | undefined;
-  onSubmit: (key: string) => void;
-  onEdit: () => void;
-  onCancel?: (() => void) | undefined;
-}) {
-  const [key, setKey] = useState("");
-  const id = useId();
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <form
-      className="ws-keyform"
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (busy) return;
-        if (!key.trim()) {
-          input.current?.focus();
-          return;
-        }
-        onSubmit(key.trim());
-      }}
-    >
-      <label className="field" htmlFor={id}>
-        <span>{c.keyLabel}</span>
-        <input
-          ref={input}
-          id={id}
-          className="input mono"
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          required
-          placeholder={c.keyHint}
-          aria-invalid={errorId ? true : undefined}
-          aria-describedby={errorId}
-          value={key}
-          onChange={(e) => {
-            setKey(e.target.value);
-            if (errorId) onEdit();
-          }}
-        />
-      </label>
-      <p className="small muted">{c.keyPromise}</p>
-      <div className="row">
-        <button
-          type="submit"
-          className="btn primary"
-          aria-disabled={busy || !key.trim() || undefined}
-        >
-          {busy ? (
-            <>
-              <Loader kind="orbit" label={c.connecting} />
-              {c.connecting}
-            </>
-          ) : (
-            c.connect
-          )}
-        </button>
-        {onCancel && (
-          <button type="button" className="btn ghost" onClick={onCancel}>
-            {c.cancel}
-          </button>
-        )}
-      </div>
-    </form>
-  );
-}
-
-/** The default model: the provider's default, or one of the models the key can use. */
-function ModelPick({
-  workspace,
-  identity,
-  onError,
-}: {
-  workspace: Workspace;
-  identity: Identity;
-  onError: (message: string | null) => void;
-}) {
-  const m: WorkspaceModel = workspace.model;
-  const models = useFetch(
-    () => api.workspaceModels(identity.userId, workspace.id),
-    `${workspace.id}:${m.last4}`,
-  );
-  const [saving, setSaving] = useState(false);
-  const list = models.data?.models ?? [];
-  // The model in use stays in the list even when the provider no longer names it.
-  const options =
-    m.model && !list.some((x) => x.id === m.model)
-      ? [{ id: m.model, name: m.model }, ...list]
-      : list;
-  return (
-    <div className="list">
-      <Row title={c.modelRow} detail={c.modelDetail}>
-        <select
-          className="select sm"
-          aria-label={c.modelRow}
-          value={m.model}
-          disabled={saving}
-          onChange={(e) => {
-            setSaving(true);
-            onError(null);
-            api
-              .putWorkspaceModel(identity.userId, workspace.id, { model: e.target.value })
-              .catch((err: unknown) => onError(messageOf(err)))
-              .finally(() => {
-                setSaving(false);
-                reloadWorkspaces();
-              });
-          }}
-        >
-          <option value="">{c.modelDefault(m.defaultModel)}</option>
-          {options.map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.name === x.id ? x.id : `${x.name} (${x.id})`}
-            </option>
-          ))}
-        </select>
-      </Row>
-    </div>
   );
 }
 

@@ -82,6 +82,11 @@ export interface ProjectHostOptions {
   teamId: string;
   name: string;
   model: Model;
+  /**
+   * The model for one session, where it depends on the session (its owner's profile, on a
+   * server whose workspaces bring their own keys); `model` when absent.
+   */
+  modelFor?: ((sessionId: string) => Model) | undefined;
   tools: ToolRegistry;
   policy?: ProjectPolicy;
   sessionPolicy: SessionPolicy;
@@ -163,7 +168,7 @@ export class ProjectHost {
       root: this.opts.root,
       store: this.store,
       sessionId,
-      model: this.opts.model,
+      model: this.opts.modelFor?.(sessionId) ?? this.opts.model,
       tools: this.opts.tools,
       guard: this.guardFor(sessionId),
       memory: this.memoryFor(sessionId),

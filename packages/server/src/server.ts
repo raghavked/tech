@@ -57,6 +57,7 @@ import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from 
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
 import { CouncilHost, plainStepText } from "./councilHost.js";
+import { assertEndpoint, guardedFetch, type Resolver } from "./endpoints.js";
 import { EXPORT_PATH, exportHeaders, exportSessionMarkdown } from "./export.js";
 import {
   castGlanceVote,
@@ -72,12 +73,13 @@ import type { ClientLink, SessionHost } from "./host.js";
 import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
 import { KeyVault } from "./keys.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
-import { ModelFactory, offlineFromEnv } from "./models.js";
+import { type KeyedEndpoint, ModelFactory, offlineFromEnv } from "./models.js";
 import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
+import { handleProvidersApi, providerCalls } from "./providersApi.js";
 import { schemaSentence } from "./schemaSentence.js";
 import {
   MAX_SAVED_QUERY,
@@ -140,7 +142,7 @@ export interface ServerOptions {
   /** Whether every provider call is blocked; HENOSIS_OFFLINE by default (tests inject). */
   offline?: (() => boolean) | undefined;
   /** How a key is checked with the provider, its models listed and its model built (tests inject stubs). */
-  buildKeyed?: ((apiKey: string, modelId: string) => Model) | undefined;
+  buildKeyed?: ((apiKey: string, modelId: string, endpoint: KeyedEndpoint) => Model) | undefined;
   checkKey?: ((key: string, model?: string) => Promise<KeyCheck>) | undefined;
   listModels?: ((key: string) => Promise<{ id: string; name: string }[]>) | undefined;
   /**
@@ -156,6 +158,13 @@ export interface ServerOptions {
         dial?: EgressOptions["dial"];
       }
     | undefined;
+  /**
+   * Other addresses for the providers with a fixed one (providersApi.ts), and how a custom
+   * endpoint's host name is resolved before it is called (endpoints.ts): tests point the
+   * first at a stub on this machine and answer the second themselves.
+   */
+  providerBaseUrls?: Partial<Record<"openai" | "google", string>> | undefined;
+  resolveHost?: Resolver | undefined;
 }
 
 /** How `attach` mounts the server on an http server it did not create (docs/20_hosting.md). */
@@ -318,6 +327,8 @@ export class HenosisServer {
       ...(opts.envKey === false ? { claude: () => false } : {}),
       ...(opts.offline ? { offline: opts.offline } : {}),
       ...(opts.buildKeyed ? { buildKeyed: opts.buildKeyed } : {}),
+      ...(opts.providerBaseUrls ? { baseUrls: opts.providerBaseUrls } : {}),
+      customFetch: this.customFetch,
       // A store other processes write: what the provider says of a key is recorded on the
       // keys as the store holds them at that moment.
       ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
@@ -345,6 +356,18 @@ export class HenosisServer {
         : [];
     for (const o of this.orgs.orgs.orgs) this.chat(o.id);
   }
+
+  /**
+   * How a workspace's own endpoint is called (endpoints.ts). A server of workspaces calls
+   * only https hosts on the public internet; a one-organisation server, which runs on that
+   * organisation's own network, may call http and private hosts (its own Ollama or vLLM).
+   */
+  private get endpointPolicy() {
+    return { allowPrivate: !this.orgs.strict };
+  }
+
+  private readonly customFetch: typeof fetch = (input, init) =>
+    guardedFetch(this.endpointPolicy, this.opts.resolveHost)(input, init);
 
   /** What `/health` reports beside the sessions: the model, the store and the identity mode in use. */
   describe(): {
@@ -451,6 +474,15 @@ export class HenosisServer {
       name: ref.name,
       // The workspace's own key when it connected one, else the server's model (models.ts).
       model: this.models.sessionModel(ref.orgId),
+      // A session's agent runs on the workspace default unless its owner's profile says otherwise.
+      modelFor: (sessionId: string) =>
+        this.models.sessionModel(ref.orgId, () => {
+          const ownerId = this.projects
+            .get(projectId)
+            ?.hosts.get(sessionId)
+            ?.session.state().ownerId;
+          return ownerId ? this.orgs.personalAgent(ownerId) : null;
+        }),
       tools: this.tools,
       sessionPolicy: this.opts.defaultPolicy ?? DEFAULT_POLICY,
       memory: this.memory(ref.orgId),
@@ -618,6 +650,14 @@ export class HenosisServer {
     if (!profile) return this.models.sessionModel(orgId);
     if (this.opts.modelFor && !this.models.keyed(orgId)) return this.opts.modelFor(profile);
     return this.models.modelFor(profile, orgId);
+  }
+
+  /** A profile as a workspace's people read it: on its own keys, the model id it resolves to there. */
+  private agentRowIn(orgId: string, profile: AgentProfile) {
+    const row = agentRow(profile);
+    return this.models.keyed(orgId)
+      ? { ...row, modelName: this.models.runsOn(orgId, profile).model }
+      : row;
   }
 
   /** Who is in the organisation, which sessions it runs and who leads, as the chat needs them. */
@@ -990,6 +1030,8 @@ export class HenosisServer {
       ownerId: p.ownerId,
       provider: p.provider,
       model: p.model,
+      // What it runs on in this workspace right now: the provider's name and the model id.
+      runs: this.models.runsOn(orgId, p),
       manages: managesOf(p.ownerId),
     }));
     return {
@@ -999,7 +1041,7 @@ export class HenosisServer {
         .map((p) => ({
           ...p,
           teams: teamsOf(p.id),
-          agent: agentRow(this.orgs.personalAgent(p.id, p.name)),
+          agent: this.agentRowIn(orgId, this.orgs.personalAgent(p.id, p.name)),
         })),
       agents,
       models,
@@ -1485,6 +1527,33 @@ export class HenosisServer {
             onCreated: (orgId) => void this.chat(orgId),
             onRemoved: (orgId, userId) => this.evict(orgId, userId),
             onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
+      // The model providers a workspace connects its own keys for (providersApi.ts).
+      if (
+        handleProvidersApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            vault: this.vault,
+            models: this.models,
+            ...providerCalls({
+              customFetch: this.customFetch,
+              anthropic: { check: this.opts.checkKey, list: this.opts.listModels },
+            }),
+            offline: this.opts.offline ?? offlineFromEnv,
+            policy: this.endpointPolicy,
+            assertEndpoint: (raw) =>
+              assertEndpoint(raw, this.endpointPolicy, this.opts.resolveHost),
+            nameOf: (id) => this.names.get(id) ?? null,
             fresh: () => this.freshen(true),
             log: this.opts.log,
           },

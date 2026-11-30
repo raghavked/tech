@@ -89,10 +89,17 @@ Member models run through the same `Model` interface as sessions (`packages/runn
 scripted model answers deterministically offline (a stance from a hash of task and member);
 the Claude model uses the member's profile (`ServerOptions.modelFor` picks the model for a
 profile; by default a `claude` profile gets the Claude model it names when a key is set,
-everything else the server's model). Usage from every call is `council.said.usage` and rolls
-into the usage API as `byCouncil`: one row per person, the words of the models they own plus
-those of a shared agent in a council they convened, counted in `totals` and in their `byUser`
-row and in "tokens today"; the assigned work is counted with its sessions as before.
+everything else the server's model). In a workspace that connected its own keys each member
+runs on the provider and model its profile names (`anthropic`, `openai`, `google`, or the
+workspace's own OpenAI-compatible endpoint; a profile that names none runs on the workspace
+default), so the members of one council can sit on different providers and answer the same
+task in the same rounds. `council.said` records the model id and the provider that answered,
+and the convene sheet and the room show them beside each member
+(`07_security_and_compliance.md`, "Tenancy and model keys"). Usage from every call is
+`council.said.usage` and rolls into the usage API as `byCouncil`: one row per person, the
+words of the models they own plus those of a shared agent in a council they convened,
+counted in `totals`, in their `byUser` row, in `byProvider` and in "tokens today"; the
+assigned work is counted with its sessions as before.
 
 The host is one loop per council that asks `councilNext` what to do and sleeps until an
 event touches the council (a chat event, a plan event in the council session, a turn ending

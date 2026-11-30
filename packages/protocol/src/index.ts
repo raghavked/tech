@@ -227,6 +227,25 @@ export interface UsageUserRow {
   userId: string;
   name: string;
   usage: Usage;
+  /** The person's spend by provider, largest first; absent on older servers. */
+  providers?: { provider: string; usage: Usage }[];
+}
+
+/**
+ * Spend through one provider's API. `provider` is `anthropic`, `openai`, `google` or `custom`
+ * (a workspace's own endpoint) as the log recorded it with each call; `demo` for the scripted
+ * stand-in, which costs nothing real; `unrecorded` for calls whose log names neither a
+ * provider nor a model that tells (older logs, a session whose log is gone).
+ */
+export interface UsageProviderRow {
+  provider: string;
+  usage: Usage;
+  /** Model calls counted. */
+  calls: number;
+  /** The same spend by the model id called, largest first. */
+  models: { model: string; usage: Usage; calls: number }[];
+  /** The same spend by the person it is attributed to (a session's owner, a model's owner), largest first. */
+  users: { userId: string; name: string; usage: Usage }[];
 }
 
 export interface UsageProjectRow {
@@ -305,6 +324,8 @@ export interface UsageReport {
   byProject: UsageProjectRow[];
   /** Per person, the council deliberation spend alone; a row only for those whose models spoke. */
   byCouncil: UsageCouncilRow[];
+  /** Per provider, with the models called and the people it is attributed to; sums to `totals`. */
+  byProvider: UsageProviderRow[];
   /**
    * The time series. The store keeps a logical clock only (no wall-clock time on any event),
    * so usage is grouped by the agent turn it was spent in rather than by day.
@@ -514,6 +535,8 @@ export const EventBody = z.discriminatedUnion("kind", [
       /** Opaque model identity for the record; never used to reproduce output. */
       model: z.string(),
       usage: Usage.optional(),
+      /** Whose API answered (`anthropic`, `openai`, `google`, `custom`); absent for the stand-in and in older logs. */
+      provider: z.string().max(40).optional(),
     }),
   ),
   base("agent.tool.requested", z.object({ turn: z.number().int(), call: ToolCall })),

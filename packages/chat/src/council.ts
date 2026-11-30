@@ -26,6 +26,9 @@ export interface CouncilSaid {
   cites: CouncilCite[];
   stance: CouncilStance | null;
   seq: number;
+  /** The model id that answered and whose API it was called through, where the log says. */
+  model?: string;
+  provider?: string;
 }
 
 /** One round as it ran: which kind, which repetition of it, and what every model said. */
@@ -169,6 +172,8 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
         cites: p.cites,
         stance: p.stance ?? null,
         seq: e.seq,
+        ...(p.model ? { model: p.model } : {}),
+        ...(p.provider ? { provider: p.provider } : {}),
       });
       c.usage = addUsage(c.usage, p.usage);
       c.lastSeq = e.seq;

@@ -196,6 +196,9 @@ export const ChatEventBody = z.discriminatedUnion("kind", [
       usage: Usage.default({}),
       cites: z.array(CouncilCite).default([]),
       stance: CouncilStance.optional(),
+      /** The model id that answered and whose API it was called through; absent in older logs. */
+      model: z.string().max(160).optional(),
+      provider: z.string().max(40).optional(),
     }),
   ),
   /** Private: a person's message to one model; visible to that model's owner and the chair. */

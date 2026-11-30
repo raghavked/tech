@@ -44,7 +44,8 @@ export interface Me {
 
 /** What a workspace's agents run on, as Settings and the notice under the top row read it. */
 export interface WorkspaceModel {
-  provider: "anthropic";
+  /** The workspace's default provider; Anthropic's row while it connected none. */
+  provider: ProviderId;
   connected: boolean;
   last4: string | null;
   addedBy: string | null;
@@ -64,6 +65,55 @@ export interface WorkspaceModel {
   storage: boolean;
   /** Provider calls are switched off on the server: a key is kept, but nobody checked it. */
   offline?: boolean;
+}
+
+/** A provider a workspace can connect a key for; `custom` is its own OpenAI-compatible endpoint. */
+export type ProviderId = "anthropic" | "openai" | "google" | "custom";
+
+/** What a piece of work runs on: a connected provider, the server owner's model, or the demo. */
+export interface RunsOn {
+  provider: ProviderId | "server" | "demo";
+  label: string;
+  model: string;
+}
+
+/** One provider of a workspace (packages/server/src/providersApi.ts): never the key. */
+export interface ProviderView {
+  provider: ProviderId;
+  /** The provider's name; a custom endpoint's is the one its workspace gave it. */
+  label: string;
+  connected: boolean;
+  /** For the workspace's admins: which key it is and who connected it. */
+  last4: string | null;
+  addedBy: string | null;
+  addedByName: string | null;
+  addedAt: string | null;
+  /** The default model picked for the provider; empty for none. */
+  model: string;
+  /** The provider's own default where the server knows one (Anthropic); null elsewhere. */
+  defaultModel: string | null;
+  /** Connected, but nothing runs on it until a default model is picked. */
+  needsModel: boolean;
+  status: "ok" | "refused" | "unreadable" | "none";
+  checkedAt: string | null;
+  /** A custom endpoint's address, for the admins. */
+  baseUrl: string | null;
+  isDefault: boolean;
+}
+
+export interface ProvidersView {
+  providers: ProviderView[];
+  defaultProvider: ProviderId | null;
+  source: "workspace" | "server" | "demo";
+  running: RunsOn;
+  canManage: boolean;
+  storage: boolean;
+  offline: boolean;
+  /** Whether a custom endpoint may be plain http or on a private network on this server. */
+  privateEndpoints: boolean;
+  /** A check that did not pass: what the provider said, in a sentence. */
+  error?: string;
+  reason?: string;
 }
 
 export interface Workspace {
@@ -250,6 +300,8 @@ export interface ModelRow {
   ownerId: string | null;
   provider: string;
   model: string;
+  /** What it runs on in this workspace right now (absent on older servers). */
+  runs?: RunsOn;
   /** The teams the owner manages: a manager's agent, which chairs by default (absent on older servers). */
   manages?: string[];
 }
@@ -270,9 +322,30 @@ export interface AgentsResponse {
   shared: AgentRow[];
   /** The orgs whose shared agents the person may edit (Settings, "Team agents"). */
   leads: string[];
-  providers: { scripted: boolean; claude: boolean };
+  providers: {
+    scripted: boolean;
+    claude: boolean;
+    openai?: boolean;
+    google?: boolean;
+    custom?: boolean;
+  };
   /** The person's workspaces that run on their own key, with the model their agents run on. */
   keyed?: { orgId: string; model: string }[];
+  /**
+   * The person's workspaces that brought keys: the providers a profile may name there, each
+   * with its name and default model, and which one is the workspace's default.
+   */
+  workspaces?: {
+    orgId: string;
+    name: string;
+    default: RunsOn["provider"];
+    providers: {
+      provider: AgentProfile["provider"];
+      key: ProviderId;
+      label: string;
+      model: string;
+    }[];
+  }[];
   tools: { name: string; risk: string }[];
 }
 
@@ -343,8 +416,12 @@ async function putJson<T>(url: string, body: unknown, token?: string): Promise<T
   };
   if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(apiUrl(url), { method: "PUT", headers, body: JSON.stringify(body) });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; reason?: string };
+  if (!res.ok)
+    // `reason` names what kind of refusal it was, where the server says (a key, an address).
+    throw Object.assign(new Error(data.error ?? `${res.status} ${res.statusText}`), {
+      reason: data.reason,
+    });
   return data;
 }
 
@@ -366,8 +443,12 @@ export async function sendJson<T>(
     // No answer at all (the network is down, the server is gone): say so in our own words.
     throw err instanceof TypeError ? new Error(copy.workspace.unreachable) : err;
   });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; reason?: string };
+  if (!res.ok)
+    // `reason` names what kind of refusal it was, where the server says (a key, an address).
+    throw Object.assign(new Error(data.error ?? `${res.status} ${res.statusText}`), {
+      reason: data.reason,
+    });
   return data;
 }
 
@@ -475,6 +556,26 @@ export const api = {
   workspaceModels: (userId: string, org: string) =>
     getJson<{ models: { id: string; name: string }[]; error?: string }>(
       wsPath(userId, org, "/models"),
+    ),
+  /** Model providers (packages/server/src/providersApi.ts): a workspace's keys, one per provider. */
+  providers: (userId: string, org: string) =>
+    getJson<ProvidersView>(wsPath(userId, org, "/providers")),
+  /** Connect or replace a provider's key, pick its default model, or move the custom endpoint. */
+  putProvider: (
+    userId: string,
+    org: string,
+    provider: ProviderId,
+    body: { key?: string; model?: string; baseUrl?: string; name?: string },
+  ) => sendJson<ProvidersView>("PUT", wsPath(userId, org, `/providers/${provider}`), body),
+  removeProvider: (userId: string, org: string, provider: ProviderId) =>
+    sendJson<ProvidersView>("DELETE", wsPath(userId, org, `/providers/${provider}`)),
+  checkProvider: (userId: string, org: string, provider: ProviderId) =>
+    sendJson<ProvidersView>("POST", wsPath(userId, org, `/providers/${provider}/check`)),
+  setDefaultProvider: (userId: string, org: string, provider: ProviderId) =>
+    sendJson<ProvidersView>("PUT", wsPath(userId, org, "/providers"), { default: provider }),
+  providerModels: (userId: string, org: string, provider: ProviderId) =>
+    getJson<{ models: { id: string; name: string }[]; error?: string }>(
+      wsPath(userId, org, `/providers/${provider}/models`),
     ),
   invite: (userId: string, token: string) =>
     getJson<InviteLookup>(

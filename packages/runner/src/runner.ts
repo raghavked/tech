@@ -189,6 +189,7 @@ export class Runner {
           res.toolCalls,
           this.model.name,
           res.usage,
+          this.model.provider,
         );
         if (res.toolCalls.length === 0) {
           // Stopped on a refusal: the turn is blocked until a person says how to go on.

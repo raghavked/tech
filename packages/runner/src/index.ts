@@ -4,6 +4,8 @@ export * from "./council.js";
 export * from "./egress.js";
 export * from "./guard.js";
 export * from "./model.js";
+export * from "./openaiCompat.js";
+export * from "./prompt.js";
 export * from "./runner.js";
 export * from "./scripted.js";
 export * from "./tools.js";

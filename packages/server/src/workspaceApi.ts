@@ -110,7 +110,8 @@ export function workspaceModelView(
   orgId: string,
   userId: string | null,
 ): WorkspaceModelView {
-  const status = ctx.vault.describe(orgId);
+  // The workspace's default provider (providersApi.ts); Anthropic's row while it connected none.
+  const status = ctx.vault.describe(orgId, ctx.vault.defaultProvider(orgId) ?? "anthropic");
   const admin = ctx.orgs.isOrgAdmin(userId, orgId);
   // Which key it is (its last characters, who connected it) is for the people who manage it.
   const by = admin ? status.addedBy : null;

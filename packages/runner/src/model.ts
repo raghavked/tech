@@ -104,5 +104,11 @@ export interface ModelResponse {
 
 export interface Model {
   readonly name: string;
+  /**
+   * Whose API the model is called through (`anthropic`, `openai`, `google`, `custom`), recorded
+   * beside the usage of every call so spend can be read by provider. Absent on the scripted
+   * stand-in, which calls nobody.
+   */
+  readonly provider?: string | undefined;
   complete(req: ModelRequest): Promise<ModelResponse>;
 }

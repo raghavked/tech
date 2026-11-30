@@ -1,0 +1,143 @@
+/*
+ * Model providers: the "Model keys" card in Settings → Workspace (one row per provider), and
+ * the provider and model pickers on an agent's profile. Tokens only; both themes follow.
+ * The card itself is a `.ws-card` (styles/workspace.css).
+ */
+.pv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.pv-row:last-child {
+  padding-bottom: 2px;
+}
+.pv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+.pv-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  flex: 1 1 12ch;
+  min-width: 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+.pv-card p.pv-url {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  margin-top: -6px;
+}
+.pv-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  margin-left: auto;
+}
+.pv-pills .pill {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.pv-row[data-state="refused"] .pv-name .serif,
+.pv-row[data-state="unreadable"] .pv-name .serif {
+  color: var(--danger-ink, var(--danger));
+}
+.pv-row .ws-actions {
+  margin: 0;
+}
+.pv-row .ws-actions .btn.ghost {
+  margin-left: auto;
+}
+.pv-form {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, var(--bg));
+  border: 1px solid var(--line);
+}
+.pv-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 10px;
+}
+.pv-fields .field {
+  min-width: 0;
+}
+.pv-wide {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  margin: 0;
+}
+.pv-modelrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.pv-modelword {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.pv-modelword .t {
+  color: var(--ink);
+  font-weight: 500;
+}
+.pv-model .select {
+  flex: 0 1 320px;
+  max-width: 100%;
+  min-width: 0;
+}
+.pv-typed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+}
+.pv-typed .field {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.pv-typed .input {
+  width: 100%;
+}
+.pv-failed {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* An agent's profile: the provider and the model, each a select as wide as the row allows. */
+.agentform .pv-select {
+  max-width: min(100%, 300px);
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .pv-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pv-modelrow {
+    flex-wrap: wrap;
+  }
+  .pv-model .select {
+    flex-basis: 100%;
+  }
+  .pv-row .ws-actions .btn.ghost {
+    margin-left: 0;
+  }
+}

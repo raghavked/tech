@@ -1,8 +1,12 @@
 /**
- * The key vault: each workspace (an org) connects its own model provider key, and the server
- * calls the provider with that key for that workspace's sessions and councils. Nobody else's
- * key is ever used for a workspace's work, and no key ever leaves the server again: the API
- * answers with the last four characters, who connected it and when.
+ * The key vault: each workspace (an org) connects its own model provider keys, one per
+ * provider, and the server calls each provider with that key for that workspace's sessions
+ * and councils. Nobody else's key is ever used for a workspace's work, and no key ever leaves
+ * the server again: the API answers with the last four characters, who connected it and when.
+ * Beside each key the vault keeps the provider's default model, and for the `custom` provider
+ * (any OpenAI-compatible endpoint) its base URL and the name the workspace gave it. One of the
+ * connected providers is the workspace's default: what its agents run on unless a profile
+ * names another.
  *
  * At rest a key is sealed with AES-256-GCM under a key derived (HKDF-SHA256) from the server's
  * secret and the workspace id, so one workspace's ciphertext does not open under another's
@@ -19,9 +23,14 @@ import type { LiveStore } from "./store/index.js";
 
 export const KEYS_DOC = "keys";
 
-/** The providers a workspace can connect. One today; the stored shape carries the name. */
-export const KeyProvider = z.enum(["anthropic"]);
+/**
+ * The providers a workspace can connect, in the order they are listed and tried as the
+ * default: Anthropic, OpenAI, Google Gemini, and `custom`, an OpenAI-compatible endpoint the
+ * workspace names itself.
+ */
+export const KeyProvider = z.enum(["anthropic", "openai", "google", "custom"]);
 export type KeyProvider = z.infer<typeof KeyProvider>;
+export const KEY_PROVIDERS: readonly KeyProvider[] = KeyProvider.options;
 
 const SealedKey = z.object({
   v: z.literal(1),
@@ -36,11 +45,16 @@ const SealedKey = z.object({
   /** `refused` once the provider turned the key down; set back by a successful check. */
   status: z.enum(["ok", "refused"]).default("ok"),
   checkedAt: z.string().nullable().default(null),
+  /** `custom` only: the endpoint's base URL, and what the workspace calls it. */
+  baseUrl: z.string().optional(),
+  name: z.string().optional(),
 });
 type SealedKey = z.infer<typeof SealedKey>;
 
 const KeysFile = z.object({
   orgs: z.record(z.string(), z.record(z.string(), SealedKey)).default({}),
+  /** The default provider a workspace's admin chose, by workspace; absent until one is chosen. */
+  defaults: z.record(z.string(), KeyProvider).optional(),
 });
 type KeysFile = z.infer<typeof KeysFile>;
 
@@ -58,6 +72,9 @@ export interface KeyStatus {
    */
   status: "ok" | "refused" | "unreadable" | "none";
   checkedAt: string | null;
+  /** `custom` only: where the endpoint is and what the workspace calls it. */
+  baseUrl?: string;
+  name?: string;
 }
 
 /** A key as a person types it: trimmed, one line, long enough to be one. */
@@ -65,6 +82,18 @@ export function cleanKey(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const key = raw.trim();
   if (key.length < 20 || key.length > 400 || /\s/.test(key)) return null;
+  return key;
+}
+
+/**
+ * A key for a provider. A workspace's own endpoint may take any token (a local model server
+ * often takes whatever it is given), so there one line of any length is a key.
+ */
+export function cleanKeyFor(provider: KeyProvider, raw: unknown): string | null {
+  if (provider !== "custom") return cleanKey(raw);
+  if (typeof raw !== "string") return null;
+  const key = raw.trim();
+  if (key.length < 1 || key.length > 400 || /\s/.test(key)) return null;
   return key;
 }
 
@@ -157,7 +186,36 @@ export class KeyVault {
       model: k.model,
       status: this.secret !== null && this.key(orgId, provider) === null ? "unreadable" : k.status,
       checkedAt: k.checkedAt,
+      ...(k.baseUrl ? { baseUrl: k.baseUrl } : {}),
+      ...(k.name ? { name: k.name } : {}),
     };
+  }
+
+  /** The providers a workspace connected a key for, in the listed order. */
+  connected(orgId: string): KeyProvider[] {
+    const org = this.file.orgs[orgId];
+    return org ? KEY_PROVIDERS.filter((p) => Boolean(org[p])) : [];
+  }
+
+  /**
+   * The workspace's default provider: the one its admin chose while it is still connected (a
+   * provider that joins later does not take its place), else the first connected one in the
+   * listed order; null when the workspace connected none.
+   */
+  defaultProvider(orgId: string): KeyProvider | null {
+    const connected = this.connected(orgId);
+    const chosen = this.file.defaults?.[orgId];
+    if (chosen && connected.includes(chosen)) return chosen;
+    return connected[0] ?? null;
+  }
+
+  /** Choose the workspace's default provider; false when it has no key for that provider. */
+  setDefaultProvider(orgId: string, provider: KeyProvider): boolean {
+    if (!this.has(orgId, provider)) return false;
+    if (this.file.defaults?.[orgId] === provider) return true;
+    this.file.defaults = { ...this.file.defaults, [orgId]: provider };
+    this.changed(orgId, provider);
+    return true;
   }
 
   /** The workspace's key, opened; null when it has none or it cannot be opened with this secret. */
@@ -191,7 +249,14 @@ export class KeyVault {
   set(
     orgId: string,
     key: string,
-    by: { userId: string; model?: string | undefined; at?: string | undefined },
+    by: {
+      userId: string;
+      model?: string | undefined;
+      at?: string | undefined;
+      /** `custom` only; what is absent keeps what was there. */
+      baseUrl?: string | undefined;
+      name?: string | undefined;
+    },
     provider: KeyProvider = "anthropic",
   ): KeyStatus {
     if (!this.secret) throw new Error("key storage is not configured on this server");
@@ -212,6 +277,17 @@ export class KeyVault {
       status: "ok",
       checkedAt: at,
     };
+    if (provider === "custom") {
+      const was = this.file.orgs[orgId]?.[provider];
+      const baseUrl = by.baseUrl ?? was?.baseUrl;
+      const name = by.name ?? was?.name;
+      if (baseUrl) sealed.baseUrl = baseUrl;
+      if (name) sealed.name = name;
+    }
+    // A second provider joins: the default stays where it was, as a choice now written down.
+    const before = this.defaultProvider(orgId);
+    if (before && before !== provider && !this.has(orgId, provider))
+      this.file.defaults = { ...this.file.defaults, [orgId]: before };
     this.file.orgs[orgId] = { ...this.file.orgs[orgId], [provider]: sealed };
     this.changed(orgId, provider);
     return this.describe(orgId, provider);
@@ -248,8 +324,29 @@ export class KeyVault {
     if (!org?.[provider]) return false;
     delete org[provider];
     if (Object.keys(org).length === 0) delete this.file.orgs[orgId];
+    // A default that names a provider no longer connected is no choice any more.
+    if (this.file.defaults?.[orgId] === provider) {
+      delete this.file.defaults[orgId];
+      if (Object.keys(this.file.defaults).length === 0) delete this.file.defaults;
+    }
     this.changed(orgId, provider);
     return true;
+  }
+
+  /** Change where the `custom` endpoint is or what it is called, keeping its key; a no-op without one. */
+  setEndpoint(
+    orgId: string,
+    to: { baseUrl?: string | undefined; name?: string | undefined },
+  ): void {
+    const k = this.file.orgs[orgId]?.custom;
+    if (!k) return;
+    const baseUrl = to.baseUrl ?? k.baseUrl;
+    const name = to.name ?? k.name;
+    if (baseUrl === k.baseUrl && name === k.name) return;
+    if (baseUrl) k.baseUrl = baseUrl;
+    if (name) k.name = name;
+    else delete k.name;
+    this.changed(orgId, "custom");
   }
 
   private changed(orgId: string, provider: KeyProvider): void {

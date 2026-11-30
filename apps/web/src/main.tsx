@@ -10,6 +10,7 @@ import "./styles/approval-dial.css";
 import "./styles/baton-handoff.css";
 import "./styles/council-table.css";
 import "./styles/network.css";
+import "./styles/providers.css";
 import "./styles/spend-ring.css";
 import "./styles/surfaces-night.css";
 

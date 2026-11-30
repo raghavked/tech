@@ -66,6 +66,7 @@ import {
   outcomeWord,
   ownerWord,
   roundTitle,
+  saidModelWord,
   toMember,
 } from "../council.js";
 import { EmptyState } from "../empty.js";
@@ -729,7 +730,7 @@ export function CouncilRoom({
                   <AnswerCard
                     key={`${s.member.profileId}/${s.seq}`}
                     said={s}
-                    model={modelWord(rowOf(s.member))}
+                    model={saidModelWord(s, rowOf(s.member))}
                     owner={ownerWord(s.member, nameOf)}
                     nameOf={nameOf}
                   />

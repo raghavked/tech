@@ -9,8 +9,13 @@ import { ProjectRole } from "./events.js";
 export const OrgRole = z.enum(["member", "admin"]);
 export const TeamRole = z.enum(["member", "lead", "manager"]);
 
-/** Which model runs a member's agent: the scripted stand-in offline, or Claude. */
-export const AgentProvider = z.enum(["scripted", "claude"]);
+/**
+ * Which provider runs a member's agent. `scripted` names none: the stand-in where no key is
+ * connected, the workspace's default provider where one is. `claude` is Anthropic; `openai`,
+ * `google` and `custom` (the workspace's own OpenAI-compatible endpoint) run where the
+ * workspace connected a key for them.
+ */
+export const AgentProvider = z.enum(["scripted", "claude", "openai", "google", "custom"]);
 export type AgentProvider = z.infer<typeof AgentProvider>;
 
 /**
@@ -35,8 +40,11 @@ export const AgentProfile = z.object({
 });
 export type AgentProfile = z.infer<typeof AgentProfile>;
 
-/** A provider's model id as the provider writes one: letters, digits and `. _ : @ -`. */
-export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/;
+/**
+ * A provider's model id as providers write them: letters, digits and `. _ : @ - /` (a
+ * gateway or a model server names a model `vendor/model`, a local one `model:tag`).
+ */
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
 
 /**
  * A model id a person may write on a profile: empty for the provider's default, else an id of

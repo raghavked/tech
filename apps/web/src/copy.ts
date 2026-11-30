@@ -3037,4 +3037,130 @@ export const copy = {
       sent: "sent",
     },
   },
+
+  /**
+   * Model providers: the "Model keys" card in Settings, Workspace (one row per provider), the
+   * provider and model pickers on an agent's profile, and the spend by provider on the team page.
+   */
+  providers: {
+    title: "Model keys",
+    /** A provider's name where the server gave none: a spend row, an older log. */
+    label: (provider: string) =>
+      provider === "anthropic"
+        ? "Anthropic"
+        : provider === "openai"
+          ? "OpenAI"
+          : provider === "google"
+            ? "Google Gemini"
+            : provider === "custom"
+              ? "Custom endpoint"
+              : provider === "demo"
+                ? "Demo model"
+                : provider === "server"
+                  ? "Server's model"
+                  : provider === "unrecorded"
+                    ? "Not recorded"
+                    : provider,
+    /** The stand-in beside a member model's name, where no provider runs it. */
+    standIn: "scripted",
+    loading: "Reading the workspace's keys",
+    failed: "The workspace's keys could not be read.",
+    retry: "Try again",
+    demoLine:
+      "Agents here run the demo model, which only acts out a session. Connect a key for any provider below and every agent in this workspace runs on your own keys.",
+    demoMember: (name: string) =>
+      `Agents here run the demo model. An admin of ${name} can connect the workspace's own keys.`,
+    serverLine: (model: string) =>
+      `Agents here run on the server owner's model (${model}). Connect a key to run this workspace on its own.`,
+    runningLine: (label: string, model: string) => `Agents here run on ${label} · ${model}.`,
+    offlineLine:
+      "This server has provider calls switched off, so agents run the demo model. A key connected here is stored without asking its provider.",
+    needsModelLine: (label: string) =>
+      `${label} is connected, but nothing runs on it until you pick its model.`,
+    notConnected: "Not connected",
+    connectOne: "Connect",
+    connectLabel: (label: string) => `Connect ${label}`,
+    keyLabel: (label: string) => `${label} API key`,
+    keyHint: (provider: string) =>
+      provider === "anthropic"
+        ? "sk-ant-…"
+        : provider === "openai"
+          ? "sk-…"
+          : provider === "google"
+            ? "AIza…"
+            : "the endpoint's token",
+    keyKeep: "Leave empty to keep the key you connected",
+    keyPromise: (label: string) =>
+      `The key is checked with ${label}, sealed on the server, and never shown again. Usage is billed by ${label} to the key's owner, not by Henosis.`,
+    keyPromiseCustom:
+      "The key is checked with your endpoint, sealed on the server, and never shown again. It is sent only to the address you give here.",
+    connecting: (label: string) => `Checking with ${label}`,
+    refused: (label: string) => `Refused by ${label}`,
+    refusedLine: (label: string) =>
+      `${label} turned this key down. Replace it, or check it again if you fixed it there.`,
+    unreadableLine:
+      "This server can no longer open the key it kept, so nothing runs on it. Connect the key again.",
+    needsModel: "Pick a model",
+    /** The same state as a member reads it: nothing they can pick. */
+    noModel: "No model yet",
+    isDefault: "Default",
+    isDefaultHint: "What agents run on unless their own profile names another provider",
+    makeDefault: "Make default",
+    makeDefaultLabel: (label: string) => `Make ${label} the default`,
+    madeDefault: (label: string) => `${label} is now the workspace default.`,
+    checkLabel: (label: string) => `Check · ${label}`,
+    replaceLabel: (label: string) => `Replace · ${label}`,
+    disconnectLabel: (label: string) => `Disconnect · ${label}`,
+    disconnectAsk: (label: string, last: boolean) =>
+      last
+        ? `Disconnect ${label}? Agents in this workspace go back to the demo model.`
+        : `Disconnect ${label}? Agents that ran on it run on the workspace default.`,
+    modelRow: "Model",
+    modelDetail: (label: string) => `What runs on ${label} unless an agent's profile names another`,
+    modelPick: "Pick a model",
+    modelProviderDefault: (label: string, id: string) => `${label}'s default (${id})`,
+    modelLabel: (label: string) => `Model · ${label}`,
+    modelTyped: "Model id",
+    modelTypedHint: (label: string) =>
+      `${label} did not list its models here, so type the id as ${label} writes it.`,
+    modelTypedOffline: (label: string) =>
+      `Nobody can ask ${label} for its models while provider calls are off, so type the id as ${label} writes it.`,
+    modelSave: "Save model",
+    modelSaved: (id: string) => `Agents here now run ${id}.`,
+    listFailed: (label: string) => `${label} did not list its models. Try again in a moment.`,
+    // The custom endpoint
+    customIntro:
+      "Any OpenAI-compatible endpoint: OpenRouter, Mistral, Groq, or your own vLLM or Ollama serving open-source models.",
+    customName: "Name",
+    customNameHint: "what you call it, such as OpenRouter",
+    customUrl: "Base URL",
+    customUrlHint: "https://llm.example.com/v1",
+    customPublic: "Here an endpoint is https on the public internet.",
+    customPrivate:
+      "This server runs on your own network, so http and private hosts are allowed here.",
+    customAt: (url: string) => `at ${url}`,
+    // An agent's profile
+    workspaceDefault: "Workspace default",
+    workspaceDefaultHint: (label: string, model: string) =>
+      `Runs on the workspace default, now ${label} · ${model}`,
+    providerHint: "A provider your workspace connected a key for",
+    providerGone: (label: string) =>
+      `${label} is not connected in your workspace, so this agent runs as the demo model until it is.`,
+    modelOwn: (label: string, model: string) =>
+      model ? `${label}'s workspace model (${model})` : `${label}'s workspace model`,
+    modelOwnHint: "A model for this agent alone, from the provider's own list",
+    // Spend
+    spendTitle: "Tokens by provider",
+    spendPeopleTitle: "Tokens by person and provider",
+    spendNoun: "provider",
+    /** The sentence under the person-and-provider chart: who, on which provider, took the most. */
+    pairOnly: (name: string, provider: string) => `All of it was ${name} on ${provider}.`,
+    pairTop: (name: string, provider: string, pct: number) =>
+      `${name} on ${provider} took ${pct}% of the tokens.`,
+    pairEven: "Even spread; no one person on one provider is over a third.",
+    spendModels: (models: string[]) =>
+      models.length > 2
+        ? `${models.slice(0, 2).join(", ")} +${models.length - 2}`
+        : models.join(", "),
+  },
 } as const;

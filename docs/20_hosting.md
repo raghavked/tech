@@ -105,11 +105,14 @@ another project is refused. Every route except `/api/auth` and `/api/health` nee
 person. The rules are listed in `07_security_and_compliance.md`, "Tenancy and model keys".
 
 **Connecting the key.** The hosted service has no provider key of its own. In Settings,
-Workspace, an admin pastes the workspace's Anthropic API key. The server then:
+Workspace, an admin pastes a key for Anthropic, OpenAI, Google Gemini, or the workspace's own
+OpenAI-compatible endpoint, one provider or several (`07_security_and_compliance.md`,
+"Tenancy and model keys", says what each is, and where a custom endpoint may point: here,
+`https` on the public internet only). The server then:
 
-1. checks it with Anthropic by listing models with it, which spends no tokens; a key
-   Anthropic refuses is not stored, and neither is one that could not be checked because
-   Anthropic could not be reached;
+1. checks it with the provider by listing models with it, which spends no tokens; a key
+   the provider refuses is not stored, and neither is one that could not be checked because
+   the provider could not be reached;
 2. seals it with AES-256-GCM under a key derived with HKDF-SHA256 from `HENOSIS_KEYS_SECRET`
    and the workspace id, with the workspace id and the provider bound in as associated data,
    so one workspace's sealed key does not open as another's;
@@ -117,20 +120,21 @@ Workspace, an admin pastes the workspace's Anthropic API key. The server then:
    `keys.json` in a folder store), beside its last four characters, who connected it and
    when;
 4. never answers it again. `GET /api/workspaces/:org/model` and every other route show the
-   last four characters, who connected it, when, and whether Anthropic last accepted it.
+   last four characters, who connected it, when, and whether the provider last accepted it.
 
 **Running on it.** From the next turn the workspace's session agents and the member models
-of its councils run on that key. The admin picks the workspace's default model from the
-models the key can use; a member model whose profile names another model runs on that one,
-on the same key. Usage is billed by Anthropic to the key's owner, not by Henosis. A workspace
+of its councils run on its keys. The admin picks each provider's default model from the
+models that provider lists for the key, and which connected provider is the workspace's
+default; an agent profile that names another connected provider or another model runs on
+that one. Usage is billed by each provider to its key's owner, not by Henosis. A workspace
 without a key runs the scripted demo model, which only acts out a session, and the app says
 so in a line under the top row, with "Connect your key" for an admin.
 
-**When the key stops working.** If Anthropic refuses the key in the middle of a turn, the
-server remembers it, Settings shows "Refused by Anthropic", and the turn ends with a sentence
-the team can act on: an admin can replace the key in Settings, Workspace. An admin can check
-the key again, replace it, or disconnect it; disconnecting returns the workspace to the demo
-model.
+**When the key stops working.** If a provider refuses its key in the middle of a turn, the
+server remembers it, Settings shows "Refused by" and the provider's name, and the turn ends
+with a sentence the team can act on: an admin can replace the key in Settings, Workspace. An
+admin can check a key again, replace it, or disconnect it; disconnecting the last one returns
+the workspace to the demo model.
 
 **The secret.** The sealed keys are in the database; `HENOSIS_KEYS_SECRET` is in the Vercel
 project's environment and nowhere else. A copy of the database without the secret opens no

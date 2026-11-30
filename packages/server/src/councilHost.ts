@@ -154,6 +154,12 @@ export function reportStatusOf(
   return refused ? "blocked" : "done";
 }
 
+/** The model id that just answered and whose API it was, as `council.said` records them. */
+function ranOn(model: Model): { model: string; provider?: string } {
+  const provider = model.provider;
+  return { model: model.name, ...(provider ? { provider } : {}) };
+}
+
 export class CouncilHost {
   readonly orgId: string;
   readonly chat: Chat;
@@ -329,11 +335,18 @@ export class CouncilHost {
             persona: profile?.persona ?? "",
             context,
           });
-          const res = await this.opts.modelFor(profile, member).complete(req);
+          // Each member speaks through its own profile's model: one round can hold answers
+          // from different providers, and the log says which answered.
+          const model = this.opts.modelFor(profile, member);
+          const res = await model.complete(req);
           this.carryMissed(c.id, member, pending);
           const said = parseSaid(res, ctx);
           if (!said.text) throw new Error("the model said nothing");
-          return { member, said: { ...said, usage: res.usage ?? ZERO_USAGE }, ok: true };
+          return {
+            member,
+            said: { ...said, usage: res.usage ?? ZERO_USAGE, ...ranOn(model) },
+            ok: true,
+          };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           this.opts.log?.(`council ${c.id}: ${member.name} did not answer: ${message}`);
@@ -365,7 +378,8 @@ export class CouncilHost {
       persona: profile?.persona ?? "",
       context: this.context(c),
     });
-    const res = await this.opts.modelFor(profile, chair).complete(req);
+    const model = this.opts.modelFor(profile, chair);
+    const res = await model.complete(req);
     if (this.closed || this.chat.council(c.id).status === "concluded") return;
     this.carryMissed(c.id, chair, pending);
     const parsed = parseSynthesis(res, c);
@@ -377,6 +391,7 @@ export class CouncilHost {
       text,
       usage: res.usage ?? ZERO_USAGE,
       cites: citesFor(ctx),
+      ...ranOn(model),
     });
     this.opts.onUsage?.(chair.userId ?? c.by, res.usage ?? ZERO_USAGE);
     if (!parsed) {

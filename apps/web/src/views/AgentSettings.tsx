@@ -1,7 +1,9 @@
 /**
  * settings-page, "My agent" and "Team agents" (docs/19_council.md, member models). A person
  * edits the profile of the agent they bring to a council: who runs it (the scripted stand-in
- * or Claude), the model id, its manner, the tools it may call and a token budget per council.
+ * or Claude; in a workspace that brought its own keys, the workspace default or any provider
+ * it connected, with a model from that provider's own list), its manner, the tools it may
+ * call and a token budget per council.
  * A manager's manner defaults to the chair's. A lead edits the org's shared agents the same
  * way, with an id each. The server (PUT /api/agents, PUT /api/agents/:org) checks the role
  * again and writes users.json or agents.json.
@@ -19,6 +21,7 @@ import {
 import { copy } from "../copy.js";
 import type { Identity } from "../identity.js";
 import { toast } from "../ui.js";
+import { useWorkspaces } from "../workspaces.js";
 
 type Provider = AgentRow["provider"];
 
@@ -100,11 +103,109 @@ function Row({
   );
 }
 
+type KeyedWorkspace = NonNullable<AgentsResponse["workspaces"]>[number];
+
+/**
+ * The provider and the model of a profile in a workspace that brought its own keys: the
+ * workspace default or any provider it connected, and a model from that provider's own list
+ * (typed where the provider lists none here).
+ */
+function KeyedFields({
+  draft,
+  set,
+  workspace,
+  userId,
+  label,
+}: {
+  draft: Draft;
+  set: (patch: Partial<Draft>) => void;
+  workspace: KeyedWorkspace;
+  userId: string;
+  label: (s: string) => string;
+}) {
+  const c = copy.providers;
+  const named = workspace.providers.find((p) => p.provider === draft.provider) ?? null;
+  const standard = workspace.providers.find((p) => p.key === workspace.default) ?? null;
+  // A provider the profile names that the workspace has not connected (any more).
+  const gone = draft.provider !== "scripted" && !named;
+  const runs = named ?? (gone ? null : standard);
+  const models = useFetch(
+    runs ? () => api.providerModels(userId, workspace.orgId, runs.key) : null,
+    `${workspace.orgId}:${runs?.key ?? ""}`,
+  );
+  const list = models.data?.models ?? [];
+  const options =
+    draft.model && !list.some((m) => m.id === draft.model)
+      ? [{ id: draft.model, name: draft.model }, ...list]
+      : list;
+  const goneLabel = draft.provider === "claude" ? c.label("anthropic") : c.label(draft.provider);
+  return (
+    <>
+      <Row
+        title={copy.agents.provider}
+        detail={
+          gone
+            ? c.providerGone(goneLabel)
+            : draft.provider === "scripted" && standard
+              ? c.workspaceDefaultHint(standard.label, standard.model)
+              : c.providerHint
+        }
+      >
+        <select
+          className="select sm pv-select"
+          aria-label={label(copy.agents.provider)}
+          value={draft.provider}
+          // A model id belongs to its provider: another provider starts from its own default.
+          onChange={(e) => set({ provider: e.target.value as Provider, model: "" })}
+        >
+          <option value="scripted">{c.workspaceDefault}</option>
+          {workspace.providers.map((p) => (
+            <option key={p.provider} value={p.provider}>
+              {p.label}
+            </option>
+          ))}
+          {gone && <option value={draft.provider}>{goneLabel}</option>}
+        </select>
+      </Row>
+      {runs && (
+        <Row title={copy.agents.model} detail={c.modelOwnHint}>
+          {list.length > 0 ? (
+            <select
+              className="select sm pv-select"
+              aria-label={label(copy.agents.model)}
+              value={draft.model}
+              onChange={(e) => set({ model: e.target.value })}
+            >
+              <option value="">{c.modelOwn(runs.label, runs.model)}</option>
+              {options.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name === m.id ? m.id : `${m.name} (${m.id})`}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className="input mono sm"
+              aria-label={label(copy.agents.model)}
+              placeholder={runs.model}
+              value={draft.model}
+              maxLength={120}
+              onChange={(e) => set({ model: e.target.value })}
+            />
+          )}
+        </Row>
+      )}
+    </>
+  );
+}
+
 /** The fields of one profile; `withId` for a shared agent, `chair` when the person manages. */
 function AgentFields({
   draft,
   set,
   info,
+  userId,
+  orgId,
   withId = false,
   chair = false,
   prefix,
@@ -112,13 +213,17 @@ function AgentFields({
   draft: Draft;
   set: (patch: Partial<Draft>) => void;
   info: AgentsResponse;
+  userId: string;
+  /** The workspace a shared agent belongs to; a person's own agent reads their first keyed one. */
+  orgId?: string | undefined;
   withId?: boolean;
   chair?: boolean;
   prefix: string;
 }) {
   const label = (s: string) => (withId ? `${s}: ${draft.id || prefix}` : s);
-  // A workspace of the person that runs on its own key (bring your own key).
-  const keyed = info.keyed?.[0] ?? null;
+  // A workspace of the person that runs on its own keys (bring your own key).
+  const keyedIn = info.workspaces?.find((x) => x.orgId === orgId) ?? info.workspaces?.[0] ?? null;
+  const keyed = keyedIn ? null : (info.keyed?.[0] ?? null);
   const badId = withId && !ID.test(draft.id.trim());
   const badBudget = draft.budget.trim() !== "" && !BUDGET.test(draft.budget.trim());
   const toggleTool = (name: string) =>
@@ -151,7 +256,9 @@ function AgentFields({
           onChange={(e) => set({ name: e.target.value })}
         />
       </Row>
-      {keyed ? (
+      {keyedIn ? (
+        <KeyedFields draft={draft} set={set} workspace={keyedIn} userId={userId} label={label} />
+      ) : keyed ? (
         // The workspace runs on its own key: every agent runs on its model, the stand-in retired.
         <Row title={copy.agents.provider} detail={copy.agents.keyedHint}>
           <span className="small muted mono">{keyed.model}</span>
@@ -180,7 +287,7 @@ function AgentFields({
           </fieldset>
         </Row>
       )}
-      {(draft.provider === "claude" || keyed) && (
+      {!keyedIn && (draft.provider === "claude" || keyed) && (
         <Row
           title={copy.agents.model}
           detail={keyed ? copy.agents.keyedModelHint : copy.agents.modelHint}
@@ -255,8 +362,20 @@ function AgentFields({
 
 // ---- My agent ---------------------------------------------------------------------------------
 
+/**
+ * What the person's workspaces run on, in a word: the agents' description is read again when
+ * it changes (a key connected, a default picked), so the pickers follow the Model keys card.
+ */
+function useRunsOnKey(userId: string): string {
+  const ws = useWorkspaces(userId);
+  return (ws.data?.workspaces ?? [])
+    .map((x) => `${x.id}:${x.model.provider}:${x.model.source}:${x.model.running}`)
+    .join("|");
+}
+
 export function MyAgent({ identity }: { identity: Identity }) {
-  const info = useFetch(() => api.agents(identity.userId), identity.userId);
+  const runsOn = useRunsOnKey(identity.userId);
+  const info = useFetch(() => api.agents(identity.userId), `${identity.userId}:${runsOn}`);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -296,7 +415,7 @@ export function MyAgent({ identity }: { identity: Identity }) {
       <h2>{copy.agents.myTitle}</h2>
       <p className="muted">
         {copy.agents.myIntro}
-        {mine && (
+        {mine?.modelName && (
           <>
             {" "}
             <span className="mono small">{copy.agents.runsOn(mine.modelName)}</span>
@@ -311,6 +430,7 @@ export function MyAgent({ identity }: { identity: Identity }) {
             draft={draft}
             set={set}
             info={info.data}
+            userId={identity.userId}
             chair={info.data.manager}
             prefix="mine"
           />
@@ -347,7 +467,8 @@ export function MyAgent({ identity }: { identity: Identity }) {
 // ---- Team agents ------------------------------------------------------------------------------
 
 export function TeamAgents({ identity, me }: { identity: Identity; me: Me | null }) {
-  const info = useFetch(() => api.agents(identity.userId), identity.userId);
+  const runsOn = useRunsOnKey(identity.userId);
+  const info = useFetch(() => api.agents(identity.userId), `${identity.userId}:${runsOn}`);
   const leads = info.data?.leads ?? [];
   const [picked, setPicked] = useState<string | null>(null);
   const orgId = leads.includes(picked ?? "") ? (picked as string) : (leads[0] ?? null);
@@ -472,6 +593,8 @@ export function TeamAgents({ identity, me }: { identity: Identity; me: Me | null
             draft={d}
             set={(patch) => at(i, patch)}
             info={info.data as AgentsResponse}
+            userId={identity.userId}
+            orgId={orgId}
             withId
             prefix={`shared ${i + 1}`}
           />

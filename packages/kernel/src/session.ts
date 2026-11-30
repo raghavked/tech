@@ -506,13 +506,20 @@ export class Session {
     toolCalls: ToolCall[],
     model: string,
     usage?: Usage,
+    provider?: string,
   ) {
     const s = this.state(branch);
     return this.emit(branch, agentId, {
       kind: "agent.model.completed",
-      payload: usage
-        ? { turn: s.turn, text, toolCalls, model, usage }
-        : { turn: s.turn, text, toolCalls, model },
+      payload: {
+        turn: s.turn,
+        text,
+        toolCalls,
+        model,
+        ...(usage ? { usage } : {}),
+        // Whose API answered; left out when the model names none, so older ids stay stable.
+        ...(provider ? { provider } : {}),
+      },
     });
   }
 

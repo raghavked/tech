@@ -28,6 +28,7 @@ import { paths } from "../router.js";
 import { budgetedSpend } from "../SpendRing.js";
 import { Avatar, Loader, resourceWord, Status, toast } from "../ui.js";
 import { Area, type BarRow, Bars, StatTile } from "../viz.js";
+import { ProviderSpend } from "./ProviderSpend.js";
 
 interface ProjectData {
   ref: ProjectRef;
@@ -559,6 +560,7 @@ export function Team({
             <Bars title={copy.team.tokensByProject} rows={byProject} />
             <Bars title={copy.team.tokensByPerson} rows={byPerson} />
             <Bars title={copy.team.tokensByAgent} rows={byAgent} />
+            <ProviderSpend usage={usage} />
             <Area title={copy.team.tokensOverTurns} points={overTurns} />
           </div>
         </section>

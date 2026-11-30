@@ -5,7 +5,8 @@
  *   GET  /api/agents?user=U         the person's own agent with its defaults, whether they
  *                                   manage (so their persona defaults to the chair's), the
  *                                   shared agents, the orgs whose shared agents they may edit,
- *                                   which providers run here and the tools a profile may name
+ *                                   which providers run here (and, per workspace of theirs,
+ *                                   which it connected) and the tools a profile may name
  *   PUT  /api/agents?user=U         { agent: AgentProfileInput }: Settings → My agent
  *   GET  /api/agents/:org           { orgId, agents, canEdit }: the shared agents
  *   PUT  /api/agents/:org?user=U    { agents: SharedAgentInput[] }: Settings → Team agents,
@@ -17,6 +18,7 @@
 import type { IncomingMessage } from "node:http";
 import {
   AgentProfileInput,
+  type AgentProvider,
   CHAIR_PERSONA,
   isManager,
   SharedAgentInput,
@@ -25,7 +27,7 @@ import {
 import type { ToolRegistry } from "@henosis/runner";
 import type { Auth } from "./auth.js";
 import { bearerOf, RequestError, readJson } from "./http.js";
-import { type ModelFactory, modelNameOf } from "./models.js";
+import { agentProviderOf, type ModelFactory, modelNameOf } from "./models.js";
 import type { OrgRegistry } from "./orgs.js";
 
 export const AGENTS_PATH = /^\/api\/agents(?:\/([^/]+))?$/;
@@ -45,7 +47,7 @@ type Json = (code: number, body: unknown) => boolean;
 const SharedAgentsInput = SharedAgentInput.array().max(50);
 
 /** A profile as the API answers it: the stored fields plus the model id it runs on. */
-export function agentRow<T extends { provider: "scripted" | "claude"; model: string }>(p: T) {
+export function agentRow<T extends { provider: AgentProvider; model: string }>(p: T) {
   return { ...p, modelName: modelNameOf(p) };
 }
 
@@ -92,7 +94,12 @@ export function handleAgentsApi(
     const mine = () => {
       if (!userId) return null;
       const p = ctx.orgs.personalAgent(userId, ctx.nameOf(userId) ?? user?.name ?? null);
-      return agentRow(p);
+      // In a workspace that brought its own keys the profile runs on what the workspace
+      // resolves it to: its provider's default model when the profile names none.
+      const home = ctx.orgs.orgsFor(userId).find((o) => ctx.models.keyed(o.id));
+      return home
+        ? { ...agentRow(p), modelName: ctx.models.runsOn(home.id, p).model }
+        : agentRow(p);
     };
     const describe = () => ({
       mine: mine(),
@@ -110,7 +117,31 @@ export function handleAgentsApi(
         claude:
           ctx.models.claudeAvailable() ||
           ctx.orgs.orgsFor(userId).some((o) => ctx.models.claudeAvailable(o.id)),
+        // Every other provider runs only on the key of a workspace the person is in.
+        ...Object.fromEntries(
+          (["openai", "google", "custom"] as const).map((p) => [
+            p,
+            ctx.orgs.orgsFor(userId).some((o) => ctx.models.usable(o.id).includes(p)),
+          ]),
+        ),
       },
+      // The person's workspaces that brought keys: which providers a profile may name there,
+      // with each one's name and default model, and which is the workspace's default.
+      workspaces: ctx.orgs
+        .orgsFor(userId)
+        .filter((o) => ctx.models.keyed(o.id))
+        .map((o) => ({
+          orgId: o.id,
+          name: o.name,
+          default: ctx.models.runsOn(o.id, null, true).provider,
+          providers: ctx.models.usable(o.id).map((k) => ({
+            provider: agentProviderOf(k),
+            key: k,
+            label: ctx.models.endpoint(o.id, k).label,
+            model: ctx.models.runsOn(o.id, { id: "", provider: agentProviderOf(k), model: "" })
+              .model,
+          })),
+        })),
       // The workspaces of the person that run on their own key: there every agent runs on the
       // workspace's model, whatever its profile says of the stand-in.
       keyed: ctx.orgs

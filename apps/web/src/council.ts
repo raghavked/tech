@@ -51,10 +51,34 @@ export function modelsOf(c: Pick<Council, "chair" | "members">): CouncilMember[]
   return out;
 }
 
-/** "scripted · claude-x" from a profile row, or the provider alone; "" when nothing is known. */
+/**
+ * What a member model runs on, for the convene sheet and the room: the provider's name and
+ * the model id as the workspace resolves them ("OpenAI · gpt-x"), or "scripted" for the
+ * stand-in, whatever the profile asked for; on an older server the profile's own words
+ * ("scripted · claude-x"); "" when nothing is known.
+ */
 export function modelWord(row: ModelRow | undefined): string {
   if (!row) return "";
+  if (row.runs)
+    return row.runs.provider === "demo"
+      ? copy.providers.standIn
+      : copy.council.model(row.runs.label, row.runs.model);
   return copy.council.model(row.provider, row.model);
+}
+
+/**
+ * What an answer was given on: the provider and model the log recorded with it, where it
+ * did (the provider's name as the workspace calls it when the member's row still runs
+ * there); else what the member runs on now.
+ */
+export function saidModelWord(
+  said: { model?: string; provider?: string },
+  row: ModelRow | undefined,
+): string {
+  if (!said.provider || !said.model) return modelWord(row);
+  const label =
+    row?.runs?.provider === said.provider ? row.runs.label : copy.providers.label(said.provider);
+  return copy.council.model(label, said.model);
 }
 
 /** The owner's name for a member model, or "shared agent". */

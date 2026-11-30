@@ -29,6 +29,12 @@
  * `byCouncil` (a model's owner; the convener for a shared team agent), counted in `totals`
  * and in the person's `byUser` row, and sliced by the group's scope for the org, team and
  * project filters. The work a council assigns runs in ordinary sessions and is counted there.
+ *
+ * Providers: every model call's event names the model id and, since workspaces bring keys for
+ * several providers, whose API answered (`agent.model.completed`, `council.said`). `byProvider`
+ * sums the same usage by provider, by model within it and by person within it, and each
+ * `byUser` row carries the person's spend by provider. A call whose log names no provider is
+ * read from its model id where that tells (the scripted stand-in is `demo`), else `unrecorded`.
  */
 import { Chat, type ChatEvent, type ChatState, type SerializedChat } from "@henosis/chat";
 import { Project, type ProjectState, projectBudget, type SerializedLedger } from "@henosis/fleet";
@@ -39,6 +45,7 @@ import {
   type UsageCouncilRow,
   type UsageForecast,
   type UsageProjectRow,
+  type UsageProviderRow,
   type UsageQuery,
   type UsageReport,
   type UsageSessionRow,
@@ -96,6 +103,7 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
   const rows: UsageSessionRow[] = [];
   const buckets = new Map<number, UsageTurnBucket>();
   const seen = new Set<string>();
+  const spend = new ProviderSpend();
 
   const keep = (projectId: string, ownerId: string): boolean => {
     if (q.project && q.project !== projectId) return false;
@@ -127,6 +135,12 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
         if (e.kind === "agent.model.completed" && e.payload.usage && e.payload.turn > fromTurn) {
           usage = addUsage(usage, e.payload.usage);
           bucket(buckets, e.payload.turn, e.payload.usage);
+          spend.add(
+            providerOfCall(e.payload.provider, e.payload.model),
+            e.payload.model,
+            ownerId,
+            e.payload.usage,
+          );
         }
       }
     }
@@ -148,6 +162,9 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
       seen.add(ss.sessionId);
       const whole = since === null && lastTurns === null;
       const usage = whole ? (ss.report?.usage ?? { ...ZERO_USAGE }) : { ...ZERO_USAGE };
+      // Its log is gone, and with it which provider each call went to.
+      if (usageTotal(usage) > 0 || usage.cacheRead > 0 || usage.cacheWrite > 0)
+        spend.add(UNRECORDED, "", ss.ownerId, usage, 0);
       rows.push({
         projectId,
         sessionId: ss.sessionId,
@@ -201,7 +218,7 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
     }
   }
   // Councils: what each person's models said, from the chat logs.
-  const councils = councilRows(src, q, since, ledgers);
+  const councils = councilRows(src, q, since, ledgers, spend);
   for (const c of councils) {
     totals = addUsage(totals, c.usage);
     const u = users.get(c.userId) ?? { userId: c.userId, name: c.name, usage: { ...ZERO_USAGE } };
@@ -214,12 +231,15 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
   const turnsCounted = rows.reduce((n, r) => n + r.turns, 0);
   const seenInput = totals.input + totals.cacheRead;
 
+  const nameOf = (userId: string) => users.get(userId)?.name ?? userId;
+  for (const u of users.values()) u.providers = spend.ofUser(u.userId);
   return {
     totals,
     bySession: rows,
     byUser: byTotal([...users.values()], (u) => u.userId),
     byProject,
     byCouncil: byTotal(councils, (c) => c.userId),
+    byProvider: spend.rows(nameOf),
     byTurnBucket: [...buckets.values()].sort((a, b) => a.from - b.from),
     cache: {
       read: totals.cacheRead,
@@ -281,6 +301,80 @@ export function forecastOf(
 }
 
 // ---- internals ---------------------------------------------------------------------------
+
+/** What a call is filed under when its log names neither a provider nor a model that tells. */
+const UNRECORDED = "unrecorded";
+
+/** Whose API a call went to: what the log recorded, else what the model id tells. */
+export function providerOfCall(provider: string | undefined, model: string | undefined): string {
+  if (provider) return provider;
+  if (model?.startsWith("scripted")) return "demo";
+  if (model?.startsWith("claude")) return "anthropic";
+  return UNRECORDED;
+}
+
+/** Usage summed by provider, and within a provider by model and by person. */
+class ProviderSpend {
+  private readonly providers = new Map<
+    string,
+    {
+      usage: Usage;
+      calls: number;
+      models: Map<string, { usage: Usage; calls: number }>;
+      users: Map<string, Usage>;
+    }
+  >();
+
+  add(provider: string, model: string, userId: string, usage: Usage, calls = 1): void {
+    const p = this.providers.get(provider) ?? {
+      usage: { ...ZERO_USAGE },
+      calls: 0,
+      models: new Map(),
+      users: new Map(),
+    };
+    p.usage = addUsage(p.usage, usage);
+    p.calls += calls;
+    const m = p.models.get(model) ?? { usage: { ...ZERO_USAGE }, calls: 0 };
+    m.usage = addUsage(m.usage, usage);
+    m.calls += calls;
+    p.models.set(model, m);
+    p.users.set(userId, addUsage(p.users.get(userId) ?? { ...ZERO_USAGE }, usage));
+    this.providers.set(provider, p);
+  }
+
+  /** One person's spend by provider, largest first. */
+  ofUser(userId: string): { provider: string; usage: Usage }[] {
+    const out: { provider: string; usage: Usage }[] = [];
+    for (const [provider, p] of this.providers) {
+      const usage = p.users.get(userId);
+      if (usage) out.push({ provider, usage });
+    }
+    return out.sort(
+      (a, b) => usageTotal(b.usage) - usageTotal(a.usage) || cmp(a.provider, b.provider),
+    );
+  }
+
+  rows(nameOf: (userId: string) => string): UsageProviderRow[] {
+    const desc = <T extends { usage: Usage }>(xs: T[], key: (x: T) => string) =>
+      xs.sort((a, b) => usageTotal(b.usage) - usageTotal(a.usage) || cmp(key(a), key(b)));
+    return desc(
+      [...this.providers].map(([provider, p]) => ({
+        provider,
+        usage: p.usage,
+        calls: p.calls,
+        models: desc(
+          [...p.models].map(([model, m]) => ({ model, usage: m.usage, calls: m.calls })),
+          (m) => m.model,
+        ),
+        users: desc(
+          [...p.users].map(([userId, usage]) => ({ userId, name: nameOf(userId), usage })),
+          (u) => u.userId,
+        ),
+      })),
+      (p) => p.provider,
+    );
+  }
+}
 
 function turnsOf(raw: string | undefined, warnings: string[]): number | null {
   if (!raw) return null;
@@ -361,6 +455,7 @@ function councilRows(
   q: UsageQuery,
   since: number | null,
   ledgers: Map<string, ProjectState>,
+  spend: ProviderSpend,
 ): UsageCouncilRow[] {
   const rows = new Map<string, UsageCouncilRow & { ids: Set<string> }>();
   for (const [orgId, { events, state }] of loadChats(src)) {
@@ -386,6 +481,12 @@ function councilRows(
         ids: new Set<string>(),
       };
       row.usage = addUsage(row.usage, e.payload.usage);
+      spend.add(
+        providerOfCall(e.payload.provider, e.payload.model),
+        e.payload.model ?? "",
+        userId,
+        e.payload.usage,
+      );
       row.ids.add(council.id);
       row.councils = row.ids.size;
       rows.set(userId, row);
