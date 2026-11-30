@@ -2630,6 +2630,7 @@ export const copy = {
       memory: "Memory",
       person: "People",
       agent: "Agents",
+      file: "Files",
     } as Record<string, string>,
     results: (n: number, s: string) => `${n} result${n === 1 ? "" : "s"} in ${s} s`,
     newestFirst: "newest first",
@@ -2640,6 +2641,7 @@ export const copy = {
       memory: "facts, decisions, conventions",
       person: "by name",
       agent: "by their owner",
+      file: "by path, or by what the file says",
     } as Record<string, string>,
     showAll: (n: number) => `Show all ${n} →`,
     nothing: "Nothing matches.",
@@ -3370,6 +3372,189 @@ export const copy = {
       by: (who: string) => (who ? `kept by ${who}` : ""),
       use: (name: string) => `Start from ${name}`,
       manage: "All prompts",
+    },
+  },
+
+  /**
+   * The Work panel (work/WorkPanel.tsx, docs/23_work_panel.md): the files, the changes and the
+   * document beside the conversation; the project page's Work section; the resume line.
+   */
+  work: {
+    title: "Work",
+    /** The top row's button, and what it says when pressed. */
+    open: "Work",
+    openTitle: (files: number) =>
+      files === 0 ? "Work: no files yet" : `Work: ${plural(files, "file")} beside the conversation`,
+    close: "Close work",
+    face: "Files or changes",
+    files: "Files",
+    changes: "Changes",
+    whereTitle: "The branch you are on. The panel follows the branch and the turn you look at.",
+    asOfTurn: (turn: number) => `as of turn ${turn}`,
+    filesLabel: (branch: string) => `Files on ${branch}`,
+    fileRow: (
+      path: string,
+      who: string | null,
+      turn: number | null,
+      unread: boolean,
+      conflict: boolean,
+    ) =>
+      [
+        path,
+        who && turn !== null ? `last written by ${who} in turn ${turn}` : "",
+        unread ? "changed since you read it" : "",
+        conflict ? "has conflict marks" : "",
+      ]
+        .filter(Boolean)
+        .join(", "),
+    conflict: "conflict",
+    filesFoot: "Each file names who wrote it last and in which turn.",
+    emptyTitle: "No files yet.",
+    emptyLine: "What the agent writes, and what you write, shows here as it lands in the log.",
+    emptyPast: "The workspace was empty at this point of the session.",
+    emptyFile: "This file is empty.",
+    viewAs: "Read as",
+    views: { document: "Document", preview: "Preview", source: "Source" },
+    copyLink: "Copy the link to this file",
+    linkCopied: "Link copied. It opens this file in this session.",
+    linkNotCopied: "The link could not be copied.",
+    seeChanges: "Changes",
+    lastBy: "Last written by",
+    openFile: "Open the file",
+    edit: "Edit",
+    editing: (path: string) => `Editing ${path}`,
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    saved: (path: string) => `Saved ${path}. The log records it in your name.`,
+    editFoot: "Saving records the file in the session log, in your name, on this branch.",
+    editOffline: "Not connected. Your text stays here until you are back.",
+    tooLong: (max: number) =>
+      `A file edited here holds ${max.toLocaleString("en-US")} characters at most.`,
+    moved: "This file changed while you were editing.",
+    movedBy: (who: string, turn: number) =>
+      `${who} changed this file in turn ${turn} while you were editing.`,
+    movedLine: "Your text is kept. Saving it would replace the newer version.",
+    keepMine: "Edit over the new version",
+    reading: (path: string) => `Reading ${path}`,
+    readFailed: (path: string) => `Could not read ${path}.`,
+    retry: "Retry",
+    notHeldTitle: "This server no longer holds this version.",
+    notHeldLine:
+      "The log still says who wrote it and in which turn. Its content was kept on a server that has since been replaced.",
+    goneTitle: (path: string) => `${path} is not in the workspace.`,
+    goneLine: "It was deleted, or it lives on another branch.",
+    gonePast: "It did not exist at this point of the session.",
+    sourceOf: (path: string) => `Source of ${path}`,
+    sourceCut: (shown: number, all: number) =>
+      `Showing the first ${shown.toLocaleString("en-US")} of ${all.toLocaleString("en-US")} lines.`,
+    documentOf: (path: string) => `Document ${path}`,
+    docFoot: "Select a passage to ask about it or to have it changed.",
+    docFootPast: "This is the document as it was. Return to now to ask about it or change it.",
+    passageLabel: "The selected passage",
+    linesOf: (from: number, to: number) =>
+      from === to ? `line ${from}` : `lines ${from} to ${to}`,
+    ask: "Ask about this",
+    change: "Change this",
+    clearPassage: "Clear the selection",
+    changedMark: "Changed:",
+    changedSince: (n: number, who: string | null, turn: number | null) =>
+      `${n === 0 ? "This document changed" : `${plural(n, "passage")} changed`} since you read it${
+        who && turn !== null ? `, last by ${who} in turn ${turn}` : ""
+      }.`,
+    changedNotHeld:
+      "This document changed since you read it. The version you read is no longer held, so the passages are not marked.",
+    markRead: "Mark read",
+    showChanged: "Show",
+    linkNotInWorkspace: (path: string) => `${path} is not in the workspace`,
+    image: (alt: string) => (alt ? `[image: ${alt}]` : "[image]"),
+    taskDone: "Done",
+    taskOpen: "Not done",
+    staticPreview: "Static preview",
+    previewLine:
+      "The page runs here on its own. Nothing is fetched from the network, and links and forms do nothing.",
+    previewOf: (path: string) => `Preview of ${path}`,
+    reload: "Reload",
+    notLoaded: "Not loaded: ",
+    pageLeft: "The page tried to go somewhere else, so the preview was put away.",
+    span: "Show",
+    wholeSession: "The whole session",
+    turnOption: (turn: number, files: number) => `Turn ${turn} · ${plural(files, "file")}`,
+    changedFiles: (n: number) => `${plural(n, "file")} changed`,
+    noChangesTitle: "Nothing has changed.",
+    noChangesLine: "A write shows here as a diff the moment it lands.",
+    noChangesPast: "Nothing had been written at this point of the session.",
+    changeOf: (path: string) => `Change to ${path}`,
+    diffOf: (path: string) => `Diff of ${path}`,
+    added: "new",
+    deleted: "deleted",
+    countsLabel: (plus: number, minus: number) =>
+      `${plural(plus, "line")} added, ${plural(minus, "line")} removed`,
+    overTurns: (n: number, turn: number) => `${n} changes · last in turn ${turn}`,
+    fromStep: (k: number, m: number) => `Step ${k} of ${m}:`,
+    fromDirection: (who: string) => `From ${who}'s direction:`,
+    fromBranch: (branch: string) => `United from ${branch}`,
+    ownEdit: "Edited by hand",
+    tooLarge: (before: number, after: number) =>
+      `Too large to show as a diff: ${before.toLocaleString("en-US")} lines before, ${after.toLocaleString("en-US")} after.`,
+    sameText: "The lines are the same. Only the line endings differ.",
+    hunk: (a: number, an: number, b: number, bn: number) => `@@ -${a},${an} +${b},${bn} @@`,
+    lineAdded: " added",
+    lineRemoved: " removed",
+    /** The step line's way into the panel ("Wrote PLAN.md"). */
+    openChange: (path: string) => `Open the change to ${path}`,
+    /** Resume: where the session was left, in one line (the handoff brief's first facts). */
+    resumed: "Resumed",
+    recap: (f: { turn: number; status: string; last: string; open: number; files: number }) =>
+      [
+        f.turn === 0 ? "The agent has not started" : `Left at turn ${f.turn}, ${f.status}`,
+        f.last,
+        f.open ? `${plural(f.open, "thing")} still open` : "",
+        f.files ? `${plural(f.files, "file")} in the workspace` : "",
+      ]
+        .filter(Boolean)
+        .map((part) => part.replace(/[.\s]+$/, ""))
+        .join(" · "),
+    readBrief: "Read the brief",
+    dismissRecap: "Put the recap away",
+    /** The project page's Work section. */
+    project: {
+      title: "Work",
+      count: (files: number, sessions: number) =>
+        `${plural(files, "file")} from ${plural(sessions, "session")}`,
+      line: "Everything the project's sessions wrote. Each file leads back to the session that made it.",
+      empty: "Nothing has been written yet.",
+      emptyLine:
+        "When an agent or a person writes a file in a session, it is listed here with the way back to that session.",
+      loadFailed: "Could not load the project's work.",
+      kinds: {
+        document: "document",
+        page: "page",
+        code: "code",
+        data: "data",
+        text: "text",
+      } as Record<string, string>,
+      by: (who: string, turn: number) => `${who} · turn ${turn}`,
+      open: "Open",
+      openLabel: (path: string, session: string) => `Open ${path} in ${session}`,
+      resume: "Resume",
+      resumeLabel: (session: string) => `Resume ${session}`,
+      showAll: (n: number) => `Show all ${n}`,
+      showFewer: "Show fewer",
+      ago: (ms: number) => {
+        const m = Math.max(0, Math.round(ms / 60_000));
+        if (m < 1) return "just now";
+        if (m < 60) return `${m} min ago`;
+        const h = Math.round(m / 60);
+        if (h < 48) return `${plural(h, "hour")} ago`;
+        const d = Math.round(h / 24);
+        if (d < 60) return `${plural(d, "day")} ago`;
+        return `${plural(Math.round(d / 30), "month")} ago`;
+      },
+      agoTitle: "When this server first stored that version of the file.",
+      noTime: "time not kept",
+      /** Table heads, for a reader that reads rows. */
+      heads: { file: "File", session: "Session", by: "Last written by", when: "When" },
     },
   },
 } as const;

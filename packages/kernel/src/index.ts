@@ -1,6 +1,7 @@
 export * from "./approvals.js";
 export * from "./brief.js";
 export * from "./compare.js";
+export * from "./diff.js";
 export * from "./hash.js";
 export * from "./intent.js";
 export * from "./log.js";
@@ -12,4 +13,5 @@ export * from "./session.js";
 export * from "./state.js";
 export * from "./usage.js";
 export * from "./words.js";
+export * from "./work.js";
 export * from "./workspace.js";

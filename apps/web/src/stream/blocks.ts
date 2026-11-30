@@ -38,6 +38,8 @@ export interface Step {
   output: string;
   /** The mono result at the right once the step finished: "exit 0", "212 lines", "denied". */
   result: string;
+  /** The workspace path a write or a delete names: the step opens that change in the Work panel. */
+  path?: string;
 }
 
 /** The step's line once it has finished: what it did, or what it tried when it did not happen. */
@@ -179,6 +181,13 @@ export function describeCall(call: ToolCall): {
       return { ...w.other(call.name, args), icon: ICONS.tool, verb: call.name, object: args };
     }
   }
+}
+
+/** `{ path }` for a call that writes or deletes a workspace file; nothing for any other call. */
+function writtenPath(call: ToolCall): { path?: string } {
+  if (call.name !== "workspace.write" && call.name !== "workspace.delete") return {};
+  const path = (call.args as Record<string, unknown>).path;
+  return typeof path === "string" && path ? { path } : {};
 }
 
 /** The mono result at the right of a finished step; one that did not happen says why. */
@@ -347,6 +356,7 @@ export class BlockFolder {
           why: null,
           output: "",
           result: "",
+          ...writtenPath(e.payload.call),
         };
         this.blocked = false;
         if (!this.agent) {

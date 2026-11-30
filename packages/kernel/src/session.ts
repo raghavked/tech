@@ -30,7 +30,8 @@ import { type SerializedLog, SessionLog } from "./log.js";
 import { planMerge } from "./merge.js";
 import { activePlan, type PlanRecord, totalTokens } from "./plans.js";
 import { fold, rankOf, reduce, runningStep, type SessionState } from "./state.js";
-import { type BlobStore, MemoryBlobStore, treeHash } from "./workspace.js";
+import { MAX_EDIT_CHARS, workspacePath } from "./work.js";
+import { type BlobStore, blobHash, MemoryBlobStore, treeHash } from "./workspace.js";
 
 export class KernelError extends Error {
   constructor(
@@ -410,6 +411,46 @@ export class Session {
       kind: "workspace.changed",
       payload: { changes: { [path]: null } },
     });
+  }
+
+  /**
+   * A person writes a file: the same `workspace.changed` the agent's write records, in their
+   * name, on the branch they are on. A contributor or above may; an observer reads. `base` is
+   * the blob hash the person's edit started from (null: the file did not exist): when the file
+   * has moved on since (the agent rewrote it, someone else saved), the write is refused and
+   * nothing is lost. Returns null when the content is what the file already holds.
+   */
+  edit(
+    branch: string,
+    actorId: string,
+    rawPath: string,
+    content: string,
+    base?: string | null,
+  ): SessionEvent | null {
+    const s = this.state(branch);
+    this.requireParticipant(s, actorId);
+    if (s.participants[actorId]?.actor.kind !== "human")
+      throw new KernelError(
+        "unauthorized",
+        "an edit is a person's; the agent writes with its tools",
+      );
+    if (rankOf(s, actorId) < ROLE_RANK.contributor)
+      throw new KernelError("unauthorized", `${actorId} is an observer and cannot write files`);
+    const path = workspacePath(rawPath);
+    if (!path) throw new KernelError("invalid", "that is not a path in the workspace");
+    if (typeof content !== "string" || content.length > MAX_EDIT_CHARS)
+      throw new KernelError(
+        "invalid",
+        `a file edited here holds ${MAX_EDIT_CHARS} characters at most`,
+      );
+    const current = s.workspace[path] ?? null;
+    if (base !== undefined && base !== current)
+      throw new KernelError(
+        "conflict",
+        `${path} changed since you opened it; read the new version and edit again`,
+      );
+    if (current !== null && current === blobHash(content)) return null;
+    return this.writeFile(branch, actorId, path, content);
   }
 
   readFile(branch: string, path: string): string | undefined {

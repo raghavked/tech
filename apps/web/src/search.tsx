@@ -178,13 +178,14 @@ export function searchKeys(
 
 // ---- the server's search: everything the team keeps --------------------------------------
 
-export type SearchKind = "session" | "message" | "memory" | "person" | "agent";
+export type SearchKind = "session" | "message" | "memory" | "person" | "agent" | "file";
 export const SEARCH_KINDS: readonly SearchKind[] = [
   "session",
   "message",
   "memory",
   "person",
   "agent",
+  "file",
 ];
 
 export interface SearchHit {

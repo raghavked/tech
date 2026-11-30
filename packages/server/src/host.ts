@@ -4,7 +4,14 @@
  * the agent. This is the shape a Durable Object or a single-partition actor would have.
  */
 import { join } from "node:path";
-import { handoffBrief, KernelError, type SerializedLog, Session } from "@henosis/kernel";
+import {
+  handoffBrief,
+  KernelError,
+  rankOf,
+  type SerializedLog,
+  Session,
+  workspacePath,
+} from "@henosis/kernel";
 import type {
   Actor,
   ClientMessage,
@@ -334,6 +341,10 @@ export class SessionHost {
         case "note":
           s.note(b, me, msg.text);
           break;
+        case "write":
+          // A person's edit from the Work panel: logged in their name, nothing for the agent to do.
+          this.humanWrite(b, me, msg.path, msg.content, msg.base);
+          return;
         case "presence":
           link.status = msg.status;
           this.broadcastPresence();
@@ -355,6 +366,42 @@ export class SessionHost {
       return;
     }
     void this.runner(b).drive();
+  }
+
+  /**
+   * A person writes a file. The kernel decides who may (a contributor or above, on the version
+   * they opened); the project's claims decide where, exactly as for the agent's write: a path
+   * another session holds is refused and the refusal is logged (`workspace.blocked`).
+   */
+  private humanWrite(
+    branch: string,
+    actorId: string,
+    rawPath: string,
+    content: string,
+    base: string | null | undefined,
+  ): void {
+    const s = this.session;
+    const st = s.state(branch);
+    // Authority first, so an observer learns nothing of who holds what.
+    if (st.participants[actorId]?.actor.kind !== "human" || rankOf(st, actorId) < 1)
+      throw new KernelError("unauthorized", `${actorId} is an observer and cannot write files`);
+    const path = workspacePath(rawPath);
+    if (!path) throw new KernelError("invalid", "that is not a path in the workspace");
+    const current = st.workspace[path] ?? null;
+    if (base !== undefined && base !== current)
+      throw new KernelError(
+        "conflict",
+        `${path} changed since you opened it; read the new version and edit again`,
+      );
+    const verdict = this.opts.guard?.checkWrite(path);
+    if (verdict && !verdict.ok) {
+      s.recordBlockedWrite(branch, actorId, path, verdict.holderSessionId, verdict.claimId);
+      throw new KernelError(
+        "conflict",
+        `${path} is held by ${verdict.holderOwner}'s session; ask them to release it or work elsewhere`,
+      );
+    }
+    s.edit(branch, actorId, path, content, base);
   }
 
   /** Grant a role directly (used by the CLI demo and tests). */

@@ -65,7 +65,10 @@ export function Stream({
   lit = null,
   arrival = null,
   handle,
+  onOpenChange,
 }: {
+  /** Open a write's change in the Work panel (work/WorkPanel.tsx): the path and the turn it was made in. */
+  onOpenChange?: ((path: string, turn: number) => void) | undefined;
   /** Filled with the stream's handle: the top row's chip brings a waiting approval into view. */
   handle?: RefObject<StreamHandle | null> | undefined;
   events: SessionEvent[];
@@ -122,6 +125,7 @@ export function Stream({
               here={past !== null && b.id === lastAgent}
               openSteps={openSteps}
               onToggle={toggleStep}
+              onOpenChange={onOpenChange}
             />
           );
         case "join":
@@ -159,7 +163,7 @@ export function Stream({
           return null;
       }
     },
-    [s, me, client, openSteps, toggleStep, agentName, lastAgent, past, lit],
+    [s, me, client, openSteps, toggleStep, agentName, lastAgent, past, lit, onOpenChange],
   );
   const name = (id: string) => s.participants[id]?.actor.name ?? id;
   const contentions = Object.values(s.contentions).filter((c) => !c.resolved);
@@ -297,7 +301,9 @@ const AgentMessage = memo(function AgentMessage({
   here,
   openSteps,
   onToggle,
+  onOpenChange,
 }: {
+  onOpenChange?: ((path: string, turn: number) => void) | undefined;
   b: Extract<Block, { kind: "agent" }>;
   s: SessionState;
   agentName: string;
@@ -338,6 +344,11 @@ const AgentMessage = memo(function AgentMessage({
                 state={stepState(st, s, latest && running)}
                 open={openSteps.has(st.id)}
                 onToggle={onToggle}
+                onOpenChange={
+                  onOpenChange && st.path && st.ok === true
+                    ? () => onOpenChange(st.path as string, b.turn)
+                    : undefined
+                }
               />
             ),
           )}
@@ -366,11 +377,14 @@ export function StepLine({
   state,
   open,
   onToggle,
+  onOpenChange,
 }: {
   step: Step;
   state: StepState;
   open: boolean;
   onToggle: (id: string) => void;
+  /** A write that happened: the way to its change in the Work panel. */
+  onOpenChange?: (() => void) | undefined;
 }) {
   // A step that was denied, refused or failed never reads as done: "Deploy to production · denied".
   const line = state === "done" || state === "fail" ? stepLine(step) : step.doing;
@@ -384,7 +398,9 @@ export function StepLine({
           ? ""
           : step.result;
   return (
-    <div className={`step ${held ? "held" : state}${open ? " open" : ""}`}>
+    <div
+      className={`step ${held ? "held" : state}${open ? " open" : ""}${onOpenChange ? " opens" : ""}`}
+    >
       <button
         type="button"
         className="step-head"
@@ -403,6 +419,17 @@ export function StepLine({
         <span className="result mono">{result}</span>
         <Icon d={ICONS.chevron} size={12} className={`chev${open ? " open" : ""}`} />
       </button>
+      {onOpenChange && step.path && (
+        <button
+          type="button"
+          className="step-open"
+          aria-label={copy.work.openChange(step.path)}
+          title={copy.work.openChange(step.path)}
+          onClick={onOpenChange}
+        >
+          <Icon d={ICONS.compare} size={14} />
+        </button>
+      )}
       {open && (
         <pre className="out">
           {step.args}

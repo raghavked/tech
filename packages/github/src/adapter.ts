@@ -15,13 +15,17 @@ import {
   activePlan,
   describeRule,
   isRatingsRule,
+  lineDiff,
   minimumRank,
+  netChanges,
   type PlanRecord,
   planActualTokens,
   rankOf,
   ratingSummary,
   ruleFor,
+  type Session,
   type SessionState,
+  workHistory,
 } from "@henosis/kernel";
 import { ROLE_RANK, usageTotal } from "@henosis/protocol";
 import { describeCall, type HenosisServer, type ProjectHost } from "@henosis/server";
@@ -35,6 +39,7 @@ import {
   prComment,
   sessionOfMarker,
   type Voice,
+  type WorkPart,
 } from "./comment.js";
 
 /** github.json: the token, which session is which pull request, and where the app lives. */
@@ -63,6 +68,9 @@ export interface GitHubAdapterOptions {
   coalesceMs?: number;
   log?: (line: string) => void;
 }
+
+/** The most files the comment lists; the rest are counted. */
+export const MAX_WORK_FILES = 12;
 
 const ROLE_WORDS: Record<string, string> = {
   observer: "observer",
@@ -273,11 +281,45 @@ export class GitHubAdapter {
         estimate: plan ? plan.estTokens : null,
         actual: plan ? planActualTokens(plan) || null : null,
       },
+      work: this.workPart(sh.session, st, this.urlOf(projectId, sessionId), owner),
       hash: st.head,
       replayUrl: null,
       auditUrl: apiBase
         ? `${apiBase}/api/sessions/${encodeURIComponent(sessionId)}/export.md`
         : null,
+    };
+  }
+
+  /**
+   * The files the session changed on main, each with the link to that change in the Work
+   * panel (`?file=<path>&view=changes`), so the pull request and the session show one diff.
+   */
+  private workPart(
+    session: Session,
+    st: SessionState,
+    url: string | null,
+    owner: string,
+  ): WorkPart | null {
+    const changed = netChanges(workHistory(session.events("main")));
+    if (changed.length === 0) return null;
+    const read = (h: string | null) => (h === null ? null : (session.store.get(h) ?? null));
+    const files = changed.slice(0, MAX_WORK_FILES).map((c) => {
+      const { plus, minus } = lineDiff(read(c.before), read(c.after));
+      return {
+        path: c.path,
+        plus,
+        minus,
+        by:
+          c.by.kind === "agent"
+            ? `${owner}'s agent`
+            : (st.participants[c.by.id]?.actor.name ?? c.by.name),
+        url: url ? `${url}?file=${encodeURIComponent(c.path)}&view=changes` : null,
+      };
+    });
+    return {
+      files,
+      more: Math.max(0, changed.length - files.length),
+      url: url ? `${url}?view=changes` : null,
     };
   }
 

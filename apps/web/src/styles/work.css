@@ -1,0 +1,989 @@
+/* The Work panel (work/WorkPanel.tsx, docs/23_work_panel.md): the files, the changes and the
+   document beside the conversation, and the project page's Work section.
+
+   The panel is on the page's own material (the canvas, a hairline at its edge), not a card on
+   it: what is read inside it (a source, a diff) sits on --surface as every read thing does.
+   Beside the stream it is a column whose width model.ts decides; where the stream would be
+   squeezed it is a sheet over it, and on a phone a sheet of the full height. A diff's added and
+   removed lines take the status triplet's own tints (--ok-soft, --danger-soft) with the sign in
+   the matching ink, so the colour is never the only mark. The document is set in the serif. */
+
+.workpanel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--canvas);
+  font-size: 14px;
+}
+.shell .workpanel:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+/* over the stream: the window has no room for a readable stream and the panel side by side */
+.workpanel.over {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  width: min(600px, calc(100vw - 56px));
+  box-shadow: var(--shadow-pop), var(--edge);
+}
+.work-scrim {
+  display: block;
+  z-index: 11;
+  border: 0;
+  padding: 0;
+  cursor: default;
+}
+
+.work-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.work-head .seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.work-head .seg .n {
+  font: var(--t-mono-sm);
+  color: var(--ink-3);
+}
+.work-head .seg .on .n {
+  color: var(--ink-2);
+}
+.work-head .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  color: var(--ink-2);
+}
+.work-head .where .ic {
+  flex: none;
+  color: var(--ink-3);
+}
+.work-head .where .mono {
+  font-size: 12.5px;
+  min-width: 0;
+}
+.work-head .where .pill {
+  flex: none;
+}
+
+.work-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.work-body.file,
+.work-body.changes {
+  overflow: hidden;
+}
+.work-body.changes {
+  overflow-y: auto;
+}
+.work-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 24px 16px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--line);
+}
+.work-empty .serif {
+  font: var(--t-name);
+  margin: 0;
+}
+.work-empty p {
+  margin: 0;
+}
+.work-wait {
+  padding: 20px 16px;
+}
+.work-note {
+  margin: 0;
+  padding: 10px 16px;
+}
+.work-foot {
+  flex: none;
+  margin: 0;
+  padding: 10px 16px 14px;
+}
+
+/* ---- Files: the tree ---- */
+.workpanel .tree {
+  list-style: none;
+  margin: 0;
+  padding: 8px 8px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.workpanel .trow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.workpanel .trow:hover {
+  background: var(--surface-2);
+}
+.workpanel .trow > .ic {
+  flex: none;
+  color: var(--ink-3);
+}
+.workpanel .trow .chev {
+  transition: transform var(--t-fast);
+}
+.workpanel .trow .chev.open {
+  transform: rotate(90deg);
+}
+.workpanel .trow .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workpanel .trow.dir .name {
+  color: var(--ink-2);
+}
+.workpanel .trow .by {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: none;
+  padding-left: 8px;
+  color: var(--ink-2);
+}
+.workpanel .trow .by .serif {
+  font-size: 15px;
+}
+/* an agent's name wears the italic, as "to the team" and the goal do: a second voice, not a second colour */
+.workpanel .by-agent {
+  font-style: italic;
+}
+.workpanel .trow .by .turn {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.workpanel .dot.unread,
+.doc-news .dot.unread {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--apricot-deep);
+  box-shadow: 0 0 0 3px var(--apricot-soft);
+}
+
+/* ---- one file: the head, the bar, the three ways to read it ---- */
+.file-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 0 8px;
+}
+.file-head .path {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+.file-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.file-bar .seg {
+  margin-right: auto;
+}
+.file-bar .acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+/* who wrote it last, on a line of its own: it is a fact about the file, not a control */
+.file-bar .meta {
+  order: 3;
+  flex-basis: 100%;
+  color: var(--ink-2);
+  min-width: 0;
+}
+.file-bar .meta .serif {
+  font-size: 15px;
+  color: var(--ink);
+}
+.file-bar .meta .mono {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.file-bar .btn .ic {
+  flex: none;
+}
+
+.workpanel .src {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--edge);
+}
+.workpanel .src .lines {
+  list-style: none;
+  margin: 0;
+  padding: 10px 0;
+  counter-reset: line;
+  min-width: max-content;
+}
+.workpanel .src .lines li {
+  counter-increment: line;
+  display: flex;
+  font: var(--t-mono);
+  font-size: 12.5px;
+}
+.workpanel .src .lines li::before {
+  content: counter(line);
+  flex: none;
+  width: 44px;
+  padding-right: 12px;
+  text-align: right;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.workpanel .src code,
+.workpanel .diff code {
+  font: inherit;
+  /* code is read character by character: => stays two characters */
+  font-variant-ligatures: none;
+  white-space: pre;
+  padding-right: 16px;
+  background: none;
+}
+
+/* ---- the document: the serif, a reading measure, the marks of what changed ---- */
+.workpanel .doc {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 28px;
+}
+.workpanel .md {
+  max-width: 640px;
+  margin: 0 auto;
+  font-family: var(--serif);
+  font-size: 18.5px;
+  line-height: 28px;
+  color: var(--ink);
+}
+.workpanel .md > :first-child {
+  margin-top: 0;
+}
+.workpanel .md p,
+.workpanel .md ul,
+.workpanel .md ol,
+.workpanel .md blockquote,
+.workpanel .md .md-table,
+.workpanel .md pre {
+  margin: 0 0 14px;
+}
+.workpanel .md h2,
+.workpanel .md h3,
+.workpanel .md h4,
+.workpanel .md h5,
+.workpanel .md h6 {
+  font-family: var(--serif);
+  font-weight: 400;
+  margin: 26px 0 10px;
+  color: var(--ink);
+}
+.workpanel .md .md-h1 {
+  font-size: 32px;
+  line-height: 36px;
+  margin-bottom: 14px;
+}
+.workpanel .md .md-h2 {
+  font-size: 24px;
+  line-height: 30px;
+}
+.workpanel .md .md-h3 {
+  font-size: 20px;
+  line-height: 26px;
+  font-style: italic;
+}
+.workpanel .md .md-h4,
+.workpanel .md .md-h5,
+.workpanel .md .md-h6 {
+  font-size: 18.5px;
+  line-height: 26px;
+  font-style: italic;
+  color: var(--ink-2);
+}
+.workpanel .md ul,
+.workpanel .md ol {
+  padding-left: 26px;
+}
+.workpanel .md li {
+  margin: 2px 0;
+  padding-left: 2px;
+}
+.workpanel .md li.task {
+  list-style: none;
+  margin-left: -22px;
+}
+.workpanel .md li.task input {
+  margin: 0 8px 0 0;
+  vertical-align: middle;
+}
+.workpanel .md li > ul,
+.workpanel .md li > ol {
+  margin-bottom: 0;
+}
+.workpanel .md a {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+}
+.workpanel .md .md-nofile {
+  color: var(--ink-2);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.workpanel .md .md-image {
+  font: var(--t-mono-sm);
+  color: var(--ink-2);
+}
+.workpanel .md code {
+  font-family: var(--mono);
+  font-size: 13.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+.workpanel .md pre.md-code {
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font: var(--t-mono);
+}
+.workpanel .md pre.md-code code {
+  padding: 0;
+  background: none;
+  font-size: 13px;
+  white-space: pre;
+}
+.workpanel .md blockquote {
+  padding: 2px 0 2px 16px;
+  border-left: 3px solid var(--rule);
+  color: var(--ink-2);
+  font-style: italic;
+}
+.workpanel .md blockquote > :last-child {
+  margin-bottom: 0;
+}
+.workpanel .md hr {
+  border: 0;
+  height: 1px;
+  margin: 22px 0;
+  background: var(--line);
+}
+.workpanel .md .md-table {
+  overflow-x: auto;
+}
+.workpanel .md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 17px;
+  line-height: 24px;
+}
+.workpanel .md th,
+.workpanel .md td {
+  padding: 7px 12px 7px 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.workpanel .md th {
+  font: var(--t-kicker);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  border-bottom-color: var(--rule);
+}
+/* a unit a person can point at: the keyboard's ring sits close to the words */
+.workpanel .md [data-unit] {
+  scroll-margin: 16px;
+  border-radius: 6px;
+}
+.workpanel .md [data-unit]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+  box-shadow: none;
+}
+/* changed since the reader last read it: the wash and the bar of "new", until it is read */
+.workpanel .md .changed {
+  background: var(--apricot-soft);
+  box-shadow:
+    -10px 0 0 var(--apricot-soft),
+    -13px 0 0 var(--apricot-deep);
+}
+.workpanel .md tr.changed {
+  box-shadow: inset 3px 0 0 var(--apricot-deep);
+}
+.workpanel .md tr.changed > :first-child {
+  padding-left: 10px;
+}
+.workpanel .md ::selection {
+  background: var(--apricot-soft);
+}
+.doc-news {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 12px 0;
+  padding: 8px 10px 8px 14px;
+  border-radius: var(--radius);
+  background: var(--apricot-soft);
+  color: var(--ink);
+}
+.doc-news .grow,
+.work-recap .grow,
+.preview-note .grow {
+  flex: 1;
+  min-width: 0;
+}
+/* the selected passage: where it is, and the two things to do with it */
+.workpanel .passage {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 12px 12px;
+  padding: 10px 10px 10px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop), var(--edge);
+}
+.workpanel .passage .where {
+  margin-right: auto;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* ---- a person's edit ---- */
+.workpanel .editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.workpanel .editor .doc-news {
+  margin: 0;
+}
+.workpanel .editor textarea {
+  flex: 1;
+  min-height: 200px;
+  width: 100%;
+  resize: none;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--t-mono);
+  box-shadow: var(--edge);
+  tab-size: 2;
+}
+.workpanel .editor textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  box-shadow: none;
+  border-radius: var(--radius);
+}
+.workpanel .editor .acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workpanel .editor .acts .grow {
+  flex: 1;
+  min-width: 0;
+}
+.workpanel .editor p {
+  margin: 0;
+}
+
+/* ---- the preview: the page in its frame, and the sentence that says what it is ---- */
+.workpanel .preview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.preview-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--ink-2);
+}
+.preview-note .pill {
+  flex: none;
+}
+.preview-missing {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+.preview-missing code {
+  font: var(--t-mono-sm);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.workpanel .preview iframe {
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  /* a page that sets no ground of its own gets the one a browser gives it */
+  background: #ffffff;
+  color-scheme: light;
+}
+
+/* ---- Changes: the span, then each file with its cause and its diff ---- */
+.changes-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.changes-bar .grow {
+  text-align: right;
+  flex: 1;
+}
+.workpanel .change {
+  flex: none;
+  margin: 12px 12px 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--edge);
+  overflow: hidden;
+  scroll-margin: 8px;
+}
+.workpanel .change:last-child {
+  margin-bottom: 16px;
+}
+.workpanel .change-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.workpanel .change-head:hover {
+  background: var(--surface-2);
+}
+.workpanel .change-head .chev {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--t-fast);
+}
+.workpanel .change-head .chev.open {
+  transform: rotate(90deg);
+}
+.workpanel .change-head .path {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.workpanel .change-head .pill {
+  flex: none;
+}
+.workpanel .counts {
+  flex: none;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.workpanel .counts b {
+  font-weight: 500;
+}
+.workpanel .counts .plus {
+  color: var(--ok-ink);
+}
+.workpanel .counts .minus {
+  color: var(--danger-ink);
+}
+.workpanel .cause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 0 12px 10px 31px;
+  color: var(--ink-2);
+}
+.workpanel .cause .serif {
+  font-size: 15px;
+  color: var(--ink);
+}
+.workpanel .cause .mono {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.workpanel .cause .why i {
+  font-family: var(--serif);
+  font-size: 15px;
+  color: var(--ink);
+}
+.workpanel .diff {
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+}
+.workpanel .diff table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font: var(--t-mono);
+  font-size: 12.5px;
+}
+.workpanel .diff td {
+  padding: 0;
+  vertical-align: top;
+}
+.workpanel .diff .no {
+  width: 1%;
+  min-width: 36px;
+  padding: 0 8px 0 6px;
+  text-align: right;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  white-space: nowrap;
+}
+.workpanel .diff .sign {
+  width: 16px;
+  text-align: center;
+  user-select: none;
+  font-weight: 500;
+}
+.workpanel .diff .text {
+  width: 100%;
+  color: var(--ink);
+}
+.workpanel .diff tr.add {
+  background: var(--ok-soft);
+  box-shadow: inset 3px 0 0 var(--ok);
+}
+.workpanel .diff tr.add .sign,
+.workpanel .diff tr.add .no {
+  color: var(--ok-ink);
+}
+.workpanel .diff tr.del {
+  background: var(--danger-soft);
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+.workpanel .diff tr.del .sign,
+.workpanel .diff tr.del .no {
+  color: var(--danger-ink);
+}
+.workpanel .diff tr.hunk td {
+  padding: 4px 12px;
+  color: var(--ink-3);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.workpanel .diff-note {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+}
+.workpanel .diff-foot {
+  margin: 0;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--line);
+}
+.workpanel .linkish {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ---- the stream's way in: a write's step opens its change ---- */
+.step.opens {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 2px;
+}
+.step.opens .out {
+  grid-column: 1 / -1;
+}
+.step-open {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.step-open:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+/* A direction about a file lands on the file's own scope, and a path is longer than "goal":
+   the composer's chip and the Details drawer's intent line keep the path inside their box. */
+.composer .bar .how {
+  min-width: 0;
+  max-width: min(52%, 280px);
+}
+.composer .bar .how b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer .bar .how .chev {
+  flex: none;
+}
+.drawer .intent .line {
+  grid-template-columns: fit-content(44%) minmax(0, 1fr);
+}
+.drawer .intent .line > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Resume: one line under the top row saying where the session was left ---- */
+.work-recap {
+  width: min(var(--col), 100%);
+  margin: 8px auto 0;
+  padding: 8px 10px 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--edge);
+  color: var(--ink);
+}
+.work-recap .pill {
+  flex: none;
+}
+
+/* ---- the project page: every artifact with the way back to its session ---- */
+.pwork .rows {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft), var(--edge);
+  overflow: hidden;
+}
+/* a row: the file and what it is, the session under it with who and when, the two ways back */
+.pwork .prow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 14px;
+  padding: 10px 12px 10px 18px;
+  border-top: 1px solid var(--line);
+}
+.pwork .prow:first-child {
+  border-top: 0;
+}
+.pwork .prow .what {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pwork .prow .what .ic {
+  flex: none;
+  color: var(--ink-3);
+}
+.pwork .prow .path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ink);
+}
+.pwork .prow .pill {
+  flex: none;
+}
+.pwork .prow .from {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-left: 23px;
+}
+.pwork .prow .from .serif {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.pwork .prow .from .s {
+  flex: 1 2 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pwork .prow .from .s .mono {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.pwork .prow .acts {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+/* a file found by search is named as a path: mono, as it is everywhere else */
+.hit .name.mono {
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+.pwork .more {
+  align-self: flex-start;
+}
+.pwork .lead {
+  margin: 0;
+}
+
+/* 480: the panel is a sheet of the full height, over the tab bar; touch targets are 40 px */
+@media (max-width: 480px) {
+  .workpanel.over {
+    left: 0;
+    top: calc(10px + env(safe-area-inset-top));
+    width: auto;
+    border-left: 0;
+    border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    overflow: hidden;
+  }
+  /* the passage bar on a thumb: where it is and the way out on one row, the two actions under it */
+  .workpanel .passage {
+    padding: 10px 12px 12px 16px;
+  }
+  .workpanel .passage .where {
+    order: 0;
+    flex: 1;
+  }
+  .workpanel .passage .btn.icon {
+    order: 1;
+  }
+  .workpanel .passage .btn:not(.icon) {
+    order: 2;
+    flex: 1 1 40%;
+    justify-content: center;
+  }
+  .workpanel .trow {
+    min-height: 44px;
+  }
+  .workpanel .trow .by .turn {
+    display: none;
+  }
+  .workpanel .doc {
+    padding: 16px 18px 24px;
+  }
+  .workpanel .md {
+    font-size: 19px;
+    line-height: 29px;
+  }
+  .workpanel .btn.sm {
+    min-height: 40px;
+  }
+  .work-recap {
+    margin: 8px 12px 0;
+    width: auto;
+    flex-wrap: wrap;
+  }
+  .pwork .prow {
+    padding-left: 14px;
+  }
+  .pwork .prow .acts .btn {
+    min-height: 40px;
+  }
+}

@@ -1,4 +1,4 @@
-/** A tiny hash router: `#/`, `#/p/:projectId`, `#/p/:projectId/s/:sessionId`, `#/m/:teamId`, `#/c/:orgId[/:groupId[/council/:councilId[/instruct/:profileId]]]`, `#/inbox`, `#/approvals`, `#/glance`, `#/memory/:orgId`, `#/settings`, `#/join/:token`, `#/auth/callback`. */
+/** A tiny hash router: `#/`, `#/p/:projectId`, `#/p/:projectId/s/:sessionId[?file=<path>]`, `#/m/:teamId`, `#/c/:orgId[/:groupId[/council/:councilId[/instruct/:profileId]]]`, `#/inbox`, `#/approvals`, `#/glance`, `#/memory/:orgId`, `#/settings`, `#/join/:token`, `#/auth/callback`. */
 import { useSyncExternalStore } from "react";
 
 export type Route =
@@ -6,7 +6,20 @@ export type Route =
   /** Identity (auth.ts): the provider sent the person back; `query` is its `code=&state=`. */
   | { name: "auth"; query: string }
   | { name: "fleet"; projectId: string }
-  | { name: "session"; projectId: string; sessionId: string; title: string | null }
+  /**
+   * A session. `file` opens that workspace file in the Work panel beside it (`?file=<path>`,
+   * the stable link to a file in its session); `view` says how (`changes`, `source`,
+   * `preview`); `resume` puts the recap line up and the cursor in the composer (`?resume=1`).
+   */
+  | {
+      name: "session";
+      projectId: string;
+      sessionId: string;
+      title: string | null;
+      file: string | null;
+      view: string | null;
+      resume: boolean;
+    }
   | { name: "management"; teamId: string }
   /**
    * Groups and chats: one group, or the org's list with the new-group sheet (`?new=1`). The
@@ -60,6 +73,9 @@ export function parseHash(hash: string): Route {
         projectId: parts[1],
         sessionId: parts[3],
         title: params.get("title"),
+        file: params.get("file"),
+        view: params.get("view"),
+        resume: params.get("resume") === "1",
       };
     return { name: "fleet", projectId: parts[1] };
   }
@@ -112,6 +128,19 @@ export const paths = {
     `#/p/${encodeURIComponent(projectId)}/s/${encodeURIComponent(sessionId)}${
       title ? `?title=${encodeURIComponent(title)}` : ""
     }`,
+  /** A session with the Work panel on a file, on its changes, or resumed (docs/23_work_panel.md). */
+  work: (
+    projectId: string,
+    sessionId: string,
+    at: { file?: string | null; view?: string | null; resume?: boolean } = {},
+  ) => {
+    const p = new URLSearchParams();
+    if (at.file) p.set("file", at.file);
+    if (at.view) p.set("view", at.view);
+    if (at.resume) p.set("resume", "1");
+    const q = p.toString();
+    return `#/p/${encodeURIComponent(projectId)}/s/${encodeURIComponent(sessionId)}${q ? `?${q}` : ""}`;
+  },
   management: (teamId: string) => `#/m/${encodeURIComponent(teamId)}`,
   chat: (orgId: string, groupId?: string | null) =>
     `#/c/${encodeURIComponent(orgId)}${groupId ? `/${encodeURIComponent(groupId)}` : ""}`,

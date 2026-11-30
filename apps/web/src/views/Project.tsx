@@ -61,6 +61,7 @@ import {
   useConnectionToasts,
 } from "../ui.js";
 import { focusSoon } from "../useShortcuts.js";
+import { ProjectWork } from "../work/ProjectWork.js";
 import { PolicyFields, policyOf } from "./FirstRun.js";
 import { InviteRow } from "./ShareSheet.js";
 
@@ -289,6 +290,8 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                 />
               </div>
             </section>
+            {/* every artifact has its session: what the sessions wrote, and the way back (work/ProjectWork.tsx) */}
+            {s && <ProjectWork projectId={projectId} seq={s.seq} />}
             {(open.length > 0 || resolved.length > 0) && (
               <section className="group" id="contentions" aria-label={copy.project.contentions}>
                 <h2>{copy.project.contentions}</h2>

@@ -6,7 +6,7 @@
 import type { SessionEvent } from "@henosis/protocol";
 import { describeRule, ruleFor } from "./approvals.js";
 import { activePlan, planActualTokens, ratingSummary } from "./plans.js";
-import type { SessionState } from "./state.js";
+import type { SessionState, SessionStatus } from "./state.js";
 import { budgetStatus, describeBudget, describeUsage, formatTokens } from "./usage.js";
 
 export interface BriefOptions {
@@ -171,4 +171,41 @@ export function handoffBrief(state: SessionState, opts: BriefOptions = {}): stri
   const paths = Object.keys(state.workspace).sort();
   lines.push(paths.length ? paths.map((p) => `- ${p}`).join("\n") : "- empty");
   return `${lines.join("\n")}\n`;
+}
+
+/** Where a session was left, as a few facts: what "Resume" says in one line before the brief is read. */
+export interface ResumeFacts {
+  status: SessionStatus;
+  /** The last turn the agent started; 0 when it never ran. */
+  turn: number;
+  goal: string | null;
+  /** The last finished turn's own summary, one line, without the runner's markers. */
+  last: string;
+  /** What the brief lists under "Open items": approvals, a plan to rate, contentions, handoffs, conflicts. */
+  open: number;
+  files: number;
+}
+
+/** The handoff brief's first facts, for a one-line recap. Deterministic, like the brief. */
+export function resumeFacts(state: SessionState): ResumeFacts {
+  const plan = activePlan(state);
+  const open =
+    (plan?.status === "proposed" && state.policy.planFirst ? 1 : 0) +
+    Object.values(state.contentions).filter((c) => !c.resolved).length +
+    Object.values(state.approvals).filter((a) => a.status === "pending").length +
+    Object.values(state.handoffs).filter((h) => h.status === "pending").length +
+    state.openConflicts.length;
+  const lastTurn = state.turns[state.turns.length - 1];
+  const said = (lastTurn?.summary || lastTurn?.modelText || "")
+    .replace(/^(DONE|continuing):?\s*/i, "")
+    .split("\n")[0]
+    ?.trim();
+  return {
+    status: state.status,
+    turn: state.turn,
+    goal: state.intent.goal?.text ?? null,
+    last: said && said.length > 160 ? `${said.slice(0, 157)}…` : (said ?? ""),
+    open,
+    files: Object.keys(state.workspace).length,
+  };
 }

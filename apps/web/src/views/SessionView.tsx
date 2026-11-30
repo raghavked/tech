@@ -11,12 +11,14 @@ import {
   compactTokens,
   isRatingsRule,
   planWaiting,
+  resumeFacts,
   ruleFor,
   type SessionState,
 } from "@henosis/kernel";
 import { usageTotal } from "@henosis/protocol";
 import {
   type CSSProperties,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -27,7 +29,7 @@ import {
 import { Shell, type ShellContext } from "../App.js";
 import { api, type Me, refOf, useFetch } from "../api.js";
 import { DEFAULT_RATING } from "../approvalsQueue.js";
-import { PHONE_QUERY } from "../breakpoints.js";
+import { PHONE_QUERY, useFrame } from "../breakpoints.js";
 import { HenosisClient, wsUrl } from "../client.js";
 import { copy } from "../copy.js";
 import { OfflineState, useOffline, useOnline } from "../empty.js";
@@ -45,6 +47,7 @@ import {
   rememberLastSeen,
   ServerGone,
 } from "../reconnect.js";
+import { useRoute } from "../router.js";
 import { reportPendingApprovals } from "../shell.js";
 import type { ShortcutHandlers } from "../shortcuts.js";
 import { ArrivalCard, ToldDrawer } from "../stream/Arrival.js";
@@ -72,6 +75,15 @@ import {
 } from "../ui.js";
 import { focusSoon, useShortcutContextPublisher } from "../useShortcuts.js";
 import { isArriving } from "../welcome.js";
+import {
+  compose,
+  type FileView,
+  readWorkOpen,
+  useWidth,
+  workLayout,
+  writeWorkOpen,
+} from "../work/model.js";
+import { WORK_HOME, type WorkAt, WorkPanel } from "../work/WorkPanel.js";
 import { BranchCompare } from "./BranchCompare.js";
 import { ExportSheet, PaperView, useExportState, usePaper } from "./Export.js";
 import { ReplayScrubber, useReplay } from "./ReplayScrubber.js";
@@ -295,6 +307,99 @@ export function SessionView({
   useTurnLink(view.marks, setViewSeq);
   // The drafts drawn from this session, the prompt it may offer to save, the prompts to start from.
   const skills = useSessionSkills(ref.orgId, identity.userId, sessionId, s);
+
+  // The Work panel (work/WorkPanel.tsx): the files, the changes and the document beside the
+  // stream. Beside it when the window has room for both (remembered per person); a sheet when
+  // it has not, opened only when asked for. A drawer takes the room first where both cannot fit.
+  const frame = useFrame();
+  const bodyWidth = useWidth(".main .body");
+  const drawerUp = panel !== null;
+  const workAlone = workLayout(bodyWidth, false, frame);
+  const workBeside = workLayout(bodyWidth, drawerUp, frame);
+  const [workKept, setWorkKept] = useState(() => readWorkOpen(identity.userId));
+  const [workSheet, setWorkSheet] = useState(false);
+  const [workAt, setWorkAt] = useState<WorkAt>(WORK_HOME);
+  const workDocks = workAlone.mode === "docked";
+  const workShown =
+    bodyWidth > 0 && (workDocks ? workKept && workBeside.mode === "docked" : workSheet);
+  const openWork = useCallback(
+    (at?: WorkAt) => {
+      if (at) setWorkAt(at);
+      if (workDocks) {
+        setWorkKept(true);
+        writeWorkOpen(identity.userId, true);
+        // No room for the stream, the panel and a drawer: the drawer gives way.
+        if (workBeside.mode !== "docked") setPanel(null);
+      } else {
+        setPanel(null);
+        setWorkSheet(true);
+      }
+    },
+    [workDocks, workBeside.mode, identity.userId],
+  );
+  const closeWork = useCallback(() => {
+    setWorkSheet(false);
+    if (workDocks) {
+      setWorkKept(false);
+      writeWorkOpen(identity.userId, false);
+    }
+  }, [workDocks, identity.userId]);
+  // A drawer opened over the sheet puts the sheet away: one thing over the stream at a time.
+  useEffect(() => {
+    if (drawerUp) setWorkSheet(false);
+  }, [drawerUp]);
+  // The stable link (`?file=<path>`, `?view=changes`): opens the panel on that file or its changes.
+  const route = useRoute();
+  const linkFile = route.name === "session" ? route.file : null;
+  const linkView = route.name === "session" ? route.view : null;
+  const resume = route.name === "session" && route.resume;
+  const measured = bodyWidth > 0;
+  /** What this page last wrote into the address itself, so its own writing is not read back as a link. */
+  const wrote = useRef<string | null>(null);
+  const linkPending = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: applied when the link changes, and once the page is measured
+  useEffect(() => {
+    if (!measured || (!linkFile && !linkView)) return;
+    if (wrote.current === `${linkFile ?? ""}|${linkView ?? ""}`) return;
+    linkPending.current = true;
+    const changes = linkView === "changes";
+    const as: FileView | null =
+      linkView === "source" || linkView === "preview" || linkView === "document" ? linkView : null;
+    openWork({
+      tab: changes ? "changes" : "files",
+      path: changes ? null : linkFile,
+      view: as,
+      turn: null,
+      focus: changes ? linkFile : null,
+    });
+  }, [linkFile, linkView, measured]);
+  // The address follows the panel, so what is on screen can be pasted: the file, or its changes.
+  useEffect(() => {
+    if (!measured) return;
+    // A link was just read: the panel opens on the next render, and the address is already right.
+    if (linkPending.current) {
+      linkPending.current = false;
+      return;
+    }
+    const [pathPart = "", query = ""] = location.hash.split("?");
+    const q = new URLSearchParams(query);
+    const had = `${q.get("file") ?? ""}|${q.get("view") ?? ""}`;
+    const file = workShown ? (workAt.tab === "changes" ? workAt.focus : workAt.path) : null;
+    const how = workShown && workAt.tab === "changes" ? "changes" : null;
+    wrote.current = `${file ?? ""}|${how ?? ""}`;
+    if (had === wrote.current) return;
+    if (file) q.set("file", file);
+    else q.delete("file");
+    if (how) q.set("view", how);
+    else q.delete("view");
+    const rest = q.toString();
+    history.replaceState(history.state, "", `${pathPart}${rest ? `?${rest}` : ""}`);
+  }, [measured, workShown, workAt]);
+  // Resume: the recap line under the top row, and the cursor in the composer.
+  const [recapUp, setRecapUp] = useState(true);
+  useEffect(() => {
+    if (resume && folded) compose({});
+  }, [resume, folded]);
   // presence join: whoever just came online wears the ripple for a second.
   const justJoined = useJustJoined(snap.presence.filter((p) => p.online).map((p) => p.actor.id));
   // shortcuts: the "?" sheet says what each key would do right now in this session.
@@ -362,6 +467,9 @@ export function SessionView({
 
   const pendingApprovals = Object.values(s.approvals).filter((a) => a.status === "pending");
   reportPendingApprovals(pendingApprovals.length);
+  // "Wrote PLAN.md" in the stream opens that change: the turn it was made in, on that file.
+  const openChange = (path: string, turn: number) =>
+    openWork({ tab: "changes", path: null, view: null, turn, focus: path });
   const comparing =
     compare && compare !== s.branch && (compare === "main" || compare in s.branches)
       ? compare
@@ -495,6 +603,21 @@ export function SessionView({
             <Icon d={ICONS.link} size={14} />
             <span className="lbl">{copy.session.share}</span>
           </button>
+          {/* the work beside the conversation: files, changes, the document (work/WorkPanel.tsx) */}
+          <button
+            type="button"
+            className={`btn sm work${workShown ? " on" : ""}`}
+            aria-pressed={workShown}
+            aria-label={copy.work.open}
+            title={copy.work.openTitle(Object.keys((view.state ?? s).workspace).length)}
+            onClick={() => (workShown ? closeWork() : openWork())}
+          >
+            <Icon d={ICONS.workspace} size={14} />
+            <span className="lbl">{copy.work.open}</span>
+            <span className="n mono" aria-hidden="true">
+              {Object.keys((view.state ?? s).workspace).length}
+            </span>
+          </button>
           {/* desktop-compact: below 960 the words go and the icons stay (styles.css .lbl) */}
           <button
             type="button"
@@ -555,6 +678,36 @@ export function SessionView({
             asOf={seenAt}
             onTryNow={() => client.reconnectNow()}
           />
+          {resume && recapUp && (
+            <p className="work-recap small" role="status">
+              <span className="pill">{copy.work.resumed}</span>
+              <span className="grow">
+                {copy.work.recap({
+                  ...resumeFacts(s),
+                  status: statusOf(s.status).label.toLowerCase(),
+                })}
+              </span>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  client.send({ type: "brief" });
+                  setPanel("details");
+                }}
+              >
+                {copy.work.readBrief}
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm icon"
+                aria-label={copy.work.dismissRecap}
+                title={copy.work.dismissRecap}
+                onClick={() => setRecapUp(false)}
+              >
+                <Icon d={ICONS.close} size={13} />
+              </button>
+            </p>
+          )}
           {!comparing && (
             <ReplayScrubber
               marks={view.marks}
@@ -567,8 +720,29 @@ export function SessionView({
         </>
       }
       shortcuts={shortcuts}
-      onCloseDrawer={() => setPanel(null)}
-      drawer={
+      onCloseDrawer={() => {
+        setPanel(null);
+        setWorkSheet(false);
+      }}
+      drawer={withWork(
+        workShown ? (
+          <WorkPanel
+            projectId={projectId}
+            s={view.state ?? s}
+            events={view.events}
+            me={actor}
+            client={client}
+            connected={snap.connected}
+            past={past}
+            layout={workDocks ? workBeside : workAlone}
+            ownScrim={frame !== "overlay"}
+            at={workAt}
+            onAt={setWorkAt}
+            onClose={closeWork}
+            errors={errors}
+            agentName={agentName}
+          />
+        ) : null,
         panel === "share" ? (
           <ShareSheet
             s={s}
@@ -635,8 +809,8 @@ export function SessionView({
               onView: setViewSeq,
             }}
           />
-        ) : null
-      }
+        ) : null,
+      )}
     >
       {comparing ? (
         <BranchCompare
@@ -663,6 +837,7 @@ export function SessionView({
               agentName={agentName}
               past={past ? { marks: view.marks, at: marksAt } : null}
               lit={lit}
+              onOpenChange={openChange}
               arrival={
                 !past && isArriving(s) ? (
                   <ArrivalCard
@@ -698,6 +873,17 @@ export function SessionView({
         </>
       )}
     </Shell>
+  );
+}
+
+/** The Work panel and a drawer side by side in the shell's drawer slot; null when neither is up. */
+function withWork(work: ReactNode, drawer: ReactNode): ReactNode {
+  if (!work && !drawer) return null;
+  return (
+    <>
+      {work}
+      {drawer}
+    </>
   );
 }
 

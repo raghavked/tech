@@ -100,6 +100,7 @@ import {
   StoreBusyError,
 } from "./store/index.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
+import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 
 export interface ServerOptions {
@@ -2027,6 +2028,9 @@ export class HenosisServer {
       }
       // Branch compare and file read (branchApi.ts) sit under /api/projects/:p/sessions/:s/.
       if (handleBranchApi(url, (id) => this.project(id), json)) return true;
+      // The Work panel's file contents and a project's produced work (workApi.ts), same prefix.
+      if (handleWorkApi(url, { root: this.opts.root, project: (id) => this.project(id) }, json))
+        return true;
       const m = url.pathname.match(
         /^\/api\/projects\/([^/]+)(?:\/(sessions|brief|state|policy))?$/,
       );

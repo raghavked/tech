@@ -791,6 +791,18 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("merge"), source: z.string() }),
   z.object({ type: z.literal("switch"), branch: z.string() }),
   z.object({ type: z.literal("note"), text: z.string() }),
+  /**
+   * A person writes a file of the workspace on the branch they are on (the Work panel's
+   * edit). Recorded as their `workspace.changed`; a contributor or above may, subject to the
+   * project's claims as the agent's write is. `base` is the blob hash the edit started from
+   * (null: a new file); a file that moved on since is refused, never overwritten.
+   */
+  z.object({
+    type: z.literal("write"),
+    path: z.string().min(1).max(240),
+    content: z.string().max(120_000),
+    base: z.string().nullable().optional(),
+  }),
   z.object({ type: z.literal("presence"), status: z.string().max(200) }),
   z.object({ type: z.literal("brief") }),
   z.object({ type: z.literal("leave") }),

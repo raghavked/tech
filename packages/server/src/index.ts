@@ -22,4 +22,5 @@ export * from "./skillsApi.js";
 export * from "./storage.js";
 export * from "./store/index.js";
 export * from "./usageApi.js";
+export * from "./workApi.js";
 export * from "./workspaceApi.js";

@@ -9,7 +9,7 @@
  */
 import type { SessionState } from "@henosis/kernel";
 import type { Actor, DirectiveMode, PresenceEntry } from "@henosis/protocol";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HenosisClient } from "../client.js";
 import { copy } from "../copy.js";
 import { describeQueued, type QueuedMessage } from "../offlineQueue.js";
@@ -77,6 +77,35 @@ export function Composer({
   const people = presence.filter((p) => p.online && p.actor.id !== me.id);
   // The send button presses: a glow ring leaves it for half a second after each send.
   const [pressed, setPressed] = useState(0);
+  // The Work panel (work/model.ts `compose`): a quoted passage of a file lands in front of what
+  // is typed, on the file's own scope, and the cursor waits after it. The scope goes back to
+  // the goal once that direction is sent.
+  const borrowedScope = useRef(false);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ text?: string; scope?: string }>).detail ?? {};
+      if (past) return;
+      const quote = d.text;
+      if (quote) setText((t) => (t.trim() ? `${quote}${t}` : quote));
+      if (d.scope) {
+        setTo("agent");
+        setMode("steer");
+        setScope(d.scope);
+        borrowedScope.current = true;
+      }
+      requestAnimationFrame(() => {
+        const el = ta.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+        el.scrollTop = el.scrollHeight;
+      });
+    };
+    addEventListener("henosis:compose", on);
+    return () => removeEventListener("henosis:compose", on);
+  }, [past]);
   const submit = () => {
     composing.clear();
     if (needsText && !text.trim()) return;
@@ -99,6 +128,10 @@ export function Composer({
     });
     setText("");
     setMore(false);
+    if (borrowedScope.current) {
+      borrowedScope.current = false;
+      setScope("goal");
+    }
     if (ta.current) ta.current.style.height = "auto";
   };
   const grow = () => {

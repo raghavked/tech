@@ -91,7 +91,14 @@ export function Search({
     );
     return sorted;
   }, [result, sort]);
-  const counts = result?.counts ?? { session: 0, message: 0, memory: 0, person: 0, agent: 0 };
+  const counts = result?.counts ?? {
+    session: 0,
+    message: 0,
+    memory: 0,
+    person: 0,
+    agent: 0,
+    file: 0,
+  };
   const total = result?.total ?? 0;
   // All is the group cut (settled, L7): the first three of every kind, each with its full count.
   const groups = useMemo<HitGroup[]>(() => groupHits(hits, tab), [hits, tab]);
@@ -410,7 +417,10 @@ function Hit({
   onFocus: () => void;
 }) {
   const lead =
-    h.kind === "person" ? (
+    h.kind === "file" ? (
+      // A file opens in its session, in the Work panel (the route carries `?file=`).
+      <Icon d={h.entryKind === "document" ? ICONS.brief : ICONS.file} size={18} />
+    ) : h.kind === "person" ? (
       <Avatar id={h.title} name={h.title} />
     ) : h.kind === "agent" || h.whoKind === "agent" ? (
       <span className="avatar agent" aria-hidden="true" />
@@ -434,7 +444,11 @@ function Hit({
       <span className="lead">{lead}</span>
       <span className="hmain">
         <span className="t">
-          <Highlight text={h.title} needle={needle} className="name" />
+          <Highlight
+            text={h.title}
+            needle={needle}
+            className={h.kind === "file" ? "name mono" : "name"}
+          />
           {h.where && <span className="in">{h.where}</span>}
         </span>
         {h.snippet && (

@@ -62,6 +62,14 @@ export interface GatePart {
   verdict: string;
 }
 
+export interface WorkPart {
+  files: { path: string; plus: number; minus: number; by: string; url: string | null }[];
+  /** Files changed beyond the ones listed. */
+  more: number;
+  /** The session with the Work panel open on its changes. */
+  url: string | null;
+}
+
 export interface CommentInput {
   sessionId: string;
   /** "Ana's agent" */
@@ -86,6 +94,11 @@ export interface CommentInput {
     estimate: number | null;
     actual: number | null;
   };
+  /**
+   * What the session changed in its workspace, each file with the link that opens that change
+   * beside the session (the Work panel), so a reviewer reads the same diff the team did.
+   */
+  work?: WorkPart | null | undefined;
   /** The head of the hash chain: "Replays to the same hash". */
   hash: string | null;
   replayUrl: string | null;
@@ -160,6 +173,18 @@ export function prComment(i: CommentInput): string {
     }
     out.push("");
     out.push(i.gate.verdict);
+  }
+  if (i.work?.files.length) {
+    const n = i.work.files.length + i.work.more;
+    out.push("");
+    out.push(`### The work — ${n} file${n === 1 ? "" : "s"} changed`);
+    for (const f of i.work.files)
+      out.push(`- ${link(code(f.path), f.url)} · +${f.plus} −${f.minus} · ${f.by}`);
+    if (i.work.more) out.push(`- and ${i.work.more} more`);
+    if (i.work.url) {
+      out.push("");
+      out.push(link("Open the changes beside the session", i.work.url));
+    }
   }
   const t = i.tokens;
   out.push("");

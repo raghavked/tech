@@ -16,7 +16,7 @@
  * names is written. So the whole loop, capture to reuse, can be shown offline.
  */
 import type { CouncilMember, CouncilStance } from "@henosis/chat";
-import { hashValue } from "@henosis/kernel";
+import { hashValue, parsePassageRef } from "@henosis/kernel";
 import type { ToolCall, Usage } from "@henosis/protocol";
 import { COUNCIL_SYNTHESIS_TOOL } from "./council.js";
 import { type GuardQuestion, listOf, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE } from "./guard.js";
@@ -476,6 +476,9 @@ function decide(req: ModelRequest): Decision {
   // A goal that names a web address is read from the web, not built as a module.
   const web = webDecision(req, intentKey);
   if (web) return web;
+  // A goal that asks for a document or a small web page is written as one (see `artifactOf`).
+  const artifact = artifactOf(req);
+  if (artifact) return artifactDecision(req, artifact, intentKey);
   const files = new Set(req.files);
   const texts = [
     req.intent.goal?.text ?? "",
@@ -786,6 +789,429 @@ function skillFileSource(skill: SkillInPlay, req: ModelRequest): string {
     ...skill.steps.map((st) => `- ${st}`),
     "",
   ].join("\n");
+}
+
+// ---- documents and pages ---------------------------------------------------------------------
+
+/**
+ * What the goal asks to be written when it is not a module: a Markdown document ("Write the
+ * onboarding guide") or a small static web page ("Build a landing page"). The stand-in writes
+ * it from the goal and the team's directions, rewrites the passage a person quoted
+ * (`parsePassageRef`, the Work panel's "Change this") and answers a question about one in
+ * words. Like the rest of this file it is a pure function of the request.
+ */
+export interface ScriptedArtifact {
+  kind: "document" | "page";
+  /** The file a person opens: the document, or the page's index.html. */
+  path: string;
+  title: string;
+}
+
+const DOCUMENT_GOAL =
+  /\b(guide|handbook|memo|proposal|readme|one[- ]pager|write[- ]?up|document|documentation|runbook|faq|doc)\b/i;
+const PAGE_GOAL = /\b(landing page|web ?page|website|web ?site|html page|static page)\b/i;
+
+/** "Write the onboarding guide." → "Onboarding guide". */
+function artifactTitle(goal: string): string {
+  const t = goal
+    .trim()
+    .replace(/[.!?]+$/, "")
+    .replace(/^(please\s+)?(write|draft|create|make|prepare|produce|build|start)\s+(up\s+)?/i, "")
+    .replace(/^(the|a|an|our|my)\s+/i, "")
+    .trim();
+  const words = t || "Document";
+  return `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}`;
+}
+
+/** The artifact a goal asks for, or null when the goal is a module to write and test. */
+export function scriptedArtifact(
+  goal: string,
+  files: readonly string[] = [],
+): ScriptedArtifact | null {
+  // A direction about a passage that landed on the goal itself still means that document.
+  const ref = parsePassageRef(goal);
+  if (ref && files.includes(ref.path) && /\.(md|markdown)$/i.test(ref.path))
+    return { kind: "document", path: ref.path, title: ref.path };
+  if (ref) return null;
+  if (PAGE_GOAL.test(goal))
+    return { kind: "page", path: "site/index.html", title: artifactTitle(goal) };
+  if (DOCUMENT_GOAL.test(goal)) {
+    const title = artifactTitle(goal);
+    return { kind: "document", path: `docs/${slug(title)}.md`, title };
+  }
+  return null;
+}
+
+function artifactOf(req: ModelRequest): ScriptedArtifact | null {
+  const goal = req.intent.goal?.text;
+  return goal ? scriptedArtifact(goal, req.files) : null;
+}
+
+const NOTES_HEADING = "## Notes from the team";
+
+/** The team's directions that are not about a passage, as the document's own list. */
+function teamNotes(req: ModelRequest): string[] {
+  const steers = Object.entries(req.intent.steers)
+    .sort()
+    .filter(([, v]) => !parsePassageRef(v.text))
+    .map(([k, v]) => `- [${k}] ${v.text}`);
+  const constraints = req.intent.constraints.map((c) => `- ${c.text}`);
+  const all = [...steers, ...constraints];
+  return all.length ? all : ["- None yet."];
+}
+
+/** The document as first written: headings, lists, a table, a code block and a link. */
+export function scriptedDocument(title: string, req: ModelRequest): string {
+  const goal = req.intent.goal?.text ?? title;
+  const guide = /\b(guide|handbook|runbook|readme|faq)\b/i.test(title);
+  const body = guide
+    ? [
+        "## First day",
+        "",
+        "1. Ask for access to the repository, the tracker and the team chat.",
+        "2. Read the project brief and the last handoff brief of the session you are joining.",
+        "3. Join a live session as an observer and watch one plan go from proposal to approval.",
+        "",
+        "## First week",
+        "",
+        "- Pair with the person who drives the session you will work in.",
+        "- Rate one plan and say why in a note.",
+        "- Take the baton once, with someone beside you.",
+        "",
+        "## How work moves here",
+        "",
+        "| Step | Who | What happens |",
+        "| --- | --- | --- |",
+        "| Plan | The agent | Proposes steps, each with a token estimate |",
+        "| Rate | The team | One to five; work starts once the bar is met |",
+        "| Gate | The team | A release waits for ratings before it ships |",
+        "",
+        "## Checklist",
+        "",
+        "```text",
+        "[ ] access granted",
+        "[ ] brief read",
+        "[ ] first plan rated",
+        "```",
+      ]
+    : [
+        "## Summary",
+        "",
+        `This is a first draft, written from the goal the team set: ${goal}`,
+        "",
+        "## What is proposed",
+        "",
+        "1. Agree what done looks like before anything is built.",
+        "2. Take the smallest step that can be checked.",
+        "3. Decide the rest once that step has been seen working.",
+        "",
+        "## Options",
+        "",
+        "| Option | Cost | Risk |",
+        "| --- | --- | --- |",
+        "| Do the smallest step first | Low | Low |",
+        "| Do everything at once | High | High |",
+        "",
+        "## Open questions",
+        "",
+        "- Who decides when it is done?",
+        "- What would make us stop?",
+      ];
+  return [
+    `# ${title}`,
+    "",
+    `A draft for the team. Select any passage to ask about it or to have it changed.`,
+    "",
+    ...body,
+    "",
+    NOTES_HEADING,
+    "",
+    ...teamNotes(req),
+    "",
+    "See also the [team handbook](https://example.com/handbook) for how a change is approved.",
+    "",
+  ].join("\n");
+}
+
+/** A small static page: index.html with a relative stylesheet and script beside it. */
+function scriptedPage(title: string, req: ModelRequest): Record<string, string> {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const notes = teamNotes(req)
+    .filter((n) => n !== "- None yet.")
+    .map((n) => `      <li>${esc(n.replace(/^- /, ""))}</li>`);
+  return {
+    "site/index.html": [
+      "<!doctype html>",
+      '<html lang="en">',
+      "  <head>",
+      '    <meta charset="utf-8" />',
+      `    <title>${esc(title)}</title>`,
+      '    <link rel="stylesheet" href="style.css" />',
+      "  </head>",
+      "  <body>",
+      "    <main>",
+      `      <h1>${esc(title)}</h1>`,
+      `      <p class="lede">${esc(req.intent.goal?.text ?? title)}</p>`,
+      '      <button id="count" type="button">Pressed 0 times</button>',
+      ...(notes.length ? ["      <ul>", ...notes, "      </ul>"] : []),
+      "    </main>",
+      '    <script src="app.js"></script>',
+      "  </body>",
+      "</html>",
+      "",
+    ].join("\n"),
+    "site/style.css": [
+      "body { margin: 0; font: 16px/1.5 Georgia, serif; background: #f6f0e6; color: #1f2634; }",
+      "main { max-width: 34rem; margin: 3rem auto; padding: 0 1.5rem; }",
+      "h1 { font-weight: 400; font-size: 2.2rem; margin: 0 0 0.5rem; }",
+      ".lede { color: #5b6273; }",
+      "button { font: inherit; padding: 0.5rem 1rem; border: 0; border-radius: 999px; background: #56352d; color: #fff8f1; }",
+      "",
+    ].join("\n"),
+    "site/app.js": [
+      'const button = document.getElementById("count");',
+      "let pressed = 0;",
+      'button.addEventListener("click", () => {',
+      "  pressed += 1;",
+      '  button.textContent = "Pressed " + pressed + (pressed === 1 ? " time" : " times");',
+      "});",
+      "",
+    ].join("\n"),
+  };
+}
+
+/** What a tool call of this turn returned, by tool name and path; null when it did not succeed. */
+function resultOfCall(
+  transcript: ModelRequest["transcript"],
+  name: string,
+  path: string,
+): string | null {
+  let callId: string | null = null;
+  for (const e of transcript)
+    if (e.role === "assistant")
+      for (const c of e.toolCalls) if (c.name === name && c.args.path === path) callId = c.id;
+  if (!callId) return null;
+  for (const e of transcript)
+    if (e.role === "tool") {
+      const r = e.results.find((x) => x.callId === callId);
+      if (r) return r.ok ? r.output : null;
+    }
+  return null;
+}
+
+/** The list marker or heading mark a line starts with, kept when the line is rewritten. */
+function lead(line: string): string {
+  return /^(\s*(?:[-*+]|\d+[.)]|#{1,6}|>)\s+)/.exec(line)?.[1] ?? "";
+}
+
+/**
+ * Rewrite the passages the team quoted. A note that says what the passage should say ("Say:
+ * …", "Replace with: …") replaces it; any other note is set after it as the stand-in's edit.
+ * Returns the new text and how many passages it found.
+ */
+export function reviseDocument(
+  content: string,
+  changes: readonly { from: number; to: number; text: string; note: string }[],
+): { content: string; changed: number } {
+  let lines = content.split("\n");
+  let changed = 0;
+  for (const c of changes) {
+    if (!c.note) continue;
+    const passage = c.text.split("\n");
+    const same = (at: number) => passage.every((p, i) => (lines[at + i] ?? "").trim() === p.trim());
+    // By the lines it names first; a document that moved since is searched for the words.
+    let at = same(c.from - 1) ? c.from - 1 : -1;
+    if (at < 0)
+      for (let i = 0; i + passage.length <= lines.length && at < 0; i++) if (same(i)) at = i;
+    if (at < 0) continue;
+    const says = /^(?:replace (?:it |this |that )?with|say|write|make it say)\s*[:\s]\s*([\s\S]+)$/i
+      .exec(c.note)?.[1]
+      ?.trim();
+    const first = lines[at] ?? "";
+    const last = lines[at + passage.length - 1] ?? "";
+    const next = says
+      ? says.split("\n").map((l, i) => (i === 0 ? `${lead(first)}${l}` : l))
+      : [...lines.slice(at, at + passage.length - 1), `${last} ${c.note.replace(/\s+/g, " ")}`];
+    lines = [...lines.slice(0, at), ...next, ...lines.slice(at + passage.length)];
+    changed += 1;
+  }
+  return { content: lines.join("\n"), changed };
+}
+
+/** Replace the body of the notes section with the team's directions as they stand now. */
+function withNotes(content: string, notes: string[]): string {
+  const lines = content.split("\n");
+  const at = lines.indexOf(NOTES_HEADING);
+  if (at < 0) return content;
+  let end = at + 1;
+  while (
+    end < lines.length &&
+    !/^#{1,6}\s/.test(lines[end] ?? "") &&
+    !/^See also /.test(lines[end] ?? "")
+  )
+    end++;
+  return [...lines.slice(0, at + 1), "", ...notes, "", ...lines.slice(end)].join("\n");
+}
+
+/** The heading a line sits under, for an answer that says where a passage is. */
+function headingAbove(content: string, line: number): string | null {
+  const lines = content.split("\n");
+  for (let i = Math.min(line - 1, lines.length - 1); i >= 0; i--) {
+    const m = /^#{1,6}\s+(.+)$/.exec(lines[i] ?? "");
+    if (m) return m[1] ?? null;
+  }
+  return null;
+}
+
+function artifactDecision(req: ModelRequest, a: ScriptedArtifact, intentKey: string): Decision {
+  const id = (n: number) => `t${req.turn}_${n}`;
+  const files = new Set(req.files);
+  const did = new Set<string>();
+  for (const e of req.transcript)
+    if (e.role === "assistant")
+      for (const c of e.toolCalls) did.add(`${c.name}:${String(c.args.path ?? "")}`);
+  const noun = a.kind === "page" ? "page" : "document";
+  const mark = `${noun} ${intentKey}`;
+  const stepCall = (stepId: string): ToolCall[] => {
+    const st = req.plan?.steps.find((x) => x.id === stepId);
+    return req.plan?.status === "approved" && st?.status === "pending"
+      ? [{ id: `${id(9)}_${stepId}`, name: "plan.step", args: { stepId }, risk: "read" }]
+      : [];
+  };
+  const write = (n: number, path: string, content: string): ToolCall => ({
+    id: id(n),
+    name: "workspace.write",
+    args: { path, content },
+    risk: "write",
+  });
+  const readCall = (n: number): ToolCall => ({
+    id: id(n),
+    name: "workspace.read",
+    args: { path: a.path },
+    risk: "read",
+  });
+
+  // Plan first: the same two small steps for a document as for a module.
+  if (req.planFirst && req.needsPlan) {
+    const revised = req.plan !== null;
+    return {
+      text: revised
+        ? `Revised plan for the ${noun}, as the team asked.`
+        : `Proposing a plan for the ${noun} before writing anything.`,
+      toolCalls: [
+        {
+          id: id(0),
+          name: "plan.propose",
+          args: {
+            steps: [
+              {
+                id: "s1",
+                title: `Write ${a.path}`,
+                detail: `The ${noun}, from the team's direction`,
+                estTokens: 700,
+                risk: "write",
+              },
+              {
+                id: "s2",
+                title: "Read it back",
+                detail: "Read what was written before calling it done",
+                estTokens: 200,
+                risk: "read",
+              },
+            ],
+            rationale: "Write it, then read it back; the team can change any passage after.",
+          },
+          risk: "read",
+        },
+      ],
+      done: false,
+    };
+  }
+
+  const refs = [req.intent.goal?.text ?? "", ...Object.values(req.intent.steers).map((s) => s.text)]
+    .map(parsePassageRef)
+    .filter((r): r is NonNullable<typeof r> => r !== null && r.path === a.path);
+  const asks = refs.filter((r) => r.intent === "ask");
+  const changes = refs.filter((r) => r.intent === "change");
+  const where = (r: { from: number; to: number }) =>
+    r.from === r.to ? `line ${r.from}` : `lines ${r.from} to ${r.to}`;
+  const read = resultOfCall(req.transcript, "workspace.read", a.path);
+  const finish = (said = ""): Decision => {
+    const answers = asks.map((r) => {
+      const under = read ? headingAbove(read, r.from) : null;
+      return `About ${where(r)} of ${a.path}: that passage${under ? ` is under "${under}" and` : ""} was written from the goal "${req.intent.goal?.text ?? ""}". Quote it with Change this and say what it should say, and I will rewrite it.`;
+    });
+    return {
+      text: [`Done: ${mark} is in ${a.path}.`, said, ...answers].filter(Boolean).join(" "),
+      toolCalls: [],
+      done: true,
+    };
+  };
+
+  const wrote = did.has(`workspace.write:${a.path}`);
+  if (!files.has(a.path)) {
+    // Asked to write it this turn and it is not there: another session holds the path.
+    if (wrote)
+      return {
+        text: `The write to ${a.path} was refused. Stopping here until the team decides.`,
+        toolCalls: [],
+        done: false,
+        stopped: true,
+      };
+    const made =
+      a.kind === "page"
+        ? Object.entries(scriptedPage(a.title, req)).map(([path, content], i) =>
+            write(i + 1, path, content),
+          )
+        : [write(1, a.path, scriptedDocument(a.title, req))];
+    return { text: `Writing ${a.path}.`, toolCalls: [...stepCall("s1"), ...made], done: false };
+  }
+  if (wrote) {
+    // Plan first: the second step reads back what the first wrote.
+    const back = stepCall("s2");
+    if (back.length && !did.has(`workspace.read:${a.path}`))
+      return { text: `Reading ${a.path} back.`, toolCalls: [...back, readCall(5)], done: false };
+    return finish();
+  }
+  // It is written and nothing the team said since changes it.
+  if (req.history.some((h) => h.includes(mark))) return finish();
+  if (a.kind === "page") {
+    const page = scriptedPage(a.title, req);
+    return {
+      text: `Updating ${a.path} to match the team's direction.`,
+      toolCalls: [write(1, a.path, page[a.path] ?? "")],
+      done: false,
+    };
+  }
+  // A document that exists is read before it is changed: a person may have edited it.
+  if (read === null) {
+    if (did.has(`workspace.read:${a.path}`)) return finish("I could not read it back.");
+    return {
+      text:
+        asks.length && !changes.length
+          ? `Reading ${a.path}.`
+          : `Reading ${a.path} before changing it.`,
+      toolCalls: [readCall(4)],
+      done: false,
+    };
+  }
+  const revised = reviseDocument(read, changes);
+  const next = withNotes(revised.content, teamNotes(req));
+  if (next === read)
+    return finish(
+      changes.some((c) => !c.note)
+        ? "Say what the quoted passage should say and I will rewrite it."
+        : changes.length
+          ? "I could not find the quoted passage in it; it may have changed since."
+          : "",
+    );
+  return {
+    text: revised.changed
+      ? `Rewriting ${changes.map(where).join(" and ")} of ${a.path} as asked.`
+      : `Updating the team's notes in ${a.path}.`,
+    toolCalls: [write(2, a.path, next)],
+    done: false,
+  };
 }
 
 /** Whether the test run this turn asked for came back refused: denied by the team, or not started. */

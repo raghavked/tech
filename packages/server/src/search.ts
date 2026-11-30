@@ -1,11 +1,12 @@
 /**
  * Search over everything the team keeps, for `GET /api/search`:
  *
- *   GET /api/search?q=<text>&org=<id>&kind=<session|message|memory|person|agent>&user=<id>
+ *   GET /api/search?q=<text>&org=<id>&kind=<session|message|memory|person|agent|file>&user=<id>
  *
  * Sessions (title, goal, intent), messages (what people said to the agent or the team in a
  * session, what the agent said back, and what was said in a group chat), team memory (key,
- * content, tags, author), people and agents (by name, with where they are right now). The
+ * content, tags, author), people and agents (by name, with where they are right now), and
+ * files (the workspace of every session, by path and by what a file says; workApi.ts). The
  * query takes three typed filters inline, `from:<person> in:<place> kind:<kind>`, the way
  * the search page's syntax hint teaches them. Counts are per kind and add up to `total`.
  *
@@ -28,17 +29,19 @@ import { memoryFeed } from "./memoryQuery.js";
 import type { OrgRegistry } from "./orgs.js";
 import type { ProjectHost } from "./projectHost.js";
 import { atomicWrite, listSessions, readLog, sessionDir } from "./storage.js";
+import { fileQuery, matchFiles } from "./workApi.js";
 
 export const SEARCH_PATH = "/api/search";
 export const SAVED_SEARCH_PATH = /^\/api\/search\/saved(?:\/([^/]+))?$/;
 
-export type SearchKind = "session" | "message" | "memory" | "person" | "agent";
+export type SearchKind = "session" | "message" | "memory" | "person" | "agent" | "file";
 export const SEARCH_KINDS: readonly SearchKind[] = [
   "session",
   "message",
   "memory",
   "person",
   "agent",
+  "file",
 ];
 
 export interface SearchQuery {
@@ -135,6 +138,8 @@ const KIND_WORDS: Record<string, SearchKind> = {
   people: "person",
   agent: "agent",
   agents: "agent",
+  file: "file",
+  files: "file",
 };
 
 /** `proration from:bo in:#billing kind:messages` → text and the three filters. */
@@ -291,6 +296,7 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
     memory: 0,
     person: 0,
     agent: 0,
+    file: 0,
   };
   const scopeOrg = q.org ? src.orgs.orgs.orgs.find((o) => o.id === q.org) : undefined;
   const scope = scopeOrg ? { orgId: scopeOrg.id, orgName: scopeOrg.name } : null;
@@ -390,6 +396,31 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
           score: s,
         });
     }
+
+    // Files: the session's workspace, by path and by what a file says; each opens in its session.
+    if (want("file") && inMatches(q, [title, row.name]) && (needle || q.from || q.in))
+      for (const f of matchFiles(session, needle)) {
+        if (!fromMatches(q, [f.by.id, f.by.name, f.by.kind === "agent" ? (ownerId ?? "") : ""]))
+          continue;
+        hits.push({
+          kind: "file",
+          id: `f:${sessionId}:${f.path}`,
+          orgId: row.orgId,
+          title: f.path,
+          where: `in ${title}`,
+          snippet: snippetOf(needle, f.line),
+          route: `${route}${fileQuery(f.path)}`,
+          link,
+          projectId: row.projectId,
+          sessionId,
+          who: f.by.kind === "agent" ? agentNameOf(src, st, ownerId) : f.by.name,
+          whoKind: f.by.kind === "agent" ? "agent" : "human",
+          seq: f.seq,
+          entryKind: f.kind,
+          attribution: `last written by ${f.by.kind === "agent" ? agentNameOf(src, st, ownerId) : f.by.name} · turn ${f.turn}`,
+          score: f.score,
+        });
+      }
 
     if (!want("message") || !inMatches(q, [title, row.name])) continue;
     for (const e of session.events(st.branch)) {
@@ -540,6 +571,7 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
       person: 2,
       message: 3,
       memory: 4,
+      file: 5,
     };
     hits.sort(
       (a, b) =>
@@ -555,6 +587,7 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
       memory: 0,
       person: 0,
       agent: 0,
+      file: 0,
     };
     const kept = hits.filter((h) => {
       perKind[h.kind] += 1;
