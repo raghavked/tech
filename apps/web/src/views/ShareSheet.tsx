@@ -14,6 +14,7 @@ import { copy } from "../copy.js";
 import { paths } from "../router.js";
 import { useDrawer } from "../stream/useDrawer.js";
 import { Avatar, copyText, ErrorLine, ICONS, Icon, Mark } from "../ui.js";
+import { PrivacySection, usePrivacy } from "./Desk.js";
 
 const ROLES: Role[] = ["observer", "contributor", "driver", "owner"];
 
@@ -82,6 +83,8 @@ export function ShareSheet({
   const iOwn = s.ownerId === me.id || s.participants[me.id]?.role === "owner";
   const roleWord = (id: string, role: string) => (s.driver === id ? "driving" : role);
   const drawer = useDrawer(onClose);
+  // Private sessions (docs/07): who can find it, and its owner's switch.
+  const privacy = usePrivacy(me.id, projectId, s.sessionId);
   return (
     <>
       <button
@@ -109,10 +112,20 @@ export function ShareSheet({
             {link}
           </p>
           <CopyButton text={link} primary />
-          <p className="small faint">
-            Anyone on <span className="mono">{projectId}</span> can open it. {ROLE_RULE}
-          </p>
+          {privacy.view?.private ? (
+            <p className="small faint">{copy.privacy.linkLine}</p>
+          ) : (
+            <p className="small faint">
+              Anyone on <span className="mono">{projectId}</span> can open it. {ROLE_RULE}
+            </p>
+          )}
         </section>
+        <PrivacySection
+          userId={me.id}
+          projectId={projectId}
+          sessionId={s.sessionId}
+          state={privacy}
+        />
         <section className="group">
           <h3>Who can open it</h3>
           {humans.map((p) => (

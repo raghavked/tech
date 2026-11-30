@@ -55,6 +55,8 @@ let seen: Set<string> | null = null;
 /** The kind a row or toast wears: a gated approval is its own crease. */
 export function kindOf(n: Notification): NoticeKind {
   if (n.kind === "approval" && n.ratings) return "gate";
+  // The desk's items (a question, its answer, a reminder) are addressed to you, like a mention.
+  if (n.kind === "question" || n.kind === "answer" || n.kind === "followup") return "mention";
   return n.kind;
 }
 
@@ -85,6 +87,7 @@ export function groupOf(n: Notification, acted = false): InboxGroup {
   if (isDecision(n)) return "needs-you";
   // A skill drafted for a lead to keep is addressed to them and stops nothing: it sits with the mentions.
   if (n.kind === "mention" || n.kind === "search" || n.kind === "skill") return "mentions";
+  if (n.kind === "question" || n.kind === "answer" || n.kind === "followup") return "mentions";
   return "done";
 }
 
@@ -102,7 +105,14 @@ export function matchesFilter(n: Notification, f: InboxFilter, acted = false): b
     case "needs-you":
       return g === "needs-you";
     case "mentions":
-      return n.kind === "mention" || n.kind === "search" || n.kind === "skill";
+      return (
+        n.kind === "mention" ||
+        n.kind === "search" ||
+        n.kind === "skill" ||
+        n.kind === "question" ||
+        n.kind === "answer" ||
+        n.kind === "followup"
+      );
     case "approvals":
       return n.kind === "approval" || n.kind === "plan";
     case "handoffs":

@@ -137,6 +137,8 @@ export class GitHubAdapter {
   }
 
   private schedule(sessionId: string): void {
+    // A private session keeps no comment on a pull request others read.
+    if (this.opts.server.privacy.isPrivate(sessionId)) return;
     const ms = this.opts.coalesceMs ?? 1500;
     if (ms === 0) {
       void this.sync(sessionId);

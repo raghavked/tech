@@ -2,6 +2,7 @@ export * from "./browser.js";
 export * from "./claude.js";
 export * from "./connectors.js";
 export * from "./council.js";
+export * from "./desk.js";
 export * from "./egress.js";
 export * from "./guard.js";
 export * from "./mcp.js";

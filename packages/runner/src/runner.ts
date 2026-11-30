@@ -23,6 +23,7 @@ import {
 } from "@henosis/kernel";
 import type { Actor, ConnectorRef, GuardNote, ToolCall, ToolResult } from "@henosis/protocol";
 import { type ConnectorAccess, connectorsContext, sourcedSummary } from "./connectors.js";
+import { DESK_TOOLS, type DeskAccess } from "./desk.js";
 import { EgressRefused, hostsReachedBefore, type Net } from "./egress.js";
 import { type Firewall, rulesVerdict, screenAction } from "./guard.js";
 import type { Model, ModelRequest, PlanView, TranscriptEntry } from "./model.js";
@@ -52,6 +53,8 @@ export interface RunnerOptions {
    * is present, and what of their earlier results the model may read.
    */
   connectors?: ConnectorAccess | undefined;
+  /** The desk's hook: `knowledge.search` and `person.ask` are offered only with one. */
+  desk?: DeskAccess | undefined;
 }
 
 export type TurnOutcome =
@@ -334,6 +337,7 @@ export class Runner {
         memory: this.opts.memory,
         net: this.netFor(call),
         skills: this.opts.skills,
+        desk: this.opts.desk,
       });
       const result = typeof out === "string" ? { output: out } : out;
       return {
@@ -571,7 +575,8 @@ export class Runner {
       tools: this.tools
         .specs()
         .filter((spec) => s.policy.planFirst || !PLAN_TOOLS.has(spec.name))
-        .filter((spec) => skills.length > 0 || spec.name !== SKILL_READ_TOOL),
+        .filter((spec) => skills.length > 0 || spec.name !== SKILL_READ_TOOL)
+        .filter((spec) => this.opts.desk !== undefined || !DESK_TOOLS.has(spec.name)),
       turn: s.turn,
       newDirectives,
       ...(skills.length > 0 ? { skills } : {}),

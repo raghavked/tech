@@ -23,6 +23,7 @@ import type {
 } from "@henosis/protocol";
 import { MAIN_BRANCH, type ROLE_RANK, reconnectBackoffMs } from "@henosis/protocol";
 import {
+  type DeskAccess,
   type Firewall,
   type MemoryAccess,
   type Model,
@@ -66,6 +67,8 @@ export interface HostOptions {
    * for who is present, and what of the log each reader may be sent.
    */
   connectors?: SessionConnectors | undefined;
+  /** The desk's hook supplied by a ProjectHost (docs/25_desk_and_followups.md). */
+  desk?: DeskAccess | undefined;
   /** Role to give a joining human, by actor id; falls back to first-in-owns. */
   roleFor?: ((actorId: string) => Role | null) | undefined;
   /** A person asked for the handoff brief: the project ledger records the read (`session.briefed`). */
@@ -184,6 +187,7 @@ export class SessionHost {
         firewall: this.opts.firewall,
         skills: this.opts.skills,
         connectors: this.connectors?.access(),
+        desk: this.opts.desk,
       };
       r = new Runner(this.session, branch, this.agent, this.opts.model, this.tools, runnerOpts);
       this.runners.set(branch, r);

@@ -4,6 +4,7 @@ import type { Me } from "../api.js";
 import { copy } from "../copy.js";
 import { type Identity, saveIdentity, slugify } from "../identity.js";
 import { Mark } from "../ui.js";
+import { AskDesk } from "./Desk.js";
 import { FirstRun } from "./FirstRun.js";
 import { SignInPending, SsoSignIn, useAuthInfo } from "./SignIn.js";
 import { SupabaseSignIn } from "./SupabaseSignIn.js";
@@ -47,6 +48,8 @@ export function Home({
           onRetry={onRetry}
           identityStep={<IdentityForm identity={identity} me={me} />}
         />
+        {/* the desk: one agent that looks answers up, asks a person, and follows up */}
+        {identity && <AskDesk identity={identity} me={me} />}
       </div>
     </Shell>
   );

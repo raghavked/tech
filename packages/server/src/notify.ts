@@ -28,7 +28,11 @@ export type NotificationKind =
   | "joined"
   | "search"
   /** A skill drafted from a session, raised to the project's leads (docs/22_skills.md). */
-  | "skill";
+  | "skill"
+  /** The desk (docs/25_desk_and_followups.md): a question for a person, its answer, a reminder. */
+  | "question"
+  | "answer"
+  | "followup";
 
 export interface Notification {
   id: string;

@@ -79,6 +79,8 @@ export interface WorkApiSource {
   /** The store root: where a session's blobs live on disk. */
   root: string;
   project: (projectId: string) => ProjectHost;
+  /** Whether the person asking may read a session (privacy.ts); absent, every session is listed. */
+  reads?: ((sessionId: string) => boolean) | undefined;
 }
 
 /** The most hashes one request names, and the most content one answer carries. */
@@ -112,6 +114,8 @@ export function projectWork(src: WorkApiSource, projectId: string, now = Date.no
   const files: WorkFile[] = [];
   const sessions: WorkSession[] = [];
   for (const [sessionId, sh] of host.hosts) {
+    // What a private session wrote is listed for the people on its list only.
+    if (src.reads && !src.reads(sessionId)) continue;
     const session = sh.session;
     const st = session.state(MAIN_BRANCH);
     const title = st.title || ledger.sessions[sessionId]?.title || sessionId;

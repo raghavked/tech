@@ -9,6 +9,7 @@ import { Shell, type ShellContext } from "../App.js";
 import type { Me, Notification } from "../api.js";
 import { DEFAULT_RATING, moveCursor } from "../approvalsQueue.js";
 import { copy } from "../copy.js";
+import { isDeskCard } from "../desk.js";
 import { EmptyState } from "../empty.js";
 import type { Identity } from "../identity.js";
 import {
@@ -39,6 +40,7 @@ import { navigate, paths } from "../router.js";
 import { controlTakesKey, isTyping, type TargetLike } from "../shortcuts.js";
 import { MiniDial } from "../stream/RatingDial.js";
 import { Avatar, ICONS, Icon, Loader } from "../ui.js";
+import { DeskInbox } from "./Desk.js";
 
 interface Outcome {
   busy: boolean;
@@ -67,7 +69,8 @@ export function Inbox({
   const [scope, setScope] = useState<"unread" | "all">("unread");
   const [cursorId, setCursorId] = useState<string | null>(null);
   const acted = useCallback((n: Notification) => Boolean(outcomes[n.id]?.word), [outcomes]);
-  const items = inbox.items;
+  // A question and a reminder are the desk's cards above the list, not rows in it.
+  const items = useMemo(() => inbox.items.filter((n) => !isDeskCard(n)), [inbox.items]);
   const visible = useMemo(
     () => (scope === "all" ? items : items.filter((n) => !n.read || outcomes[n.id])),
     [items, scope, outcomes],
@@ -191,7 +194,13 @@ export function Inbox({
       ?.scrollIntoView({ block: "nearest" });
   }, [cursor]);
 
-  const lede = ledeOf(items);
+  // What the desk's cards hold (a question, a reminder) counts as something waiting on you.
+  const deskWaiting = inbox.items.filter((n) => isDeskCard(n) && !n.read).length;
+  const listLede = ledeOf(items);
+  const lede =
+    deskWaiting > 0 && !items.some((n) => groupOf(n) === "needs-you")
+      ? { lead: copy.desk.inboxLede(deskWaiting), emphasis: "", rest: "" }
+      : listLede;
   const stand = standOf(items, acted);
   const busy = Object.values(outcomes).some((o) => o.busy);
   return (
@@ -250,6 +259,7 @@ export function Inbox({
           </p>
           {inbox.error && <p className="small danger">{inbox.error}</p>}
         </div>
+        <DeskInbox identity={identity} me={me} />
         <div className="filters" role="tablist" aria-label="Filter">
           {INBOX_FILTERS.map((f) => (
             <button
@@ -288,7 +298,7 @@ export function Inbox({
           {!inbox.loaded && !inbox.error && (
             <Loader kind="shimmer" label={copy.wait.inbox} rows={3} title />
           )}
-          {inbox.loaded && items.length === 0 && (
+          {inbox.loaded && items.length === 0 && deskWaiting === 0 && (
             <EmptyState
               spot="inbox"
               title={copy.inboxPage.emptyTitle}

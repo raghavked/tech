@@ -131,6 +131,8 @@ export interface GlanceSource {
    */
   roleIn: (projectId: string, ownerId: string | null) => Role | null;
   usageDays: UsageDays;
+  /** Whether the person may read a session (privacy.ts); absent, every session counts. */
+  reads?: ((sessionId: string) => boolean) | undefined;
 }
 
 /** Risk classes from the most to the least consequential: the order the top gate is picked in. */
@@ -146,6 +148,8 @@ export function computeGlance(src: GlanceSource, userId: string): GlanceReport {
     const name = (id: string | null) => (id ? (pst.members[id]?.name ?? id) : "someone");
     for (const [sessionId, sh] of host.hosts) {
       if (pst.sessions[sessionId] && !pst.sessions[sessionId]?.open) continue;
+      // A private session the person is not on the list of is not theirs to count or to vote in.
+      if (src.reads && !src.reads(sessionId)) continue;
       const st = sh.session.state();
       agents.open += 1;
       if (st.status === "running") agents.running += 1;
@@ -260,7 +264,8 @@ export function castGlanceVote(
   userId: string,
   input: GlanceVote,
 ): GlanceVoteResult {
-  const sh = src.find(input.projectId, input.sessionId);
+  const sh =
+    src.reads && !src.reads(input.sessionId) ? null : src.find(input.projectId, input.sessionId);
   if (!sh) throw new GlanceVoteError(404, `unknown session ${input.sessionId}`);
   let st = sh.session.state();
   const a = st.approvals[input.approvalId];

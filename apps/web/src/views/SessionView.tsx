@@ -85,6 +85,7 @@ import {
 } from "../work/model.js";
 import { WORK_HOME, type WorkAt, WorkPanel } from "../work/WorkPanel.js";
 import { BranchCompare } from "./BranchCompare.js";
+import { PrivateBadge } from "./Desk.js";
 import { ExportSheet, PaperView, useExportState, usePaper } from "./Export.js";
 import { ReplayScrubber, useReplay } from "./ReplayScrubber.js";
 import { ShareSheet } from "./ShareSheet.js";
@@ -543,6 +544,7 @@ export function SessionView({
               {team.team ? copy.session.teamWith(withNames) : copy.session.solo}
             </span>
           )}
+          {mine?.private && <PrivateBadge title={copy.privacy.privateLine} />}
           <TokenMeter
             usage={s.usage}
             budget={s.policy.tokenBudget}

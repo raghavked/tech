@@ -134,6 +134,18 @@ export interface SaidInput {
 
 /** The actor a council's host-side events are recorded under. */
 export const COUNCIL_HOST_ACTOR = "council";
+/** Who a message of the desk is from: no project and no session, the workspace's own agent. */
+export const DESK_AUTHOR = { projectId: "~desk", sessionId: "desk" } as const;
+/** Whether a message's author is the desk. */
+export function isDeskAuthor(a: { kind: string; projectId?: string; sessionId?: string }): boolean {
+  return (
+    a.kind === "agent" &&
+    a.projectId === DESK_AUTHOR.projectId &&
+    a.sessionId === DESK_AUTHOR.sessionId
+  );
+}
+/** A message that calls the desk: `@desk` or `@the desk`, at a word boundary. */
+export const DESK_MENTION = /(^|[^\p{L}\p{N}_@])@(?:the[ -])?desk(?![\p{L}\p{N}_])/iu;
 
 export interface CreateGroupInput {
   name: string;
@@ -395,6 +407,31 @@ export class Chat {
         sessionId,
         text: t,
         turn,
+        at: this.now(),
+      },
+    });
+  }
+
+  /**
+   * The desk answers in a group (docs/25_desk_and_followups.md). The desk is the workspace's
+   * own agent, a member of no group and reachable from every one, so its words are recorded as
+   * an agent's reply under the reserved author `DESK_AUTHOR`.
+   */
+  deskReply(groupId: string, inReplyTo: string, text: string): ChatEvent {
+    this.group(groupId);
+    const t = text.trim().slice(0, 1200);
+    if (!t) throw new KernelError("invalid", "nothing to say");
+    const messageId = shortId("msg", groupId, DESK_AUTHOR.sessionId, this.current.seq + 1, t);
+    return this.emit(DESK_AUTHOR.sessionId, {
+      kind: "message.agent.replied",
+      payload: {
+        groupId,
+        messageId,
+        inReplyTo,
+        projectId: DESK_AUTHOR.projectId,
+        sessionId: DESK_AUTHOR.sessionId,
+        text: t,
+        turn: 0,
         at: this.now(),
       },
     });

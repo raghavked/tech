@@ -39,6 +39,7 @@ import {
 } from "../api.js";
 import { wsUrl } from "../client.js";
 import { copy } from "../copy.js";
+import { deskApi } from "../desk.js";
 import { EmptyState } from "../empty.js";
 import type { Identity } from "../identity.js";
 import { createSession, ProjectClient } from "../projectClient.js";
@@ -62,6 +63,7 @@ import {
 } from "../ui.js";
 import { focusSoon } from "../useShortcuts.js";
 import { ProjectWork } from "../work/ProjectWork.js";
+import { PrivateBadge, PrivateChoice } from "./Desk.js";
 import { PolicyFields, policyOf } from "./FirstRun.js";
 import { InviteRow } from "./ShareSheet.js";
 
@@ -276,16 +278,25 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                 <NewSessionRow
                   open={newOpen}
                   onOpen={setNewOpen}
-                  onCreate={(id, title, policy) => {
-                    // A socket of its own that waits for the server's answer, so the session exists
-                    // with its policy before the page opens it, even while this socket re-dials.
-                    createSession(wsUrl(), {
-                      projectId,
-                      userId: identity.userId,
-                      sessionId: id,
-                      title,
-                      policy,
-                    }).finally(() => navigate(paths.session(projectId, id, title)));
+                  onCreate={(id, title, policy, priv) => {
+                    // A private session is private before it exists: the id is put on its
+                    // maker's list first, and nothing is made if that did not hold.
+                    const first = priv
+                      ? deskApi.setPrivacy(identity.userId, projectId, id, { private: true })
+                      : Promise.resolve(null);
+                    first
+                      .then(() =>
+                        // A socket of its own that waits for the server's answer, so the session exists
+                        // with its policy before the page opens it, even while this socket re-dials.
+                        createSession(wsUrl(), {
+                          projectId,
+                          userId: identity.userId,
+                          sessionId: id,
+                          title,
+                          policy,
+                        }).finally(() => navigate(paths.session(projectId, id, title))),
+                      )
+                      .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
                   }}
                 />
               </div>
@@ -509,19 +520,23 @@ function BoardRow({
   const [crewName, setCrewName] = useState("");
   const online = (row?.people ?? []).filter((p) => p.online);
   const others = online.filter((p) => p.id !== s.ownerId).map((p) => p.name);
-  const doing = row ? doingOf(row) : null;
+  const doing = row && !row.hidden ? doingOf(row) : null;
   const title = s.title || s.sessionId;
-  const href = paths.session(projectId, s.sessionId);
+  // A private session a lead is not on the list of: it exists and spends, and opens for nobody else.
+  const hidden = row?.hidden === true;
+  const href = hidden ? undefined : paths.session(projectId, s.sessionId);
   // The one verb the row waits for; nothing on a running row.
-  const verb: { label: string; href: string } | null = !s.open
-    ? { label: copy.project.replay, href }
-    : s.report?.plan?.status === "proposed"
-      ? { label: copy.project.rate, href }
-      : held && lead
-        ? { label: copy.project.pickForLead, href: "#contentions" }
-        : status === "awaiting_approval" || pending > 0
-          ? { label: copy.team.approve, href }
-          : null;
+  const verb: { label: string; href: string } | null = !href
+    ? null
+    : !s.open
+      ? { label: copy.project.replay, href }
+      : s.report?.plan?.status === "proposed"
+        ? { label: copy.project.rate, href }
+        : held && lead
+          ? { label: copy.project.pickForLead, href: "#contentions" }
+          : status === "awaiting_approval" || pending > 0
+            ? { label: copy.team.approve, href }
+            : null;
   // A proposed plan holds the session until people rate it: the row says so, not "Idle".
   const rating =
     s.open && s.report?.plan?.status === "proposed" && (status === "idle" || status === "paused");
@@ -535,12 +550,14 @@ function BoardRow({
         <span className="t serif">
           {title}
           {row && <TeamPill row={row} />}
+          {row?.private && <PrivateBadge />}
         </span>
         <span className="s">
           <span className="owner">
             {nameOf(s.ownerId)}
             {others.length ? copy.project.withOthers(others) : ""}
           </span>
+          {hidden && ` · ${copy.privacy.leadSees}`}
           {doing ? (
             <>
               {" · "}
@@ -992,12 +1009,13 @@ function NewSessionRow({
 }: {
   open: boolean;
   onOpen: (open: boolean) => void;
-  onCreate: (id: string, title: string, policy: SessionPolicyPatch) => void;
+  onCreate: (id: string, title: string, policy: SessionPolicyPatch, priv: boolean) => void;
 }) {
   const [id, setId] = useState(`s-${Date.now().toString(36)}`);
   const [title, setTitle] = useState("");
   const [planFirst, setPlanFirst] = useState(true);
   const [budget, setBudget] = useState("");
+  const [priv, setPriv] = useState(false);
   if (!open)
     return (
       <button
@@ -1021,7 +1039,7 @@ function NewSessionRow({
       onSubmit={(e) => {
         e.preventDefault();
         if (!id.trim()) return;
-        onCreate(id.trim(), title.trim() || id.trim(), policyOf(planFirst, budget));
+        onCreate(id.trim(), title.trim() || id.trim(), policyOf(planFirst, budget), priv);
       }}
     >
       <input
@@ -1048,6 +1066,7 @@ function NewSessionRow({
         onBudget={setBudget}
         idPrefix="project"
       />
+      <PrivateChoice checked={priv} onChange={setPriv} />
     </form>
   );
 }

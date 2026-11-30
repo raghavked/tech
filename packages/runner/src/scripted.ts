@@ -602,9 +602,63 @@ function clip(text: string, max: number): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/** The scope the desk delivers a person's answer under (the server steers with it). */
+export const ANSWER_SCOPE = "answer";
+
+/** A goal of the shape "Ask Bo: which region do we deploy to?": who to ask, and what. */
+export function askGoal(goal: string): { to: string; question: string } | null {
+  const m = goal.match(
+    /^\s*ask\s+@?([\p{L}\p{N}_.'-]+(?:\s[\p{L}\p{N}_.'-]+)?)\s*[:,]\s*(\S.*)$/isu,
+  );
+  return m ? { to: (m[1] as string).trim(), question: (m[2] as string).trim() } : null;
+}
+
+/**
+ * A goal that asks a named person something: the question goes out once with `person.ask`,
+ * the turn ends, and the person's answer (a steer in the answer scope) completes it. Null when
+ * the goal is not of that shape or the session has no desk.
+ */
+function askDecision(req: ModelRequest): Decision | null {
+  const want = askGoal(req.intent.goal?.text ?? "");
+  if (!want || !req.tools.some((t) => t.name === "person.ask")) return null;
+  const answer = req.intent.steers[ANSWER_SCOPE]?.text;
+  if (answer) return { text: `Done: ${answer}`, toolCalls: [], done: true };
+  const mark = `question ${hashValue(want).slice(0, 8)}`;
+  for (const e of req.transcript)
+    if (e.role === "tool")
+      for (const r of e.results) {
+        if (!r.ok) return { text: r.output, toolCalls: [], done: false, stopped: true };
+        // Memory already held the answer: nothing to wait for.
+        if (/already answered/.test(r.output))
+          return { text: `Done: ${r.output}`, toolCalls: [], done: true };
+        // The turn rests here: the answer arrives as a steer and starts the next one.
+        return {
+          text: `Waiting for ${want.to}'s answer. ${r.output} (${mark})`,
+          toolCalls: [],
+          done: false,
+          stopped: true,
+        };
+      }
+  if (req.history.some((h) => h.includes(mark)))
+    return {
+      text: `Still waiting for ${want.to}'s answer (${mark}).`,
+      toolCalls: [],
+      done: false,
+      stopped: true,
+    };
+  return {
+    text: `The record may not hold this. Asking ${want.to}.`,
+    toolCalls: [{ id: `t${req.turn}_ask`, name: "person.ask", args: { ...want }, risk: "read" }],
+    done: false,
+  };
+}
+
 function decide(req: ModelRequest): Decision {
   if (req.guard) return guardDecision(req.guard);
   if (req.council) return councilDecision(req.council);
+  // A goal that asks a named person something goes to that person through the desk.
+  const ask = askDecision(req);
+  if (ask) return ask;
   const intentKey = hashValue({
     goal: req.intent.goal?.text ?? null,
     steers: req.intent.steers,

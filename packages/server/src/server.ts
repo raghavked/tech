@@ -14,6 +14,7 @@ import {
   type ChatServerMessage,
   councilLabel,
   councilsOf,
+  DESK_MENTION,
   type Group,
   isMember as isGroupMember,
   memberName,
@@ -59,6 +60,8 @@ import { ChatHost, type ChatSubscriber } from "./chatHost.js";
 import { ConnectorRegistry } from "./connectors.js";
 import { handleConnectorsApi } from "./connectorsApi.js";
 import { CouncilHost, plainStepText } from "./councilHost.js";
+import { Desk, deskMessage, SWEEP_INTERVAL_MS } from "./desk.js";
+import { handleDeskApi } from "./deskApi.js";
 import { assertEndpoint, guardedFetch, type Resolver } from "./endpoints.js";
 import { EXPORT_PATH, exportHeaders, exportSessionMarkdown } from "./export.js";
 import {
@@ -80,6 +83,7 @@ import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
+import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privacy.js";
 import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
 import { handleProvidersApi, providerCalls } from "./providersApi.js";
 import { schemaSentence } from "./schemaSentence.js";
@@ -88,12 +92,13 @@ import {
   SAVED_SEARCH_PATH,
   SavedSearches,
   SEARCH_PATH,
+  type SearchSource,
   search,
   searchQueryOf,
 } from "./search.js";
 import { SkillWatcher, type WatchedSession } from "./skillCapture.js";
 import { type Skill, SkillRegistry } from "./skills.js";
-import { handleSkillsApi } from "./skillsApi.js";
+import { handleSkillsApi, skillStanding } from "./skillsApi.js";
 import {
   FileStore,
   type LiveStore,
@@ -244,6 +249,8 @@ export const USER_HEADER = "x-henosis-user";
 
 /** What a socket is told when its person was taken out of the workspace it was reading. */
 const NO_LONGER_IN = "unauthorized: you are no longer in this workspace";
+/** What a socket is told when the session it was reading was made private without it. */
+const NOW_PRIVATE = "This session is private now, and you are not on its list.";
 /** The token ceiling of a council in a workspace on its own key, when the convener named none. */
 export const DEFAULT_KEYED_COUNCIL_BUDGET = 400_000;
 /** How many councils one person may have open at once in a workspace of the hosted service. */
@@ -254,6 +261,8 @@ interface Connection {
   userId(): string | null;
   /** Drop everything the socket holds of an organisation and say why. */
   dropOrg(orgId: string, why: string): void;
+  /** A session's list changed: a socket whose person is no longer on it lets go of the session. */
+  dropSession(sessionId: string): void;
 }
 
 type AnyClientMessage = ClientMessage | ProjectClientMessage | ChatClientMessage;
@@ -309,6 +318,11 @@ export class HenosisServer {
   /** Team skills (docs/22_skills.md): each workspace's library, and the watcher that drafts from sessions. */
   readonly skills: SkillRegistry;
   readonly skillWatcher: SkillWatcher;
+  /** Private sessions: who may read which (privacy.ts). */
+  readonly privacy: SessionPrivacy;
+  /** The desk: the workspace's own agent, its questions and its follow-ups (desk.ts). */
+  readonly desk: Desk;
+  private deskTimer: NodeJS.Timeout | null = null;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
   private readonly pendingReplies = new Map<string, PendingReply[]>();
@@ -352,6 +366,37 @@ export class HenosisServer {
       modelFor: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
       onDrafted: (w, skill) => this.raiseSkill(w, skill),
       ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
+      log: opts.log,
+    });
+    this.privacy = new SessionPrivacy(this.store);
+    this.desk = new Desk({
+      store: this.store,
+      privacy: this.privacy,
+      projects: this.projects,
+      projectsOf: (orgId) =>
+        this.orgs.orgs.orgs
+          .find((o) => o.id === orgId)
+          ?.teams.flatMap((t) =>
+            t.projects.map((pr) => ({ projectId: pr.id, teamId: t.id, name: pr.name })),
+          ) ?? [],
+      project: (projectId) => this.project(projectId),
+      chat: (orgId) => this.chat(orgId),
+      memory: (orgId) => this.memory(orgId),
+      skills: (orgId) => this.skills.list(orgId),
+      searchSource: (orgId, viewer, view) => this.searchSource(orgId, viewer, view),
+      // The answer is written by a model only on the workspace's own key; otherwise assembled.
+      model: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
+      people: (orgId) => this.peopleOf(orgId),
+      nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+      leadsOf: (orgId, projectId) => this.leadsOf(orgId, projectId),
+      sight: (userId, sessionId) => this.sight(userId, sessionId),
+      notify: (userId, input) => {
+        // On a server of workspaces a person taken out of the workspace is told nothing more.
+        if (!NOT_A_PERSON.test(userId)) this.notifier.notify(userId, input);
+      },
+      settle: (tags) => this.notifier.settle(tags),
+      orgIds: () => this.orgs.orgs.orgs.map((o) => o.id),
+      onUsage: (userId, usage) => this.usageDays.record(userId, usage),
       log: opts.log,
     });
     this.orgs.tenancy = opts.tenancy ?? "shared";
@@ -432,6 +477,141 @@ export class HenosisServer {
     return null;
   }
 
+  // ---- private sessions and the desk -------------------------------------------------------
+
+  /**
+   * How much of a session a person may read (privacy.ts): all of an open one; of a private one
+   * all for its owner and the people it names, existence and spend for a lead of its project,
+   * nothing for anyone else.
+   */
+  sight(userId: string | null, sessionId: string): Sight {
+    const r = this.privacy.record(sessionId);
+    if (!r || this.privacy.reads(userId, sessionId)) return "all";
+    return userId && this.leadsProject(userId, r.projectId) ? "spend" : "none";
+  }
+
+  /** A lead or admin of a project, as identity says now (and, on a one-org server, as its ledger remembers). */
+  private leadsProject(userId: string, projectId: string): boolean {
+    const ref = this.orgs.project(projectId);
+    if (!ref) return false;
+    if (this.isLead(userId, ref.orgId, { projectId, teamId: ref.teamId })) return true;
+    return (
+      !this.orgs.strict &&
+      (this.projects.get(projectId)?.project.rankOf(userId) ?? 0) >= PROJECT_RANK.lead
+    );
+  }
+
+  /** The people of a workspace: who a question can go to, who a session can be shared with. */
+  private peopleOf(orgId: string): { id: string; name: string }[] {
+    const dir = this.chatDirectory(orgId);
+    const people = new Map<string, { id: string; name: string }>();
+    const add = (id: string, name?: string) => {
+      if (people.has(id) || NOT_A_PERSON.test(id)) return;
+      const p = dir.person(id);
+      if (p) people.set(id, { id, name: name ?? p.name });
+    };
+    for (const m of this.orgs.members(orgId)) add(m.id, m.name);
+    for (const u of this.orgs.users.values()) add(u.id, u.name);
+    for (const [id] of this.names) add(id);
+    for (const [projectId, host] of this.projects)
+      if (this.orgs.project(projectId)?.orgId === orgId)
+        for (const m of Object.values(host.state().members)) add(m.userId, m.name);
+    return [...people.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The leads of a project (with null, of the workspace): the project's own first, then the admins. */
+  private leadsOf(orgId: string, projectId: string | null): string[] {
+    const people = this.peopleOf(orgId).map((p) => p.id);
+    const ofProject = projectId ? people.filter((id) => this.leadsProject(id, projectId)) : [];
+    const admins = people.filter((id) => this.isLead(id, orgId, {}));
+    // The project's own leads before the people who lead everything.
+    const own = ofProject.filter((id) => !admins.includes(id));
+    return [...new Set([...own, ...ofProject, ...admins])];
+  }
+
+  /**
+   * A search source for one workspace as one person may read it (search.ts). `own`: the person's
+   * whole view, their private memory included (the desk on the home page). `shared`: only what
+   * every person of the workspace's sessions may read (a session agent's search). A group id:
+   * what everyone in that group may read (the desk answering in the group). Absent: the search
+   * page, as it always was, less the private sessions the person is not on the list of.
+   */
+  private searchSource(
+    orgId: string | null,
+    viewer: string | null,
+    view?: "own" | "shared" | { groupId: string },
+  ): SearchSource {
+    const narrow = view === "shared" || typeof view === "object";
+    return {
+      root: this.opts.root,
+      projects: this.projects,
+      orgs: this.orgs,
+      chats: this.chats,
+      memory: (o) => this.memory(o),
+      // On a server of workspaces a learned name is a person of the searched workspace
+      // or nobody: names are learned from every session of every workspace.
+      names: this.orgs.strict
+        ? new Map([...this.names].filter(([id]) => orgId && this.orgs.isMember(id, orgId)))
+        : this.names,
+      // What was said in a group is found by the group's own people.
+      readsGroup: (group) =>
+        typeof view === "object"
+          ? group.id === view.groupId
+          : view !== "shared" && Boolean(viewer) && isGroupMember(group, viewer as string),
+      // A private session is found by the people on its list, and by nobody through a place
+      // that others read.
+      readsSession: (sessionId) =>
+        narrow ? !this.privacy.isPrivate(sessionId) : this.privacy.reads(viewer, sessionId),
+      ...(view === "own" ? { reader: viewer } : {}),
+      // What a personal connector returned is found only by the people who have it, and by
+      // nobody through a place that others read.
+      sessionEvents: (org, events) => this.connectors.viewFor(org, narrow ? null : viewer)(events),
+    };
+  }
+
+  /** A session's list changed: the ledgers, the sockets and the inboxes that showed it follow. */
+  private onPrivacy(projectId: string, sessionId: string): void {
+    for (const c of this.connections) c.dropSession(sessionId);
+    const host = this.projects.get(projectId);
+    host?.resend();
+    const st = host?.hosts.get(sessionId)?.session.state();
+    const link = `henosis://p/${projectId}/s/${sessionId}`;
+    for (const p of Object.values(st?.participants ?? {}))
+      if (p.actor.kind === "human" && !this.privacy.reads(p.actor.id, sessionId))
+        this.notifier.drop(p.actor.id, (n) => n.link === link);
+  }
+
+  /** The desk was mentioned in a group: it answers there, from what the whole group may read. */
+  private askDeskInChat(host: ChatHost, group: Group, e: ChatEvent, authorName: string): void {
+    if (e.kind !== "message.posted") return;
+    const messageId = e.payload.messageId;
+    const question = e.payload.text.replace(DESK_MENTION, "$1").trim();
+    const say = (text: string) => {
+      try {
+        host.chat.deskReply(group.id, messageId, text);
+      } catch (err) {
+        this.opts.log?.(
+          `desk: reply in ${group.id} dropped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    };
+    if (!question) {
+      say("Ask me a question after my name and I will look it up.");
+      return;
+    }
+    void this.desk
+      .ask(host.orgId, { userId: e.actor, name: authorName }, question, {
+        kind: "chat",
+        groupId: group.id,
+        messageId,
+      })
+      .then((answer) => say(deskMessage(answer)))
+      .catch((err: unknown) => {
+        this.opts.log?.(`desk: ${err instanceof Error ? err.message : String(err)}`);
+        say("I could not look that up just now. Ask me again in a moment.");
+      });
+  }
+
   /**
    * The glance for a person: what needs them, the top gate, the agents running and the
    * tokens today, over the projects identity gives them (every project for an unknown user,
@@ -487,6 +667,7 @@ export class HenosisServer {
         return ref ? this.orgs.sessionRole(userId, ref, ownerId) : null;
       },
       usageDays: this.usageDays,
+      reads: (sessionId) => this.privacy.reads(userId, sessionId),
     };
   }
 
@@ -523,6 +704,11 @@ export class HenosisServer {
       skills: (sessionId: string) => this.skills.accessFor(ref.orgId, projectId, sessionId),
       // The connectors of the workspace this project is in, and of no other.
       connectors: () => this.connectors.forSession(ref.orgId),
+      // Private sessions: what each person may read of the ledger, and what an agent is told.
+      sight: (userId: string | null, sessionId: string) => this.sight(userId, sessionId),
+      isPrivate: (sessionId: string) => this.privacy.isPrivate(sessionId),
+      // The desk: the record an agent may look an answer up in, and a named person to ask.
+      desk: (sessionId: string) => this.desk.accessFor(ref.orgId, projectId, sessionId),
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
@@ -548,6 +734,9 @@ export class HenosisServer {
               !this.orgs.strict ||
               this.orgs.isMember(pp.actor.id, ref.orgId),
           )
+          // A person who joined before the session went private and is not on its list hears
+          // nothing more of it.
+          .filter((pp) => pp.actor.kind !== "human" || this.privacy.reads(pp.actor.id, sessionId))
           .map((pp) => ({
             id: pp.actor.id,
             name: pp.actor.name,
@@ -564,7 +753,8 @@ export class HenosisServer {
           title: st.title,
           ownerId: st.ownerId,
           projectName: host.state().name || ref.name,
-          titleOf: (id) => host.state().sessions[id]?.title ?? null,
+          titleOf: (id) =>
+            this.privacy.isPrivate(id) ? null : (host.state().sessions[id]?.title ?? null),
           denied,
         });
         if (e.kind === "agent.model.completed" && e.payload.usage)
@@ -576,7 +766,9 @@ export class HenosisServer {
             {
               projectId,
               sessionId,
-              sessionTitle: st.title || sessionId,
+              sessionTitle: this.privacy.isPrivate(sessionId)
+                ? PRIVATE_TITLE
+                : st.title || sessionId,
               who: st.ownerId,
               whoName: st.ownerId
                 ? (this.orgs.user(st.ownerId)?.name ?? this.names.get(st.ownerId) ?? null)
@@ -589,11 +781,37 @@ export class HenosisServer {
         this.answerMentions(sessionId, e);
         this.matchSavedSearches(projectId, sessionId, st.title || sessionId, e);
         this.notifier.settle(settledTags(st, e));
-        // Team skills: a correction that ended well is drafted once the session rests.
-        this.skillWatcher.onSessionEvent(
-          { orgId: ref.orgId, projectId, sessionId, session: sh.session },
-          e,
-        );
+        // The desk's follow-ups: a thing that starts to wait is clocked from now, and a
+        // reminder of a thing that was decided goes read with it.
+        if (e.branch === MAIN_BRANCH) {
+          if (
+            e.kind === "approval.requested" ||
+            e.kind === "plan.proposed" ||
+            e.kind === "agent.turn.ended"
+          )
+            this.desk.noteWaiting(ref.orgId);
+          this.notifier.settle(
+            settledTags(st, e).flatMap((tag) => {
+              const [kind, id = ""] = tag.split(":");
+              // The desk clocks an approval by its call (desk.ts `waiting`), a plan by its id.
+              const key =
+                kind === "approval" ? st.approvals[id]?.call.id : kind === "plan" ? id : null;
+              return key
+                ? [
+                    `followup:${kind}:${sessionId}:${key}`,
+                    `followup:${kind}:${sessionId}:${key}:lead`,
+                  ]
+                : [];
+            }),
+          );
+        }
+        // Team skills: a correction that ended well is drafted once the session rests. A
+        // private session teaches the team nothing: what is in it stays in it.
+        if (!this.privacy.isPrivate(sessionId))
+          this.skillWatcher.onSessionEvent(
+            { orgId: ref.orgId, projectId, sessionId, session: sh.session },
+            e,
+          );
       });
     });
     return p;
@@ -822,6 +1040,7 @@ export class HenosisServer {
       orgId: ref?.orgId ?? "default",
       link: `henosis://p/${projectId}/s/${sessionId}`,
       ref: e.id,
+      sessionId,
     });
   }
 
@@ -837,12 +1056,15 @@ export class HenosisServer {
       ref: string;
       /** A group's message: only the group's own people are told. */
       group?: Group;
+      /** A session's message: a private session is heard by the people on its list. */
+      sessionId?: string;
     },
   ): void {
     // A kept search hears only what its keeper may read at this moment: on a server of
     // workspaces, text said in a workspace they are in now; in a group, only as its member.
     const hears = (userId: string): boolean => {
       if (this.orgs.strict && !this.orgs.isMember(userId, meta.orgId)) return false;
+      if (meta.sessionId && !this.privacy.reads(userId, meta.sessionId)) return false;
       return meta.group ? isGroupMember(meta.group, userId) : true;
     };
     for (const s of this.searches.matching(text, meta, hears))
@@ -875,6 +1097,8 @@ export class HenosisServer {
       ref: e.payload.messageId,
       group,
     });
+    // The desk is in no group and answers in every one (docs/25_desk_and_followups.md).
+    if (DESK_MENTION.test(e.payload.text) && me) this.askDeskInChat(host, group, e, authorName);
     for (const mention of e.payload.mentions) {
       const member = memberOfMention(group, mention);
       if (!member) continue;
@@ -893,6 +1117,13 @@ export class HenosisServer {
         continue;
       }
       try {
+        // A private session's agent hears only the people on its list.
+        if (!this.privacy.reads(author, member.sessionId)) {
+          this.opts.log?.(
+            `chat: ${author} is not on ${member.sessionId}'s list; mention not relayed`,
+          );
+          continue;
+        }
         const ph = this.project(member.projectId);
         const sh = ph.hosts.get(member.sessionId) ?? ph.session(member.sessionId);
         const st = sh.session.state();
@@ -994,7 +1225,7 @@ export class HenosisServer {
   }
 
   /** People and live agents a group can be made of, for the web app's pickers. */
-  private chatDirectoryListing(orgId: string) {
+  private chatDirectoryListing(orgId: string, viewer: string | null = null) {
     const org = this.orgs.orgs.orgs.find((o) => o.id === orgId);
     if (!org) throw new KernelError("not_found", `unknown organisation ${orgId}`);
     const dir = this.chatDirectory(orgId);
@@ -1029,6 +1260,8 @@ export class HenosisServer {
         }
         for (const s of Object.values(ph.state().sessions)) {
           if (!s.open) continue;
+          // A private session's agent is offered to the people on its list only.
+          if (!this.privacy.reads(viewer, s.sessionId)) continue;
           const live = ph.hosts.get(s.sessionId)?.session.state() ?? null;
           agents.push({
             projectId: pr.id,
@@ -1275,6 +1508,8 @@ export class HenosisServer {
           this.orgs.reload();
         if (changed.includes("keys")) this.vault.reload();
         if (changed.includes("skills")) this.skills.reload();
+        if (changed.includes("privacy")) this.privacy.reload();
+        if (changed.includes("desk")) this.desk.reload();
       })
       .catch((err: unknown) => {
         this.opts.log?.(
@@ -1336,6 +1571,7 @@ export class HenosisServer {
     const org =
       part(/^\/api\/agents\/([^/]+)$/) ??
       part(/^\/api\/memory\/([^/]+)/) ??
+      part(/^\/api\/desk\/([^/]+)/) ??
       part(/^\/api\/chat\/([^/]+)/);
     if (org) return org;
     const project = part(/^\/api\/projects\/([^/]+)/);
@@ -1382,6 +1618,12 @@ export class HenosisServer {
     wss.on("connection", (ws, req) => this.connection(ws, req));
     this.http = http;
     this.wss = wss;
+    // The desk's watcher: a timer while this process lives. Where no timer survives between
+    // requests (a hosted function) the sweep also runs on a request, at most once per interval.
+    if (!this.deskTimer) {
+      this.deskTimer = setInterval(() => this.sweepDesk(), SWEEP_INTERVAL_MS);
+      this.deskTimer.unref();
+    }
     return wss;
   }
 
@@ -1402,8 +1644,20 @@ export class HenosisServer {
     });
   }
 
+  /** One look of the desk's watcher; never lets a failure reach the request that triggered it. */
+  private sweepDesk(): void {
+    if (this.closed) return;
+    try {
+      this.desk.sweep();
+    } catch (err) {
+      this.opts.log?.(`desk: sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
+    if (this.deskTimer) clearInterval(this.deskTimer);
+    this.deskTimer = null;
     for (const t of this.memoryTimers.values()) clearTimeout(t);
     this.memoryTimers.clear();
     this.skillWatcher.close();
@@ -1485,6 +1739,7 @@ export class HenosisServer {
         if (req.method !== "GET" && !this.writes.take(who?.userId ?? "anonymous"))
           return json(429, { error: "Too many requests. Wait a moment and try again." });
         await this.freshen(fresh);
+        this.sweepDesk();
         if (who?.verified) this.orgs.resolve(who);
         if (who && !url.searchParams.get("user")) url.searchParams.set("user", who.userId);
         return this.route(req, res, url, who);
@@ -1543,7 +1798,7 @@ export class HenosisServer {
           ok: true,
           ...this.describe(),
           // A server of workspaces tells a stranger nothing of what it holds.
-          sessions: strict ? [] : this.sessions(),
+          sessions: strict ? [] : this.sessions().filter((id) => !this.privacy.isPrivate(id)),
           projects: strict ? [] : [...this.projects.keys()],
         });
       if (strict) {
@@ -1562,6 +1817,18 @@ export class HenosisServer {
           url.searchParams.set("org", asked && mine.includes(asked) ? asked : (mine[0] ?? "~"));
         }
       }
+      // A private session (privacy.ts): every route under a session answers the people on its
+      // list, and anyone else as a session that does not exist.
+      const viewer = url.searchParams.get("user");
+      const see = (sessionId: string) => this.sight(viewer, sessionId);
+      const underSession =
+        url.pathname.match(/^\/api\/projects\/[^/]+\/sessions\/([^/]+)\//) ??
+        url.pathname.match(/^\/api\/sessions\/([^/]+)\//);
+      if (
+        underSession &&
+        !this.privacy.reads(viewer, decodeURIComponent(underSession[1] as string))
+      )
+        return json(404, { error: "not found" });
       if (url.pathname === "/api/me") {
         const userId = url.searchParams.get("user");
         const user = this.orgs.user(userId);
@@ -1591,7 +1858,9 @@ export class HenosisServer {
               const projectId = this.sessionHome(sessionId);
               const ref = projectId ? this.orgs.project(projectId) : null;
               if (!projectId || !ref) return null;
-              const title = this.projects.get(projectId)?.state().sessions[sessionId]?.title;
+              const title = this.privacy.isPrivate(sessionId)
+                ? PRIVATE_TITLE
+                : this.projects.get(projectId)?.state().sessions[sessionId]?.title;
               return { orgId: ref.orgId, projectId, title: title || sessionId };
             },
             nameOf: (id) => this.names.get(id) ?? null,
@@ -1647,6 +1916,61 @@ export class HenosisServer {
         )
       )
         return true;
+      // The desk, its questions and follow-ups, and a session's privacy (deskApi.ts).
+      if (
+        handleDeskApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            desk: this.desk,
+            privacy: this.privacy,
+            nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+            leads: (orgId, userId) => {
+              const standing = skillStanding(
+                {
+                  orgs: this.orgs,
+                  ledgerLead: (o, u) =>
+                    [...this.projects.values()].some(
+                      (p) =>
+                        this.orgs.project(p.projectId)?.orgId === o &&
+                        p.project.rankOf(u) >= PROJECT_RANK.lead,
+                    ),
+                },
+                userId,
+                orgId,
+              );
+              return standing === "admin" || standing === "lead";
+            },
+            inProject: (userId, projectId) => {
+              const ref = this.orgs.project(projectId);
+              return Boolean(ref) && this.orgs.canSee(userId, (ref as { orgId: string }).orgId);
+            },
+            ownerOf: (projectId, sessionId) => {
+              const home = this.sessionHome(sessionId);
+              if (!home) return undefined;
+              if (home !== projectId) return null;
+              const ph = this.project(projectId);
+              return (
+                ph.hosts.get(sessionId)?.session.state().ownerId ??
+                ph.state().sessions[sessionId]?.ownerId ??
+                null
+              );
+            },
+            peopleOf: (projectId) => {
+              const ref = this.orgs.project(projectId);
+              return ref ? this.peopleOf(ref.orgId) : [];
+            },
+            onPrivacy: (projectId, sessionId) => this.onPrivacy(projectId, sessionId),
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
       // The model providers a workspace connects its own keys for (providersApi.ts).
       if (
         handleProvidersApi(
@@ -1693,7 +2017,8 @@ export class HenosisServer {
                   this.orgs.project(p.projectId)?.orgId === orgId &&
                   p.project.rankOf(userId) >= PROJECT_RANK.lead,
               ),
-            sessionOf: (orgId, sessionId) => this.sessionInOrg(orgId, sessionId),
+            sessionOf: (orgId, sessionId) =>
+              this.privacy.reads(viewer, sessionId) ? this.sessionInOrg(orgId, sessionId) : null,
             settled: (skill) => this.notifier.settle([`skill:${skill.id}`]),
             fresh: () => this.freshen(true),
             log: this.opts.log,
@@ -1758,15 +2083,20 @@ export class HenosisServer {
       if (url.pathname === USAGE_PATH)
         return json(
           200,
-          computeUsage(
-            {
-              root: this.opts.root,
-              store: this.store,
-              projects: this.projects,
-              chats: this.chats,
-              orgs: this.orgs,
-            },
-            usageQueryOf(url.searchParams),
+          // A private session's spend is the workspace's money: counted for everyone, listed
+          // without its title for a lead, and not listed for anyone else off its list.
+          redactUsage(
+            computeUsage(
+              {
+                root: this.opts.root,
+                store: this.store,
+                projects: this.projects,
+                chats: this.chats,
+                orgs: this.orgs,
+              },
+              usageQueryOf(url.searchParams),
+            ),
+            see,
           ),
         );
       if (url.pathname === "/api/integrations") return json(200, { ...this.integrations });
@@ -1801,30 +2131,8 @@ export class HenosisServer {
       }
       // search: one query over sessions, messages, memory, people and agents (search.ts).
       if (url.pathname === SEARCH_PATH) {
-        const viewer = url.searchParams.get("user");
         const org = url.searchParams.get("org");
-        return json(
-          200,
-          search(
-            {
-              root: this.opts.root,
-              projects: this.projects,
-              orgs: this.orgs,
-              chats: this.chats,
-              memory: (o) => this.memory(o),
-              // On a server of workspaces a learned name is a person of the searched workspace
-              // or nobody: names are learned from every session of every workspace.
-              names: strict
-                ? new Map([...this.names].filter(([id]) => org && this.orgs.isMember(id, org)))
-                : this.names,
-              // What was said in a group is found by the group's own people.
-              readsGroup: (group) => Boolean(viewer) && isGroupMember(group, viewer as string),
-              // What a session's agent said is found as the person asking may read it.
-              sessionEvents: (orgId, events) => this.connectors.viewFor(orgId, viewer)(events),
-            },
-            searchQueryOf(url.searchParams),
-          ),
-        );
+        return json(200, search(this.searchSource(org, viewer), searchQueryOf(url.searchParams)));
       }
       // "Keep this search": a person's saved queries; a new match becomes a notification.
       const ss = url.pathname.match(SAVED_SEARCH_PATH);
@@ -2047,7 +2355,7 @@ export class HenosisServer {
       if (cm) {
         const orgId = decodeURIComponent(cm[1] as string);
         const host = this.chat(orgId);
-        if (cm[2] === "directory") return json(200, this.chatDirectoryListing(orgId));
+        if (cm[2] === "directory") return json(200, this.chatDirectoryListing(orgId, viewer));
         if (cm[2] === "unread") {
           const user = url.searchParams.get("user") ?? "";
           const st = host.state();
@@ -2082,24 +2390,40 @@ export class HenosisServer {
       // Branch compare and file read (branchApi.ts) sit under /api/projects/:p/sessions/:s/.
       if (handleBranchApi(url, (id) => this.project(id), json)) return true;
       // The Work panel's file contents and a project's produced work (workApi.ts), same prefix.
-      if (handleWorkApi(url, { root: this.opts.root, project: (id) => this.project(id) }, json))
+      if (
+        handleWorkApi(
+          url,
+          {
+            root: this.opts.root,
+            project: (id) => this.project(id),
+            reads: (sessionId) => this.privacy.reads(viewer, sessionId),
+          },
+          json,
+        )
+      )
         return true;
       const m = url.pathname.match(
         /^\/api\/projects\/([^/]+)(?:\/(sessions|brief|state|policy))?$/,
       );
       if (m) {
         const p = this.project(m[1] as string);
-        if (m[2] === "brief") return json(200, { markdown: p.brief() });
+        // The ledger as this person may read it: a private session is a redacted row for a
+        // lead and absent for anyone else off its list.
+        if (m[2] === "brief") return json(200, { markdown: p.brief(undefined, viewer) });
         if (m[2] === "policy") return json(200, p.sessionPolicy());
         if (m[2] === "sessions") {
-          const st = p.state();
+          const st = p.stateFor(viewer);
           return json(
             200,
             Object.values(st.sessions).map((s) => {
-              const h = p.hosts.get(s.sessionId);
+              const h = see(s.sessionId) === "all" ? p.hosts.get(s.sessionId) : undefined;
               const live = h?.session.state() ?? null;
               return {
                 ...s,
+                // A private session says so on its row; a lead off its list reads no more.
+                ...(this.privacy.isPrivate(s.sessionId)
+                  ? { private: true, hidden: see(s.sessionId) !== "all" }
+                  : {}),
                 live: live?.status ?? null,
                 people: (h?.presence() ?? []).map((e) => ({
                   id: e.actor.id,
@@ -2112,7 +2436,7 @@ export class HenosisServer {
             }),
           );
         }
-        return json(200, p.state());
+        return json(200, p.stateFor(viewer));
       }
       res.writeHead(404);
       res.end();
@@ -2172,6 +2496,14 @@ export class HenosisServer {
           dropped = true;
         }
         if (dropped) send({ type: "error", message: why });
+      },
+      dropSession: (sessionId) => {
+        if (!host || host.sessionId !== sessionId || this.privacy.reads(userId, sessionId)) return;
+        if (link) host.leave(link);
+        host = null;
+        link = null;
+        hostProject = null;
+        send({ type: "error", message: NOW_PRIVATE });
       },
     };
     this.connections.add(conn);
@@ -2249,6 +2581,11 @@ export class HenosisServer {
           userId = msg.userId ?? actor.id;
           const pid = msg.projectId ?? this.projectOfSession(msg.sessionId);
           await this.admit(who ? userId : null, pid, msg.sessionId);
+          // A private session, or an id its maker reserved for one, is no session at all to
+          // a person off its list.
+          const priv = this.privacy.record(msg.sessionId);
+          if (priv && (priv.projectId !== pid || !this.privacy.reads(userId, msg.sessionId)))
+            throw new KernelError("not_found", `unknown session ${msg.sessionId}`);
           projectHost = this.project(pid);
           hostProject = projectHost;
           this.ensureLedgerRole(projectHost, userId);
@@ -2308,6 +2645,12 @@ export class HenosisServer {
           }
           const me = userId ?? "anonymous";
           const chat = chatHost.chat;
+          // A private session's agent is brought into a group by a person on its list.
+          const brings =
+            msg.type === "chat.create" ? msg.members : msg.type === "chat.add" ? [msg.member] : [];
+          for (const m of brings)
+            if (m.kind === "agent" && !this.privacy.reads(me, m.sessionId))
+              throw new KernelError("not_found", `unknown session ${m.sessionId}`);
           switch (msg.type) {
             case "chat.create":
               chat.createGroup(me, {
@@ -2374,6 +2717,8 @@ export class HenosisServer {
           // Authority in the project follows the person's role as it is now.
           if (this.orgs.strict) this.ensureLedgerRole(projectHost, userId);
           const me = userId ?? "anonymous";
+          if ("sessionId" in msg && msg.sessionId && !this.privacy.reads(me, msg.sessionId))
+            throw new KernelError("not_found", `unknown session ${msg.sessionId}`);
           switch (msg.type) {
             case "claim":
               projectHost.claimFor(me, msg.sessionId, msg.resource, msg.mode, msg.reason);
@@ -2396,7 +2741,7 @@ export class HenosisServer {
               );
               break;
             case "fleet.brief":
-              send({ type: "fleet.brief", markdown: projectHost.brief() });
+              send({ type: "fleet.brief", markdown: projectHost.brief(undefined, userId) });
               break;
             case "project.note":
               projectHost.project.note(me, msg.text);
@@ -2426,6 +2771,10 @@ export class HenosisServer {
         if (!stillIn(orgOf(hostProject))) {
           const gone = orgOf(hostProject);
           if (gone) conn.dropOrg(gone, NO_LONGER_IN);
+          return;
+        }
+        if (!this.privacy.reads(userId, host.sessionId)) {
+          conn.dropSession(host.sessionId);
           return;
         }
         host.handle(link, msg);

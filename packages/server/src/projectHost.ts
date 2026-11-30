@@ -30,7 +30,7 @@ import {
   type SerializedLog,
   type SessionState,
 } from "@henosis/kernel";
-import { isPrivateEntry, type MemoryStore } from "@henosis/memory";
+import { isPrivateEntry, type MemoryStore, PRIVATE_TAG } from "@henosis/memory";
 import {
   type Actor,
   MAIN_BRANCH,
@@ -39,6 +39,7 @@ import {
   type SessionPolicyPatch,
 } from "@henosis/protocol";
 import type {
+  DeskAccess,
   Firewall,
   MemoryAccess,
   Model,
@@ -48,6 +49,7 @@ import type {
 } from "@henosis/runner";
 import type { SessionConnectors } from "./connectors.js";
 import { SessionHost } from "./host.js";
+import { redactEvent, redactEvents, redactState, type Sight } from "./privacy.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
 /** The reader a `session.briefed` names for the agent's standing brief (the runner's agent id). */
@@ -107,6 +109,16 @@ export interface ProjectHostOptions {
   skills?: ((sessionId: string) => SkillAccess) | undefined;
   /** The workspace's connectors as one session may use them (docs/24_connectors.md). */
   connectors?: (() => SessionConnectors) | undefined;
+  /**
+   * Private sessions (privacy.ts): how much of a session a person may read. Absent, every
+   * session is read whole. The ledger a subscriber is sent, and what one agent is told of the
+   * others, are cut by it.
+   */
+  sight?: ((userId: string | null, sessionId: string) => Sight) | undefined;
+  /** Whether a session is private: its agent's memory writes are then its owner's alone. */
+  isPrivate?: ((sessionId: string) => boolean) | undefined;
+  /** What a session's agent may ask of the desk (desk.ts): the record, and a named person. */
+  desk?: ((sessionId: string) => DeskAccess) | undefined;
 }
 
 export class ProjectHost {
@@ -187,6 +199,7 @@ export class ProjectHost {
       firewall: this.opts.firewall,
       skills: this.opts.skills?.(sessionId),
       connectors: this.opts.connectors?.(),
+      desk: this.opts.desk?.(sessionId),
       onBriefed: (actorId: string, atSeq: number, markdown: string) => {
         if (this.project.state().sessions[sessionId])
           this.project.briefed(sessionId, actorId, "handoff", atSeq, markdown);
@@ -250,7 +263,7 @@ export class ProjectHost {
     const h = this.hosts.get(sessionId);
     const st = h?.session.state();
     const policy = st?.policy ?? this.opts.sessionPolicy;
-    const input = welcomeInputOf(this.project.state(), sessionId, {
+    const input = welcomeInputOf(this.fleetView(sessionId), sessionId, {
       policy,
       branch: st?.branch ?? MAIN_BRANCH,
       freshWorkspace: !st || Object.keys(st.workspace).length === 0,
@@ -262,7 +275,7 @@ export class ProjectHost {
       if (owner) owner.name = ownerName;
     }
     const brief = welcomeBrief(input);
-    const fleet = renderFleetContext(this.project.state(), sessionId) || NO_OTHER_AGENTS;
+    const fleet = renderFleetContext(this.fleetView(sessionId), sessionId) || NO_OTHER_AGENTS;
     return `${brief.markdown}\n## Other agents\n${fleet}\n`;
   }
 
@@ -282,23 +295,55 @@ export class ProjectHost {
 
   subscribe(sub: ProjectSubscriber): void {
     this.subscribers.add(sub);
+    this.snapshot(sub);
+  }
+
+  /** The ledger as one subscriber may read it (privacy.ts). */
+  private snapshot(sub: ProjectSubscriber): void {
+    const sight = this.opts.sight;
+    const events = this.project.events();
     sub.send({
       type: "project.snapshot",
       projectId: this.projectId,
-      events: this.project.events(),
+      events: sight
+        ? redactEvents(events, this.project.state(), (id) => sight(sub.userId, id))
+        : events,
     });
+  }
+
+  /** What people may read of a session changed: every subscriber is sent the ledger again. */
+  resend(): void {
+    for (const s of this.subscribers) this.snapshot(s);
+  }
+
+  /** The ledger as one person may read it. */
+  stateFor(userId: string | null): ProjectState {
+    const sight = this.opts.sight;
+    return sight ? redactState(this.project.state(), (id) => sight(userId, id)) : this.state();
+  }
+
+  /** The ledger as one session's agent is told of it: no private session but its own. */
+  fleetView(sessionId: string): ProjectState {
+    const isPrivate = this.opts.isPrivate;
+    if (!isPrivate) return this.project.state();
+    return redactState(this.project.state(), (id) =>
+      id === sessionId || !isPrivate(id) ? "all" : "none",
+    );
   }
 
   unsubscribe(sub: ProjectSubscriber): void {
     this.subscribers.delete(sub);
   }
 
-  brief(sinceSeq?: number): string {
-    const opts =
-      sinceSeq === undefined
-        ? { sessions: this.sessionStates() }
-        : { sessions: this.sessionStates(), sinceSeq };
-    return fleetBrief(this.project.state(), opts);
+  /** The fleet brief; with `userId`, as that person may read it (private sessions left out). */
+  brief(sinceSeq?: number, userId?: string | null): string {
+    const sight = userId === undefined ? undefined : this.opts.sight;
+    const sessions = this.sessionStates();
+    if (sight)
+      for (const id of Object.keys(sessions))
+        if (sight(userId ?? null, id) !== "all") delete sessions[id];
+    const opts = sinceSeq === undefined ? { sessions } : { sessions, sinceSeq };
+    return fleetBrief(sight ? this.stateFor(userId ?? null) : this.project.state(), opts);
   }
 
   /** A human claims on behalf of a session they own (or a lead on behalf of anyone). */
@@ -391,7 +436,7 @@ export class ProjectHost {
             );
           if (told) return told.brief;
         }
-        return renderFleetContext(project.state(), sessionId);
+        return renderFleetContext(host.fleetView(sessionId), sessionId);
       },
       reportStatus() {
         host.report(sessionId);
@@ -461,7 +506,10 @@ export class ProjectHost {
           kind: input.kind ?? "fact",
           key: input.key ?? null,
           content: input.content,
-          tags: input.tags ?? [],
+          // What a private session's agent remembers is its owner's private memory.
+          tags: this.opts.isPrivate?.(sessionId)
+            ? [...new Set([...(input.tags ?? []), PRIVATE_TAG])]
+            : (input.tags ?? []),
           evidence: input.evidence ?? [],
           attribution: attribution(),
         });
@@ -498,7 +546,11 @@ export class ProjectHost {
   }
 
   private onProjectEvent(e: ProjectEvent): void {
-    for (const s of this.subscribers) s.send({ type: "project.event", event: e });
+    const sight = this.opts.sight;
+    for (const s of this.subscribers) {
+      const event = sight ? redactEvent(e, this.project.state(), (id) => sight(s.userId, id)) : e;
+      if (event) s.send({ type: "project.event", event });
+    }
     this.scheduleFlush();
     const st = this.project.state();
     if (e.kind === "project.directive.submitted") {

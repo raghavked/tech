@@ -22,8 +22,10 @@ import {
 import { useEffect, useRef } from "react";
 import type { ChatDirectoryListing } from "../api.js";
 import { copy } from "../copy.js";
+import { isDesk, withDesk } from "../desk.js";
 import { paths } from "../router.js";
 import { Avatar, ErrorLine, ICONS, Icon, Loader, Mark } from "../ui.js";
+import { DeskReply } from "../views/Desk.js";
 import {
   AgentTile,
   Announce,
@@ -114,8 +116,12 @@ export function Stream({
   const heard = [...messages]
     .reverse()
     .find((m) => !(m.author.kind === "human" && m.author.userId === meId));
+  // Who the desk answered: the person whose message it replied to.
+  const deskReplyTo = (to: Message | undefined) =>
+    to?.author.kind === "human" ? nameOf(to.author.userId) : null;
   const heardBy = (m: Message) => {
     if (m.author.kind === "human") return nameOf(m.author.userId);
+    if (isDesk(m.author)) return copy.desk.name;
     const sessionId = m.author.sessionId;
     const member = group.members.find((x) => x.kind === "agent" && x.sessionId === sessionId);
     return member ? memberName(member) : sessionId;
@@ -156,6 +162,8 @@ export function Stream({
             {rule}
             {m.author.kind === "human" ? (
               <HumanMessage m={m} author={m.author} group={group} meId={meId} nameOf={nameOf} />
+            ) : isDesk(m.author) ? (
+              <DeskReply m={m} replyTo={deskReplyTo(m.replyTo ? byId.get(m.replyTo) : undefined)} />
             ) : (
               <AgentReply
                 m={m}
@@ -234,7 +242,7 @@ function HumanMessage({
         <span className="when">{timeOf(m.at)}</span>
       </div>
       <div className="text">
-        <Runs text={m.text} members={group.members} meId={meId} />
+        <Runs text={m.text} members={withDesk(group.members)} meId={meId} />
       </div>
     </div>
   );

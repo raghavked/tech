@@ -202,9 +202,17 @@ export class EmailDigest {
         budget += live?.policy.tokenBudget ?? 0;
         bump(byProject, project, dIn + dOut);
         bump(byPerson, owner, dIn + dOut, "agent");
+        // A private session the lead is not on the list of: its spend is counted (it is the
+        // workspace's money), its title and everything in it are left out.
+        const hidden = server.sight(userId, s.sessionId) !== "all";
         if (!top || dIn + dOut > top.tokens)
-          top = { session: s.title, owner, tokens: dIn + dOut, project };
-        if (!live) continue;
+          top = {
+            session: hidden ? "a private session" : s.title,
+            owner,
+            tokens: dIn + dOut,
+            project,
+          };
+        if (!live || hidden) continue;
         const name = (id: string) => live.participants[id]?.actor.name ?? this.nameOf(host, id);
 
         for (const a of Object.values(live.approvals)) {
@@ -351,6 +359,31 @@ export class EmailDigest {
         });
       }
     }
+
+    // The desk's follow-ups (docs/25_desk_and_followups.md): what has waited on a person past
+    // the workspace's threshold and is not a gate or a plan already carded above.
+    const orgId = server.orgs.orgOfTeam(teamId);
+    const teamProjects = new Set((found?.team.projects ?? []).map((p) => p.id));
+    if (orgId)
+      for (const w of server.desk.stale(
+        orgId,
+        (x) => !x.private && (!x.projectId || teamProjects.has(x.projectId)),
+      )) {
+        if (w.kind === "approval" || w.kind === "plan") continue;
+        needs.push({
+          kind: "contention",
+          label: `Waiting · ${w.kind}`,
+          lead: `${w.on.map((p) => p.name).join(" and ")} has not answered`,
+          thing: w.what,
+          tail: ` in ${w.where}.`,
+          rule: w.reminded.length
+            ? `The desk reminded ${[...new Set(w.reminded.map((r) => r.name))].join(" and ")}.`
+            : "The desk has not reminded anyone yet.",
+          votes: null,
+          age: `waiting ${Math.round(w.hours)} hours`,
+          action: { label: "Open", url: appUrl(base, w.route), primary: false },
+        });
+      }
 
     const projectsCount = projectsOpen.size || (found?.team.projects.length ?? 0);
     const countsText = [...counts].map(([k, v]) => `${v} ${k.replace(/_/g, " ")}`).join(", ");

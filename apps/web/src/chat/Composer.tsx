@@ -18,6 +18,7 @@ import {
 } from "react";
 import type { ChatDirectoryListing } from "../api.js";
 import { copy } from "../copy.js";
+import { DESK_MEMBER, withDesk } from "../desk.js";
 import { closeHint } from "../shell.js";
 import { Avatar, ICONS, Icon } from "../ui.js";
 import {
@@ -105,7 +106,8 @@ export function Composer({
   const queryKey = query ? `${query.start}:${query.q}` : null;
   const options = useMemo<Option[]>(() => {
     if (!query || closed === `${query.start}:${query.q}`) return [];
-    const hit = group.members.filter((m) => {
+    // The desk is in no group and answers in every one: it completes like a member.
+    const hit = withDesk(group.members).filter((m) => {
       const hay = [memberName(m), memberId(m)].map((x) => x.toLowerCase());
       return hay.some((h) => h.startsWith(query.q)) || hay.some((h) => h.includes(query.q));
     });
@@ -269,17 +271,23 @@ export function Composer({
                           ? m.userId === meId
                             ? copy.chat.youWord
                             : memberId(m)
-                          : [
-                              row ? copy.chat.ownersAgent(nameOf(row.ownerId)) : null,
-                              row?.projectName ?? m.projectId,
-                              statusWord(row?.live).toLowerCase(),
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
+                          : m === DESK_MEMBER
+                            ? copy.desk.mentionSub
+                            : [
+                                row ? copy.chat.ownersAgent(nameOf(row.ownerId)) : null,
+                                row?.projectName ?? m.projectId,
+                                statusWord(row?.live).toLowerCase(),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
                     </span>
                   </span>
                   <span className="kind">
-                    {m.kind === "human" ? copy.chat.person : copy.chat.agent}
+                    {m.kind === "human"
+                      ? copy.chat.person
+                      : m === DESK_MEMBER
+                        ? copy.desk.kind
+                        : copy.chat.agent}
                     <kbd>↵</kbd>
                   </span>
                 </button>

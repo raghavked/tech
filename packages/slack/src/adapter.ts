@@ -184,6 +184,8 @@ export class SlackAdapter {
 
   private attachSession(host: ProjectHost, sessionId: string, isNew = false): void {
     if (this.threads.has(sessionId)) return;
+    // A private session has no thread: a channel is read by people who are not on its list.
+    if (this.opts.server.privacy.isPrivate(sessionId)) return;
     const channel = this.channelFor(host);
     if (!channel) return;
     const sh = host.hosts.get(sessionId);
@@ -283,7 +285,7 @@ export class SlackAdapter {
       return {
         sessionId: id,
         owner: this.nameOf(host, ss?.ownerId ?? null),
-        title: ss?.title ?? id,
+        title: this.opts.server.privacy.isPrivate(id) ? "a private session" : (ss?.title ?? id),
         status: live?.status ?? ss?.report?.status ?? "unknown",
         turn: live?.turn ?? ss?.report?.turn ?? 0,
         tokens: usageTotal(live?.usage ?? ss?.report?.usage),
@@ -321,6 +323,8 @@ export class SlackAdapter {
   }
 
   private onSessionEvent(host: ProjectHost, sessionId: string, e: SessionEvent): void {
+    // Made private after its thread began: nothing more of it is said in the channel.
+    if (this.opts.server.privacy.isPrivate(sessionId)) return;
     const sh = host.hosts.get(sessionId);
     const st = sh?.session.state(e.branch);
     const name = (id: string) =>
@@ -575,7 +579,9 @@ export class SlackAdapter {
     const host = this.opts.server.project(projectId);
     const pst = host.state();
     const states = host.sessionStates();
-    const open = Object.values(pst.sessions).filter((s) => s.open);
+    const open = Object.values(pst.sessions).filter(
+      (s) => s.open && !this.opts.server.privacy.isPrivate(s.sessionId),
+    );
     const counts = new Map<string, number>();
     const needs: BriefNeed[] = [];
     const sessions: DailyBriefInput["sessions"] = [];
@@ -866,6 +872,7 @@ export class SlackAdapter {
       const pst = host.state();
       for (const s of Object.values(pst.sessions)) {
         if (!s.open || this.nameOf(host, s.ownerId).toLowerCase() !== wanted) continue;
+        if (this.opts.server.privacy.isPrivate(s.sessionId)) continue;
         const live = host.hosts.get(s.sessionId)?.session.state();
         if (!live) continue;
         candidates.push({

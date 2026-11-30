@@ -1251,7 +1251,8 @@ function useProjectSessions(
         ids.map((id) =>
           api
             .sessions(id)
-            .then((rows) => [id, rows, true] as const)
+            // A private session a lead only knows to exist opens for nobody here: not a place to go.
+            .then((rows) => [id, rows.filter((r) => !r.hidden), true] as const)
             // One read that failed keeps what the last one listed for that project.
             .catch(() => [id, last.current[id] ?? [], false] as const),
         ),

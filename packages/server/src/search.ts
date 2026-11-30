@@ -20,7 +20,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ChatState, Group, Message } from "@henosis/chat";
+import { type ChatState, type Group, isDeskAuthor, type Message } from "@henosis/chat";
 import { Project, type ProjectState, type SerializedLedger } from "@henosis/fleet";
 import { Session, type SessionState } from "@henosis/kernel";
 import type { EntryRecord, MemoryState } from "@henosis/memory";
@@ -129,6 +129,15 @@ export interface SearchSource {
    * personal connector returned is found only by the people who have it. Absent, the log as it is.
    */
   sessionEvents?: ((orgId: string, events: SessionEvent[]) => SessionEvent[]) | undefined;
+  /**
+   * Whether the person asking may read a session (privacy.ts): a private session is found by
+   * its owner and the people it was shared with, by nobody else. Absent, every session is read.
+   */
+  readsSession?: ((sessionId: string) => boolean) | undefined;
+  /** Whose private memory entries are found: the person asking. Absent, nobody's. */
+  reader?: string | null | undefined;
+  /** The sessions already loaded, for a caller that searches several times in a row (desk.ts). */
+  sessions?: Map<string, Session> | undefined;
 }
 
 // ---- the query ----------------------------------------------------------------------------
@@ -257,7 +266,8 @@ function ledgerOf(src: SearchSource, projectId: string): ProjectState | null {
 }
 
 /** Every session with a log: live first, then the ones only on disk. */
-function loadSessions(src: SearchSource): Map<string, Session> {
+export function loadSessions(src: SearchSource): Map<string, Session> {
+  if (src.sessions) return src.sessions;
   const out = new Map<string, Session>();
   for (const host of src.projects.values())
     for (const [id, h] of host.hosts) out.set(id, h.session);
@@ -342,6 +352,8 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
     const st = session.state();
     const row = byProject.get(st.projectId);
     if (!row) continue;
+    // A private session is not found, and nothing of it is, by a person off its list.
+    if (src.readsSession && !src.readsSession(sessionId)) continue;
     const ledgerRow = ledgers.get(st.projectId)?.sessions[sessionId];
     const title = st.title || ledgerRow?.title || sessionId;
     const ownerId = st.ownerId ?? ledgerRow?.ownerId ?? null;
@@ -494,7 +506,7 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
   if (want("memory") && needle)
     for (const orgId of orgIds) {
       const st = src.memory(orgId).state();
-      const feed = memoryFeed(st, { q: needle, status: ["active"] });
+      const feed = memoryFeed(st, { q: needle, status: ["active"] }, now, src.reader ?? null);
       const conflicted = new Set(
         feed.conflicts.filter((c) => !c.resolved).flatMap((c) => c.entryIds),
       );
@@ -669,6 +681,9 @@ function chatAuthor(
       kind: "human",
       ownerId: undefined,
     };
+  // The desk (desk.ts) speaks in groups as the workspace's own agent, from no session.
+  if (isDeskAuthor(msg.author))
+    return { id: msg.author.sessionId, name: "The desk", kind: "agent", ownerId: undefined };
   const st = sessions.get(msg.author.sessionId)?.state() ?? null;
   const ownerId = st?.ownerId ?? null;
   return {

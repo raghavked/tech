@@ -17,6 +17,7 @@ import { paths } from "../router.js";
 import { copyText, ICONS, Icon, toast } from "../ui.js";
 import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from "../workspaces.js";
 import { ConnectorsCard } from "./Connectors.js";
+import { FollowupsCard } from "./Desk.js";
 import { ModelKeys } from "./ModelKeys.js";
 import { NetworkCard } from "./NetworkCard.js";
 import { useAuthInfo } from "./SignIn.js";
@@ -127,6 +128,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
       <ModelKeys workspace={workspace} identity={identity} />
       <NetworkCard workspace={workspace} identity={identity} />
       <ConnectorsCard workspace={workspace} identity={identity} />
+      <FollowupsCard workspace={workspace} identity={identity} />
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
       {workspace.role && <Projects workspace={workspace} identity={identity} admin={admin} />}
     </section>

@@ -243,6 +243,64 @@ branch cannot yet be pinned to a model of its own: two models answer the same ta
 side in a council, not in two branches of one session. Per-participant credentials and a
 broker that keeps secrets out of the server's process are phase 1.
 
+## Private sessions
+
+A session is open to the people of its project, as it always was: any of them can find it on
+the board, open it, and take the role identity gives them. A person can instead start a
+**private** session (a choice on the new-session control), and the owner of any session can make
+it private or open again from its share sheet. Only the owner has that switch.
+
+A private session is read by its owner and by the people the owner shared it with by name, and
+by nobody else. The list is the store document `privacy`, by session id
+(`packages/server/src/privacy.ts`). A session chosen as private is on its maker's list before it
+exists, so there is no moment in which it was open.
+
+**A lead** of the project (a project or team lead, a workspace admin) who is not on the list
+learns two things: that a private session exists, with its owner and its status, and what it
+spends. The spend is the workspace's money. A lead is never told its title, its goal, its
+summaries, its files, its claims or anything said in it, and cannot open it. On the board the
+row reads "Private session" and says so.
+
+**Every exit.** A session leaves the server in many places. Each is cut by the same list, and
+each has a server test in which a project member who is not on the list gets nothing
+(`packages/server/test/privacy.test.ts`):
+
+| Exit | For a person off the list | For a lead off the list |
+| --- | --- | --- |
+| Websocket `join` | Refused as an unknown session. | The same. |
+| The project ledger (`project.subscribe`, `GET /api/projects/:p`, `/sessions`) | No event and no row of it. | It was registered, as "Private session"; its status and usage; that it closed. No goal, summary, paths, claims, crew or briefs. |
+| The fleet brief (`/brief`, `fleet.brief`) | Not in it. | A line that reads "Private session", with no goal. |
+| Every route under the session: files, blobs, compare, privacy, export | 404. | 404. |
+| The project's work list (`/work`) | Its files are not listed. | The same. |
+| Search, and saved searches | Not found: no session, message, file or agent of it. | The same. |
+| Usage (`/api/usage`) | No row; the workspace's totals stay whole. | A row with its tokens and "Private session" for a title. |
+| The glance, the approvals queue, votes from a widget | Not counted; a vote is refused as unknown. | The same. |
+| Notifications and push | None about it, also for a person who joined before it went private. | None. |
+| Skills | Nothing is drafted from a private session, and its skill routes answer 404. | The same. |
+| The desk (docs/25) | Never a source, never in a status answer or a digest. | Counted in a status answer ("1 private one"), nothing more. The desk never raises a thing in it to a lead. |
+| Groups | Its agent is not offered to add, cannot be added, and a mention of it is not relayed. | The same. |
+| Other agents in the project | Not told of it: not in their welcome brief, not in `fleet.status`. | - |
+| The e-mail digest, the Slack and GitHub adapters | Spend only, as "a private session"; no thread, no comment. | The same. |
+
+What its agent writes to team memory is kept as its owner's private memory: only the owner, and
+the owner's own sessions, read it.
+
+**What stays visible.** Claims still hold: a write to a path a private session holds is refused,
+and the refusal names its owner and its id. A contention between a private session and an open
+one is shown to the people of the open one and to the lead, with the resource and no detail. A
+session's id is in those; an id is `s-` and a timestamp unless its maker typed one, so a person
+who wants nothing to show should not type a telling id.
+
+**Open again, and what private does not undo.** Opening a private session is its owner's
+choice, and the board shows it again at once. Making an open session private closes it from
+that moment: the people reading it are dropped, the board is sent again without it, and their
+notifications of it are removed. It does not unsend what they already read, and the share sheet
+says so. A person off the list who follows its link is told the session is unknown, the same
+answer as for an id nobody ever used.
+
+**Tenancy.** The list adds to the workspace boundary and never crosses it: a person outside the
+workspace is answered 404 by the privacy route like any other, and cannot put an id on a list.
+
 ## What phase 0 does not do
 
 - **Authentication.** Dev mode is a shared token and client-asserted identity; Team edition

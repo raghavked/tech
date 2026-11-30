@@ -10,6 +10,7 @@ import { dirname, join, normalize } from "node:path";
 import { activePlan, type PlanStepInput, type Session } from "@henosis/kernel";
 import type { ConnectorRef, ToolCall } from "@henosis/protocol";
 import { browserRead, playwrightModule } from "./browser.js";
+import { type DeskAccess, knowledgeSearch, personAsk } from "./desk.js";
 import type { Net } from "./egress.js";
 import { type Outbound, shellOutbound } from "./guard.js";
 import type { ToolSpec } from "./model.js";
@@ -94,6 +95,8 @@ export interface ToolContext {
    */
   net?: Net | undefined;
   skills?: SkillAccess | undefined;
+  /** The desk (desk.ts): the team's record to look an answer up in, and a named person to ask. */
+  desk?: DeskAccess | undefined;
 }
 
 export interface ToolImpl {
@@ -655,5 +658,7 @@ function baseTools(): ToolRegistry {
     .register(planPropose)
     .register(planStep)
     .register(webFetch)
-    .register(webSend);
+    .register(webSend)
+    .register(knowledgeSearch)
+    .register(personAsk);
 }

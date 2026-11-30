@@ -21,7 +21,7 @@ import type {
 } from "@henosis/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copy } from "./copy.js";
-import { authHeaders } from "./identity.js";
+import { authHeaders, getIdentity } from "./identity.js";
 import { apiUrl } from "./shell.js";
 
 export interface ProjectRef {
@@ -188,7 +188,14 @@ export interface Person {
   online: boolean;
   driving: boolean;
 }
-export type SessionRow = SessionSummary & { live: SessionStatus | null; people: Person[] };
+export type SessionRow = SessionSummary & {
+  live: SessionStatus | null;
+  people: Person[];
+  /** A private session (docs/07): its owner and the people it names read it. */
+  private?: boolean;
+  /** Private, and the reader is a lead off its list: the row is that it exists and what it spends. */
+  hidden?: boolean;
+};
 
 /** The aside's "At this scope" figures (packages/server/src/memoryQuery.ts `MemoryStats`). */
 export interface MemoryStats {
@@ -246,7 +253,11 @@ export interface Notification {
     | "joined"
     | "search"
     /** A skill drafted from a session, raised to the project's leads (docs/22_skills.md). */
-    | "skill";
+    | "skill"
+    /** The desk (docs/25_desk_and_followups.md): a question for you, an answer, a reminder. */
+    | "question"
+    | "answer"
+    | "followup";
   title: string;
   body: string;
   who?: string;
@@ -679,8 +690,16 @@ export const api = {
       token,
     ),
   /** The session rendered as markdown (export-session); opens in a tab, `download` saves a file. */
-  exportUrl: (sessionId: string, download = false) =>
-    `/api/sessions/${encodeURIComponent(sessionId)}/export.md${download ? "?download=1" : ""}`,
+  exportUrl: (sessionId: string, download = false) => {
+    const q = new URLSearchParams();
+    if (download) q.set("download", "1");
+    // The browser follows this link itself and sends no header: the person rides in the
+    // address, so a private session's export opens for the people on its list.
+    const me = getIdentity()?.userId;
+    if (me) q.set("user", me);
+    const qs = q.toString();
+    return `/api/sessions/${encodeURIComponent(sessionId)}/export.md${qs ? `?${qs}` : ""}`;
+  },
   notifications: (user: string) =>
     getJson<{ notifications: Notification[] }>(
       `/api/notifications?user=${encodeURIComponent(user)}`,

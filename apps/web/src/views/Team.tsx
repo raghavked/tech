@@ -28,6 +28,7 @@ import { paths } from "../router.js";
 import { budgetedSpend } from "../SpendRing.js";
 import { Avatar, Loader, resourceWord, Status, toast } from "../ui.js";
 import { Area, type BarRow, Bars, StatTile } from "../viz.js";
+import { StaleList } from "./Desk.js";
 import { ProviderSpend } from "./ProviderSpend.js";
 
 interface ProjectData {
@@ -481,6 +482,9 @@ export function Team({
             ))}
           </div>
         </section>
+
+        {/* the desk's follow-ups: what is stale and who was reminded */}
+        <StaleList identity={identity} orgId={first?.orgId ?? null} />
 
         <section className="group" aria-label={copy.team.overview}>
           <h2>{copy.team.overview}</h2>
