@@ -5,6 +5,7 @@
  */
 import type {
   Actor,
+  ConnectorRef,
   EgressRefusalCode,
   Role,
   SessionEvent,
@@ -60,6 +61,11 @@ export interface TurnRecord {
   toolResults: ToolResult[];
   /** Tokens the model calls of this turn cost, summed from `agent.model.completed`. */
   usage: Usage;
+  /**
+   * The personal connectors this turn's model calls could read (docs/24_connectors.md); absent
+   * when none. What such a turn said is for the people those connectors are shared with.
+   */
+  sources?: ConnectorRef[];
 }
 
 export interface Checkpoint {
@@ -146,6 +152,11 @@ export interface SessionState {
   taint: { private: TaintSource[]; untrusted: TaintSource[] };
   /** The workspace firewall on this branch: hosts reached, and the calls it refused. */
   egress: { reached: string[]; refused: EgressRefusal[] };
+  /**
+   * The personal connectors set aside on this branch right now, with the people present they
+   * are not shared with (docs/24_connectors.md). The session host writes it; empty when none.
+   */
+  connectorsAside: { connector: ConnectorRef; because: string[] }[];
   status: SessionStatus;
 }
 
@@ -206,6 +217,7 @@ export function initialState(branch: string = MAIN_BRANCH): SessionState {
     usage: { ...ZERO_USAGE },
     taint: { private: [], untrusted: [] },
     egress: { reached: [], refused: [] },
+    connectorsAside: [],
     status: "idle",
   };
 }
@@ -367,6 +379,10 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
         s.currentTurn.modelText = e.payload.text;
         s.currentTurn.toolCalls.push(...e.payload.toolCalls);
         s.currentTurn.usage = addUsage(s.currentTurn.usage, e.payload.usage);
+        for (const src of e.payload.sources ?? []) {
+          const had = s.currentTurn.sources ?? [];
+          if (!had.some((x) => x.id === src.id)) s.currentTurn.sources = [...had, src];
+        }
       }
       s.usage = addUsage(s.usage, e.payload.usage);
       break;
@@ -625,6 +641,10 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
       s.egress.refused.push({ ...e.payload, turn: s.turn, seq: e.seq });
       // The log keeps every refusal; the state keeps the recent ones.
       if (s.egress.refused.length > 50) s.egress.refused.splice(0, s.egress.refused.length - 50);
+      break;
+
+    case "connectors.changed":
+      s.connectorsAside = e.payload.aside;
       break;
 
     case "egress.reached":

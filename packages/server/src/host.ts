@@ -31,6 +31,7 @@ import {
   type ToolRegistry,
   type WorkspaceGuard,
 } from "@henosis/runner";
+import type { SessionConnectors } from "./connectors.js";
 import { FileBlobStore, sessionDir } from "./storage.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
@@ -60,6 +61,11 @@ export interface HostOptions {
   firewall?: Firewall | undefined;
   /** Team skills hook supplied by a ProjectHost (docs/22_skills.md). */
   skills?: SkillAccess | undefined;
+  /**
+   * The workspace's connectors as this session may use them (docs/24_connectors.md): which
+   * for who is present, and what of the log each reader may be sent.
+   */
+  connectors?: SessionConnectors | undefined;
   /** Role to give a joining human, by actor id; falls back to first-in-owns. */
   roleFor?: ((actorId: string) => Role | null) | undefined;
   /** A person asked for the handoff brief: the project ledger records the read (`session.briefed`). */
@@ -77,8 +83,14 @@ export class SessionHost {
   private readonly agent: Actor;
   private readonly writer: LogWriter;
   private flushTimer: NodeJS.Timeout | null = null;
+  private readonly connectors: SessionConnectors | null;
+  /** The server's tools and, after them, this session's connector tools as they stand right now. */
+  private readonly tools: ToolRegistry;
 
   constructor(private readonly opts: HostOptions) {
+    this.connectors = opts.connectors ?? null;
+    const connectors = this.connectors;
+    this.tools = connectors ? opts.tools.withDynamic(() => connectors.tools()) : opts.tools;
     this.sessionId = opts.sessionId;
     this.dir = sessionDir(opts.root, opts.sessionId);
     this.agent = opts.agent ?? AGENT;
@@ -97,6 +109,7 @@ export class SessionHost {
     } else {
       throw new KernelError("not_found", `no session ${opts.sessionId}`);
     }
+    this.connectors?.attach(this.session);
     this.session.onEvent((e) => this.onEvent(e));
     this.flush();
     // Every participant who was present when the process died is now offline.
@@ -105,6 +118,7 @@ export class SessionHost {
         if (p.present && p.actor.kind === "human") this.session.leave(branch, p.actor.id);
       }
     }
+    this.connectors?.sync();
     // Resume any branch whose turn was cut short.
     for (const branch of this.session.branches()) {
       if (this.session.state(branch).currentTurn) void this.runner(branch).drive();
@@ -112,7 +126,11 @@ export class SessionHost {
   }
 
   private onEvent(e: SessionEvent): void {
-    for (const c of this.clients) if (c.branch === e.branch) c.send({ type: "event", event: e });
+    // A reader is sent what is theirs to read: a personal connector's content goes only to the
+    // people that connector is shared with (connectors.ts `viewEvents`).
+    const viewOf = this.connectors?.viewer(e) ?? null;
+    for (const c of this.clients)
+      if (c.branch === e.branch) c.send({ type: "event", event: viewOf ? viewOf(c.actor.id) : e });
     this.scheduleFlush();
     if (
       e.kind === "participant.joined" ||
@@ -165,15 +183,9 @@ export class SessionHost {
         memory: this.opts.memory,
         firewall: this.opts.firewall,
         skills: this.opts.skills,
+        connectors: this.connectors?.access(),
       };
-      r = new Runner(
-        this.session,
-        branch,
-        this.agent,
-        this.opts.model,
-        this.opts.tools,
-        runnerOpts,
-      );
+      r = new Runner(this.session, branch, this.agent, this.opts.model, this.tools, runnerOpts);
       this.runners.set(branch, r);
     }
     return r;
@@ -232,9 +244,12 @@ export class SessionHost {
       existing.role === role &&
       existing.actor.name === link.actor.name;
     if (!here) this.session.join(branch, link.actor, role);
+    // Who is here decides which personal connectors the agent may use: said once, before the
+    // newcomer is sent anything.
+    this.connectors?.sync(here ? undefined : { joined: link.actor.name });
     this.clients.add(link);
     link.send({ type: "joined", sessionId: this.sessionId, branch });
-    const events = this.eventsSince(branch, sinceSeq);
+    const events = this.eventsSince(branch, sinceSeq, link.actor.id);
     const resumed = sinceSeq !== undefined && (events.length === 0 || events[0]?.seq !== 0);
     link.send({
       type: "snapshot",
@@ -250,12 +265,36 @@ export class SessionHost {
    * not a seq the branch holds (the client is ahead of a restored log, or on another branch).
    * Events on a branch have contiguous seqs from 0, so the slice is by index.
    */
-  eventsSince(branch: string, sinceSeq?: number): SessionEvent[] {
-    const all = this.session.events(branch);
+  eventsSince(branch: string, sinceSeq?: number, viewerId?: string | null): SessionEvent[] {
+    const all =
+      viewerId === undefined ? this.session.events(branch) : this.eventsFor(branch, viewerId);
     if (sinceSeq === undefined) return all;
     const at = all[sinceSeq];
     if (!at || at.seq !== sinceSeq) return all;
     return all.slice(sinceSeq + 1);
+  }
+
+  /** A branch's events as one person may be sent them (every read of the log for a person goes through here). */
+  eventsFor(branch: string, viewerId: string | null): SessionEvent[] {
+    const all = this.session.events(branch);
+    return this.connectors ? this.connectors.views(all, viewerId) : all;
+  }
+
+  /** The folded state of a branch as one person may read it. */
+  stateFor(branch: string, viewerId: string | null) {
+    return this.connectors
+      ? this.connectors.stateFor(branch, viewerId)
+      : this.session.state(branch);
+  }
+
+  /** One event as nobody in particular may be told it: for what the server relays outside the session. */
+  publicEvent(e: SessionEvent): SessionEvent {
+    return this.connectors ? this.connectors.view(e, null) : e;
+  }
+
+  /** The connectors this session uses and the ones set aside, for its Details. */
+  connectorsView() {
+    return this.connectors?.describe() ?? { inUse: [], aside: [] };
   }
 
   leave(link: ClientLink): void {
@@ -265,6 +304,7 @@ export class SessionHost {
     );
     if (!stillHere && this.session.state(link.branch).participants[link.actor.id]?.present) {
       this.session.leave(link.branch, link.actor.id);
+      this.connectors?.sync({ left: link.actor.name });
     }
     this.broadcastPresence();
   }
@@ -332,9 +372,14 @@ export class SessionHost {
           const role =
             st.participants[me]?.role ?? s.state(was).participants[me]?.role ?? "contributor";
           s.join(msg.branch, link.actor, role);
+          this.connectors?.sync();
           this.clients.add(link);
           link.send({ type: "joined", sessionId: this.sessionId, branch: msg.branch });
-          link.send({ type: "snapshot", branch: msg.branch, events: s.events(msg.branch) });
+          link.send({
+            type: "snapshot",
+            branch: msg.branch,
+            events: this.eventsFor(msg.branch, me),
+          });
           this.broadcastPresence();
           break;
         }
@@ -350,8 +395,9 @@ export class SessionHost {
           this.broadcastPresence();
           return;
         case "brief": {
-          const st = s.state(b);
-          const markdown = handoffBrief(st, { forActor: me, events: s.events(b) });
+          // The brief is written from what this person may read of the log.
+          const st = this.stateFor(b, me);
+          const markdown = handoffBrief(st, { forActor: me, events: this.eventsFor(b, me) });
           link.send({ type: "brief", markdown });
           this.opts.onBriefed?.(me, st.seq, markdown);
           return;

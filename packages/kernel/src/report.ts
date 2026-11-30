@@ -39,6 +39,9 @@ export function renderReport(s: Session): string {
         case "approval.requested":
           detail = `${e.payload.approvalId} ${e.payload.call.name} [${e.payload.call.risk}]`;
           break;
+        case "connectors.changed":
+          detail = e.payload.text;
+          break;
         case "approval.voted":
           detail = `${e.payload.vote}${e.payload.rating ? ` ${e.payload.rating}/5` : ""} on ${e.payload.approvalId}`;
           break;

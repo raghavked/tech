@@ -21,7 +21,8 @@ import {
   type SessionState,
   totalTokens,
 } from "@henosis/kernel";
-import type { Actor, GuardNote, ToolCall, ToolResult } from "@henosis/protocol";
+import type { Actor, ConnectorRef, GuardNote, ToolCall, ToolResult } from "@henosis/protocol";
+import { type ConnectorAccess, connectorsContext, sourcedSummary } from "./connectors.js";
 import { EgressRefused, hostsReachedBefore, type Net } from "./egress.js";
 import { type Firewall, rulesVerdict, screenAction } from "./guard.js";
 import type { Model, ModelRequest, PlanView, TranscriptEntry } from "./model.js";
@@ -46,6 +47,11 @@ export interface RunnerOptions {
   firewall?: Firewall | undefined;
   /** Team skills hook: what is listed to the model each turn, and the body it may load. */
   skills?: SkillAccess | undefined;
+  /**
+   * Connectors hook (connectors.ts): which of the team's tools this session may use for who
+   * is present, and what of their earlier results the model may read.
+   */
+  connectors?: ConnectorAccess | undefined;
 }
 
 export type TurnOutcome =
@@ -183,7 +189,7 @@ export class Runner {
         const yielded = this.checkYield();
         if (yielded) return this.end(yielded.reason, yielded.summary);
 
-        const req = this.buildRequest();
+        const { req, sources } = this.buildRequest();
         const res = await this.model.complete(req);
         session.modelCompleted(
           branch,
@@ -193,6 +199,8 @@ export class Runner {
           this.model.name,
           res.usage,
           this.model.provider,
+          // The personal connectors whose results this call could read: its words are theirs.
+          sources,
         );
         if (res.toolCalls.length === 0) {
           // Stopped on a refusal: the turn is blocked until a person says how to go on.
@@ -238,8 +246,12 @@ export class Runner {
 
   private end(reason: TurnOutcome, summary: string): TurnOutcome {
     if (reason === "idle") return reason;
-    this.session.turnEnded(this.branch, this.agent.id, reason, summary);
-    this.opts.log?.(`turn ended: ${reason} (${summary})`);
+    // A summary travels (the next turn, the board, a notification): one whose turn could read a
+    // personal connector names the connector and leaves the words in the session.
+    const sources = this.state().currentTurn?.sources ?? [];
+    const said = reason === "error" ? summary : sourcedSummary(summary, sources);
+    this.session.turnEnded(this.branch, this.agent.id, reason, said);
+    this.opts.log?.(`turn ended: ${reason} (${said})`);
     this.opts.guard?.reportStatus();
     return reason;
   }
@@ -282,6 +294,11 @@ export class Runner {
     // Plan first: nothing above a read runs until the plan is approved.
     const gate = gateForCall(this.state(), call);
     if (!gate.ok) return { callId: call.id, ok: false, output: gate.reason };
+    // A connector set aside since the model asked for it: the call fails with the sentence,
+    // before anyone is asked to approve it.
+    this.opts.connectors?.sync();
+    const unavailable = tool.unavailable?.() ?? null;
+    if (unavailable) return { callId: call.id, ok: false, output: unavailable };
     // The guard: an outbound write after private or untrusted data was read is held for a
     // person whatever the policy says, and the notice says why.
     const held = await this.guardNote(call, tool);
@@ -325,6 +342,7 @@ export class Runner {
         output: result.output,
         ...(result.private?.length ? { private: result.private.slice(0, 20) } : {}),
         ...(result.untrusted?.length ? { untrusted: result.untrusted.slice(0, 20) } : {}),
+        ...(result.connector ? { connector: result.connector } : {}),
       };
     } catch (err) {
       return {
@@ -461,24 +479,55 @@ export class Runner {
     return lines.join("\n");
   }
 
-  private buildRequest(): ModelRequest {
+  private buildRequest(): { req: ModelRequest; sources: ConnectorRef[] } {
+    // Who is present decides which connectors may be used and read: brought up to date first.
+    const access = this.opts.connectors;
+    access?.sync();
     const s = this.state();
     const transcript: TranscriptEntry[] = [];
+    /** The personal connectors whose results this request shows the model. */
+    const sources: ConnectorRef[] = [];
     const t = s.currentTurn;
     if (t) {
       // Rebuild the in-turn transcript from the log: model calls interleaved with results.
       const byCall = new Map(t.toolResults.map((r) => [r.callId, r]));
+      // A personal connector's result is read only while everyone present has that connector;
+      // otherwise a note stands in its place and the model never sees the content.
+      const closed = (r: ToolResult | undefined): ConnectorRef | null =>
+        r?.connector?.owner && !(access?.readable(r.connector) ?? false) ? r.connector : null;
+      const shown = (r: ToolResult): ToolResult => {
+        const c = r.connector?.owner ? r.connector : null;
+        if (!c) return r;
+        if (closed(r))
+          return {
+            callId: r.callId,
+            ok: r.ok,
+            output:
+              access?.withheldNote(c) ??
+              `This result came from ${c.label} and is withheld: it is not shared with everyone here.`,
+            connector: c,
+            withheld: c.label,
+          };
+        if (!sources.some((x) => x.id === c.id)) sources.push(c);
+        return r;
+      };
       let i = 0;
-      const texts = t.modelText; // last text only; tool calls carry the structure
       const calls = t.toolCalls;
+      // What the model asked for and said after it read a result that is now closed came from
+      // that result: its arguments and its words are left out with it.
+      const firstClosed = calls.findIndex((c) => closed(byCall.get(c.id)));
+      const after = (index: number) => firstClosed >= 0 && index > firstClosed;
+      const texts = after(calls.length - 1) ? "" : t.modelText; // last text only; tool calls carry the structure
       // Group calls by the id prefix the model used (one assistant entry per model call).
       while (i < calls.length) {
-        const group: ToolCall[] = [calls[i] as ToolCall];
+        const call = calls[i] as ToolCall;
+        const group: ToolCall[] = [after(i) ? { ...call, args: {} } : call];
         i++;
         transcript.push({ role: "assistant", text: texts, toolCalls: group });
         const results = group
           .map((c) => byCall.get(c.id))
-          .filter((r): r is ToolResult => Boolean(r));
+          .filter((r): r is ToolResult => Boolean(r))
+          .map(shown);
         if (results.length) transcript.push({ role: "tool", results });
       }
     }
@@ -502,12 +551,14 @@ export class Runner {
     // Team skills: the active ones in scope, by name and description; the tool that loads a
     // body is offered only while there is one to load.
     const skills = this.opts.skills?.list() ?? [];
+    const connectors = access?.listing() ?? [];
     const extras = [
       this.planText(s, plan, needsPlan),
+      connectorsContext(connectors),
       this.opts.guard?.context() ?? "",
       this.opts.memory?.context() ?? "",
     ].filter(Boolean);
-    return {
+    const req: ModelRequest = {
       title: s.title,
       intent: s.intent,
       intentText: [renderIntent(s.intent), ...extras].join("\n"),
@@ -524,6 +575,8 @@ export class Runner {
       turn: s.turn,
       newDirectives,
       ...(skills.length > 0 ? { skills } : {}),
+      ...(connectors.length > 0 ? { connectors } : {}),
     };
+    return { req, sources };
   }
 }

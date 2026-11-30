@@ -32,6 +32,7 @@ import { AgentCard, Avatar, ErrorLine, ICONS, Icon } from "../ui.js";
 import { ReplayToggle } from "../views/ReplayScrubber.js";
 import { mayTakeBaton, takeBaton } from "./BatonLane.js";
 import { describeCall } from "./blocks.js";
+import { ConnectorsSection } from "./ConnectorsSection.js";
 import { NetworkSection } from "./Egress.js";
 import { BUDGET_WARN } from "./TokenMeter.js";
 import { useDrawer } from "./useDrawer.js";
@@ -763,6 +764,7 @@ function DetailsFace({
       </section>
       {!hot && usage}
       <NetworkSection s={s} />
+      <ConnectorsSection s={s} me={me.id} projectId={projectId} />
       <section className="group" aria-label={copy.details.gates}>
         <h3>
           {copy.details.gates}

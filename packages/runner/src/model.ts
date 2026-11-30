@@ -5,6 +5,7 @@
 import type { CouncilMember, CouncilRound, CouncilStance } from "@henosis/chat";
 import type { Intent } from "@henosis/kernel";
 import type { PlanStatus, RiskClass, ToolCall, ToolResult, Usage } from "@henosis/protocol";
+import type { ConnectorListing } from "./connectors.js";
 import type { GuardQuestion } from "./guard.js";
 import type { SkillListing } from "./skills.js";
 
@@ -93,6 +94,11 @@ export interface ModelRequest {
    * Absent when there are none.
    */
   skills?: SkillListing[];
+  /**
+   * The session's connectors (docs/24_connectors.md): the ones in use with their tools, and the
+   * ones set aside with the reason. The same is in `intentText` as words. Absent when none.
+   */
+  connectors?: ConnectorListing[];
   /**
    * A host's own one-off question (the server drafting a skill from a session): the system
    * prompt to answer under, in place of the session's. The question is `intentText`.

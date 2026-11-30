@@ -56,6 +56,8 @@ import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
+import { ConnectorRegistry } from "./connectors.js";
+import { handleConnectorsApi } from "./connectorsApi.js";
 import { CouncilHost, plainStepText } from "./councilHost.js";
 import { assertEndpoint, guardedFetch, type Resolver } from "./endpoints.js";
 import { EXPORT_PATH, exportHeaders, exportSessionMarkdown } from "./export.js";
@@ -287,6 +289,8 @@ export class HenosisServer {
   readonly councils = new Map<string, CouncilHost>();
   /** The workspaces' own model keys, sealed (keys.ts). */
   readonly vault: KeyVault;
+  /** The workspaces' connectors and their sealed tokens (connectors.ts). */
+  readonly connectors: ConnectorRegistry;
   readonly notifier: Notifier;
   /** Who is asking: dev-mode assertions or verified ID tokens (auth.ts). */
   readonly auth: Auth;
@@ -363,6 +367,17 @@ export class HenosisServer {
       screenModel: (orgId) => this.screenModel(orgId),
       resolve: opts.egress?.resolve,
       dial: opts.egress?.dial,
+    });
+    this.connectors = new ConnectorRegistry({
+      store: this.store,
+      secret: opts.keysSecret ?? null,
+      network: this.network,
+      strict: () => this.orgs.strict,
+      // A server one organisation runs reaches its own network; `dial` is a test's seam.
+      allowHttp: () => !this.orgs.strict || opts.egress?.dial !== undefined,
+      inWorkspace: (userId, orgId) => this.orgs.canSee(userId, orgId),
+      nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+      log: opts.log,
     });
     // supabase mode on a one-org server: a verified stranger is placed by the auto-join rules
     // (orgs.ts). On a server of workspaces nobody is placed: people make or join a workspace.
@@ -506,6 +521,8 @@ export class HenosisServer {
       firewall: this.network.firewall(ref.orgId),
       // The skills of the workspace this project is in, and of no other.
       skills: (sessionId: string) => this.skills.accessFor(ref.orgId, projectId, sessionId),
+      // The connectors of the workspace this project is in, and of no other.
+      connectors: () => this.connectors.forSession(ref.orgId),
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
@@ -517,7 +534,10 @@ export class HenosisServer {
       this.notifier.onProjectEvent(projectId, e, leads, host.state().name || ref.name);
     });
     host.onSessionAttached((sessionId, sh) => {
-      sh.session.onEvent((e) => {
+      sh.session.onEvent((raw) => {
+        // What is told outside the session (a notification, a group, a kept search) is the
+        // event as nobody in particular may read it: nothing of a personal connector.
+        const e = sh.publicEvent(raw);
         const st = sh.session.state(e.branch);
         const participants = Object.values(st.participants)
           // On a server of workspaces a person taken out of the workspace is told nothing more
@@ -1111,6 +1131,8 @@ export class HenosisServer {
    */
   private evict(orgId: string, userId: string): void {
     for (const c of this.connections) if (c.userId() === userId) c.dropOrg(orgId, NO_LONGER_IN);
+    // Their own connectors go with them, and nothing stays shared with them.
+    this.connectors.forgetPerson(orgId, userId);
     const chat = this.chats.get(orgId)?.chat;
     if (chat)
       for (const g of Object.values(chat.state().groups)) {
@@ -1580,6 +1602,26 @@ export class HenosisServer {
         )
       )
         return true;
+      // A workspace's connectors and what a session uses of them (connectorsApi.ts).
+      if (
+        handleConnectorsApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            registry: this.connectors,
+            sessionView: (projectId, sessionId) =>
+              this.projects.get(projectId)?.hosts.get(sessionId)?.connectorsView() ?? null,
+            nameOf: (id) => this.names.get(id) ?? null,
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
       // Workspaces, members, invitations and the model key a workspace brings (workspaceApi.ts).
       if (
         handleWorkspaceApi(
@@ -1777,6 +1819,8 @@ export class HenosisServer {
                 : this.names,
               // What was said in a group is found by the group's own people.
               readsGroup: (group) => Boolean(viewer) && isGroupMember(group, viewer as string),
+              // What a session's agent said is found as the person asking may read it.
+              sessionEvents: (orgId, events) => this.connectors.viewFor(orgId, viewer)(events),
             },
             searchQueryOf(url.searchParams),
           ),
@@ -1853,9 +1897,18 @@ export class HenosisServer {
       const ex = url.pathname.match(EXPORT_PATH);
       if (ex) {
         const sessionId = decodeURIComponent(ex[1] as string);
+        // The export is the log as the person asking may read it (connectors.ts `viewEvents`).
+        let home: string | null = null;
+        try {
+          home = this.sessionHome(sessionId);
+        } catch {
+          // A malformed id is simply not a session: the export below says so.
+        }
+        const exportOrg = home ? this.orgs.project(home)?.orgId : undefined;
         const markdown = exportSessionMarkdown(
           { root: this.opts.root, store: this.store, projects: this.projects },
           sessionId,
+          exportOrg ? this.connectors.viewFor(exportOrg, url.searchParams.get("user")) : undefined,
         );
         res.writeHead(200, exportHeaders(sessionId, url.searchParams.get("download") === "1"));
         res.end(markdown);

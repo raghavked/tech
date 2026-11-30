@@ -124,6 +124,11 @@ export interface SearchSource {
    * every group is read: a caller that searches for nobody in particular (the CLI, a test).
    */
   readsGroup?: ((group: Group) => boolean) | undefined;
+  /**
+   * A session's events as the person asking may read them (connectors.ts `viewEvents`): what a
+   * personal connector returned is found only by the people who have it. Absent, the log as it is.
+   */
+  sessionEvents?: ((orgId: string, events: SessionEvent[]) => SessionEvent[]) | undefined;
 }
 
 // ---- the query ----------------------------------------------------------------------------
@@ -423,7 +428,8 @@ export function search(src: SearchSource, q: SearchQuery, now = Date.now()): Sea
       }
 
     if (!want("message") || !inMatches(q, [title, row.name])) continue;
-    for (const e of session.events(st.branch)) {
+    const said = session.events(st.branch);
+    for (const e of src.sessionEvents?.(row.orgId, said) ?? said) {
       const m = messageOf(src, st, e, ownerId);
       if (!m) continue;
       if (!fromMatches(q, [m.actorId, m.actorName, m.ownerId])) continue;

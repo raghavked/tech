@@ -349,7 +349,10 @@ export class SlackAdapter {
             host,
             sessionId,
             e,
-            e.payload.text,
+            // Words that drew on a personal connector stay in the session (docs/24_connectors.md).
+            e.payload.sources?.length
+              ? `This drew on ${e.payload.sources.map((s) => s.label).join(", ")}. It is in the session for the people that is shared with.`
+              : e.payload.text,
             e.payload.usage ? usageTotal(e.payload.usage) : 0,
           );
         break;

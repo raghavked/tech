@@ -393,7 +393,11 @@ export class BlockFolder {
             output,
             why: ok ? null : this.whyNot(hit.step, output, s),
           };
-          const step: Step = { ...done, result: resultOf(done) };
+          // A result this person may not read (a personal connector's) says so at the right.
+          const step: Step = {
+            ...done,
+            result: e.payload.result.withheld ? copy.connectors.withheld : resultOf(done),
+          };
           const prev = out[hit.blockIndex];
           if (prev && prev.kind === "agent") {
             const block: AgentBlock = {
@@ -493,6 +497,10 @@ export class BlockFolder {
           e.payload.conflicts.length > 0,
           e.payload.conflicts.length > 0 ? undefined : "united",
         );
+        break;
+      case "connectors.changed":
+        // "Bo joined. Ana's Mailbox is set aside while Bo is here.": said once, by the session.
+        if (e.payload.text) divider(e.payload.text);
         break;
       case "egress.refused":
         this.walled.add(e.payload.callId);

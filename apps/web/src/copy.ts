@@ -3557,4 +3557,96 @@ export const copy = {
       heads: { file: "File", session: "Session", by: "Last written by", when: "When" },
     },
   },
+  // ---- connectors: the team's tools an agent acts in (docs/24_connectors.md) --------------
+  connectors: {
+    reading: "Reading the connectors",
+    loadError: "The connectors could not be read.",
+    retry: "Try again",
+    status: {
+      ok: "Connected",
+      failing: "Not answering",
+      refused: "Refused by the firewall",
+      unchecked: "Not checked",
+    },
+    token: (last4: string) => `token ending ${last4}`,
+    noToken: "no token",
+    addedBy: (name: string) => `added by ${name}`,
+    sharedBy: (name: string) => `shared with you by ${name}`,
+    check: "Check",
+    checking: "Checking",
+    checkLabel: (name: string) => `Check ${name}`,
+    checked: (name: string, status: string) =>
+      status === "ok" ? `${name} answers.` : `${name} did not answer as a connector.`,
+    remove: "Remove",
+    removeLabel: (name: string) => `Remove ${name}`,
+    removeAsk: (name: string) => `Remove ${name}? Its token is forgotten.`,
+    removed: (name: string) => `${name} is removed.`,
+    cancel: "Cancel",
+    added: (name: string) => `${name} is added.`,
+    addedAllowed: (name: string, host: string) =>
+      `${name} is added. ${host} was added to the allowed hosts.`,
+    noTools: "It lists no tools.",
+    toolsUnknown: "Its tools are not known yet. Check it once it answers.",
+    toolsSummary: (on: number, all: number) =>
+      on === all ? `${plural(all, "tool")}` : `${on} of ${plural(all, "tool")} on`,
+    toolsOf: (name: string) => `Tools of ${name}`,
+    reads: "reads",
+    writes: "writes",
+    toolSwitch: (name: string) => `Offer ${name} to agents`,
+    toolOn: "on",
+    toolOff: "off",
+    /** The word at the right of a step whose result this person may not read. */
+    withheld: "not shared with you",
+    workspace: {
+      title: "Connectors",
+      intro:
+        "The team's tools every member's agent can act in: a tracker, a docs system. Each is a remote MCP server, reached through the workspace's firewall. A tool that writes asks a person first.",
+      empty: "No connector yet. Agents cannot act in the team's tools.",
+      memberLine: "An admin of the workspace adds connectors.",
+      othersTitle: "People's own connectors",
+      othersLine:
+        "Added by a member for themselves. You can see that they exist and remove them. You cannot use them.",
+    },
+    yours: {
+      section: "Your connectors",
+      title: "Your connectors",
+      titleIn: (workspace: string) => `Your connectors in ${workspace}`,
+      intro:
+        "Your own access: your inbox, your calendar. Your agent uses one only while everyone in the conversation has it. When someone who does not joins, it is set aside, and what it returned is not shown to them.",
+      empty: "You have no connector of your own.",
+      shareTitle: "Shared with",
+      shareNobody: "There is nobody else in the workspace yet.",
+      shareLine:
+        "A person you share it with can be in the conversation while your agent uses it, and reads what it returned.",
+    },
+    add: {
+      title: (scope: "workspace" | "personal") =>
+        scope === "workspace" ? "Add a connector" : "Add a connector of your own",
+      name: "Name",
+      nameHintWorkspace: "Tracker",
+      nameHintYours: "Mailbox",
+      nameMissing: "Give the connector a name.",
+      url: "Address",
+      urlHint: "https://mcp.example.com/mcp",
+      urlMissing: "Give the address of the connector's server.",
+      token: "Token, when it asks for one",
+      tokenHint: "Sent as a bearer token. Sealed, and never shown again.",
+      tokenUnavailable: "This server keeps no tokens.",
+      submit: "Add connector",
+      adding: "Adding",
+      allowLine: "Adding it allows its host on the workspace's network list in the same step.",
+      memberAllowLine: "Its host has to be on the workspace's allowed list. An admin adds hosts.",
+      strictLine:
+        "Sign-in flows to other services are not built: a connector is an address and a token.",
+    },
+    session: {
+      title: "Connectors",
+      inUse: (n: number) => `${n} in use`,
+      aside: (n: number) => `${n} set aside`,
+      inUseLabel: "Connectors in use",
+      asideLabel: "Connectors set aside",
+      tools: (n: number) => plural(n, "tool"),
+      loadError: "The connectors could not be read.",
+    },
+  },
 } as const;

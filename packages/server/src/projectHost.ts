@@ -46,6 +46,7 @@ import type {
   ToolRegistry,
   WorkspaceGuard,
 } from "@henosis/runner";
+import type { SessionConnectors } from "./connectors.js";
 import { SessionHost } from "./host.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
@@ -104,6 +105,8 @@ export interface ProjectHostOptions {
   firewall?: Firewall | undefined;
   /** The workspace's skills as one session's agent reaches them (docs/22_skills.md). */
   skills?: ((sessionId: string) => SkillAccess) | undefined;
+  /** The workspace's connectors as one session may use them (docs/24_connectors.md). */
+  connectors?: (() => SessionConnectors) | undefined;
 }
 
 export class ProjectHost {
@@ -183,6 +186,7 @@ export class ProjectHost {
       memory: this.memoryFor(sessionId),
       firewall: this.opts.firewall,
       skills: this.opts.skills?.(sessionId),
+      connectors: this.opts.connectors?.(),
       onBriefed: (actorId: string, atSeq: number, markdown: string) => {
         if (this.project.state().sessions[sessionId])
           this.project.briefed(sessionId, actorId, "handoff", atSeq, markdown);

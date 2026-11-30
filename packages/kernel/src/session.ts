@@ -5,6 +5,7 @@
  */
 import type {
   Actor,
+  ConnectorRef,
   DirectiveInput,
   EgressRefusalCode,
   EventBody,
@@ -548,6 +549,7 @@ export class Session {
     model: string,
     usage?: Usage,
     provider?: string,
+    sources?: ConnectorRef[],
   ) {
     const s = this.state(branch);
     return this.emit(branch, agentId, {
@@ -560,6 +562,8 @@ export class Session {
         ...(usage ? { usage } : {}),
         // Whose API answered; left out when the model names none, so older ids stay stable.
         ...(provider ? { provider } : {}),
+        // The personal connectors the call could read; left out when none.
+        ...(sources?.length ? { sources: sources.slice(0, 20) } : {}),
       },
     });
   }
@@ -646,6 +650,20 @@ export class Session {
     return this.emit(branch, agentId, {
       kind: "egress.reached",
       payload: { host: host.slice(0, 260) },
+    });
+  }
+
+  // ---- connectors (written by the session host, docs/24_connectors.md) -----------------
+
+  /** Which personal connectors are set aside now, and the sentence the stream shows for the change. */
+  connectorsChanged(
+    branch: string,
+    aside: { connector: ConnectorRef; because: string[] }[],
+    text: string,
+  ): SessionEvent {
+    return this.emit(branch, "system", {
+      kind: "connectors.changed",
+      payload: { aside: aside.slice(0, 50), text: text.slice(0, 600) },
     });
   }
 

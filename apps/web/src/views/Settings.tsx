@@ -22,6 +22,7 @@ import { type Theme, useTheme } from "../theme.js";
 import { requestTour } from "../tour.js";
 import { Avatar, ICONS, Icon, toast } from "../ui.js";
 import { MyAgent, TeamAgents } from "./AgentSettings.js";
+import { YourConnectors } from "./Connectors.js";
 import { TeamLook } from "./TeamLook.js";
 import { WorkspaceSettings } from "./WorkspaceSettings.js";
 
@@ -54,6 +55,7 @@ export function Settings({
         <h1>Settings</h1>
         <Profile identity={identity} />
         <WorkspaceSettings identity={identity} />
+        <YourConnectors identity={identity} />
         <MyAgent identity={identity} />
         <Notifications />
         <Appearance />

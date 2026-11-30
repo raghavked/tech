@@ -14,6 +14,7 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./styles/approval-dial.css";
 import "./styles/baton-handoff.css";
+import "./styles/connectors.css";
 import "./styles/council-table.css";
 import "./styles/network.css";
 import "./styles/providers.css";

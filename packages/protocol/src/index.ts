@@ -445,10 +445,29 @@ export const ToolCall = z.object({
 });
 export type ToolCall = z.infer<typeof ToolCall>;
 
+/**
+ * A connector a result came from or a model call drew on (docs/24_connectors.md). `owner` is
+ * the person whose own access a personal connector is; null for a workspace connector, which
+ * every member may use. `label` names it as a person would ("Ana's Mailbox").
+ */
+export const ConnectorRef = z.object({
+  id: z.string().max(80),
+  owner: z.string().max(128).nullable(),
+  label: z.string().max(200),
+});
+export type ConnectorRef = z.infer<typeof ConnectorRef>;
+
 export const ToolResult = z.object({
   callId: z.string(),
   ok: z.boolean(),
   output: z.string(),
+  /** The connector the result came from; a personal one is sent only to people it is shared with. */
+  connector: ConnectorRef.optional(),
+  /**
+   * Set by the server on the copy of a result it sends to a person the connector is not shared
+   * with: the label of the connector. `output` is then the sentence that says so, never the content.
+   */
+  withheld: z.string().max(200).optional(),
   /**
    * The guard's taint (docs/21_network_and_guard.md). `private`: the result holds data that
    * belongs to a person, named as a person would name the source ("Ana's private memory").
@@ -537,6 +556,11 @@ export const EventBody = z.discriminatedUnion("kind", [
       usage: Usage.optional(),
       /** Whose API answered (`anthropic`, `openai`, `google`, `custom`); absent for the stand-in and in older logs. */
       provider: z.string().max(40).optional(),
+      /**
+       * The personal connectors whose results this call could read (docs/24_connectors.md):
+       * what it wrote is sent only to people every one of them is shared with. Absent when none.
+       */
+      sources: z.array(ConnectorRef).max(20).optional(),
     }),
   ),
   base("agent.tool.requested", z.object({ turn: z.number().int(), call: ToolCall })),
@@ -693,6 +717,18 @@ export const EventBody = z.discriminatedUnion("kind", [
   ),
   /** The first time a branch reaches a host; the Details drawer lists them. */
   base("egress.reached", z.object({ host: z.string().max(260) })),
+  // ---- connectors: which personal connectors are set aside for who is present ------------
+  base(
+    "connectors.changed",
+    z.object({
+      /** Every personal connector set aside after this change, with the people it is not shared with. */
+      aside: z
+        .array(z.object({ connector: ConnectorRef, because: z.array(z.string().max(120)).max(20) }))
+        .max(50),
+      /** The sentence the stream shows once ("Bo joined. Ana's Mailbox is set aside while he is here."). */
+      text: z.string().max(600),
+    }),
+  ),
   base(
     "fleet.contention.mirrored",
     z.object({

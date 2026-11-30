@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { activePlan, type PlanStepInput, type Session } from "@henosis/kernel";
-import type { ToolCall } from "@henosis/protocol";
+import type { ConnectorRef, ToolCall } from "@henosis/protocol";
 import { browserRead, playwrightModule } from "./browser.js";
 import type { Net } from "./egress.js";
 import { type Outbound, shellOutbound } from "./guard.js";
@@ -67,6 +67,8 @@ export interface ToolOutput {
   output: string;
   private?: string[] | undefined;
   untrusted?: string[] | undefined;
+  /** The connector the output came from (docs/24_connectors.md); recorded on the result. */
+  connector?: ConnectorRef | undefined;
 }
 
 /**
@@ -108,6 +110,12 @@ export interface ToolImpl {
    * person once the branch has read private or untrusted data. Null for a call that stays in.
    */
   outbound?(args: Record<string, unknown>): Outbound | null;
+  /**
+   * Why the tool cannot be called right now, or null (a connector set aside while someone it
+   * is not shared with is present). An unavailable tool is not offered to the model, and a
+   * call to it fails with the sentence before anyone is asked to approve it.
+   */
+  unavailable?(): string | null;
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<string | ToolOutput>;
 }
 
@@ -127,12 +135,50 @@ export class ToolRegistry {
     return this.tools.get(name);
   }
   specs(): ToolSpec[] {
-    return [...this.tools.values()].map((t) => t.spec);
+    return this.all()
+      .filter((t) => !t.unavailable?.())
+      .map((t) => t.spec);
+  }
+  /** Every tool, offered or not. */
+  protected all(): ToolImpl[] {
+    return [...this.tools.values()];
   }
   /** Build a ToolCall with the registry's risk class for the tool. */
   call(id: string, name: string, args: Record<string, unknown>): ToolCall {
-    const t = this.tools.get(name);
+    const t = this.get(name);
     return { id, name, args, risk: t?.spec.risk ?? "irreversible" };
+  }
+  /**
+   * The same tools and, after them, the ones `more` answers at the moment it is asked: one
+   * session's connector tools, which change with who is present. A name the registry already
+   * has stays the registry's.
+   */
+  withDynamic(more: () => ToolImpl[]): ToolRegistry {
+    return new LayeredRegistry(this, more);
+  }
+}
+
+class LayeredRegistry extends ToolRegistry {
+  constructor(
+    private readonly base: ToolRegistry,
+    private readonly more: () => ToolImpl[],
+  ) {
+    super();
+  }
+  override register(tool: ToolImpl): this {
+    this.base.register(tool);
+    return this;
+  }
+  override withoutHostTools(): ToolRegistry {
+    return new LayeredRegistry(this.base.withoutHostTools(), this.more);
+  }
+  override get(name: string): ToolImpl | undefined {
+    return this.base.get(name) ?? this.more().find((t) => t.spec.name === name);
+  }
+  protected override all(): ToolImpl[] {
+    const own = (this.base as LayeredRegistry).all();
+    const names = new Set(own.map((t) => t.spec.name));
+    return [...own, ...this.more().filter((t) => !names.has(t.spec.name))];
   }
 }
 

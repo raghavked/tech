@@ -10,6 +10,10 @@
  * same members say the same things; as chair it writes a plan with one step per member and
  * the owners dealt round-robin.
  *
+ * Connectors (docs/24_connectors.md): a goal that names one of the session's connectors
+ * ("Look up ticket 42 in Tracker") calls the tool of it the words ask for, once, and says what
+ * came back; a connector that is set aside is not used, and the answer says whose it is.
+ *
  * Team skills (docs/22_skills.md): when the words of the directive match a skill it was told
  * of, it reads that skill once in a turn that plans or writes, and follows it: the skill's
  * first step joins the plan, the plan file lists the skill's steps, and the file the skill
@@ -460,6 +464,139 @@ function skillInPlay(req: ModelRequest, directive: string): SkillInPlay | null {
 }
 
 /** One line, cut to a length a plan step's title can carry. */
+/** The arguments a connector tool needs, from its schema and the words that asked for it. */
+function connectorArgs(schema: Record<string, unknown>, said: string): Record<string, unknown> {
+  const props = (schema.properties ?? {}) as Record<string, { type?: unknown }>;
+  const required = Array.isArray(schema.required) ? schema.required.map(String) : [];
+  const number = said.match(/\b\d+\b/)?.[0] ?? null;
+  const quoted = said.match(/"([^"]+)"/)?.[1] ?? null;
+  const args: Record<string, unknown> = {};
+  for (const key of required) {
+    const type = props[key]?.type;
+    if (type === "integer" || type === "number") args[key] = Number(number ?? 1);
+    else if (type === "boolean") args[key] = true;
+    else if (/(^|_)(id|key|number|ticket)$/i.test(key) && number) args[key] = number;
+    else args[key] = quoted ?? said;
+  }
+  return args;
+}
+
+/**
+ * A goal or a steer that names one of the session's connectors: call the tool of it the words
+ * ask for, once, and say what came back. A connector set aside for who is present is not
+ * used, and nothing read from it earlier is repeated. Null when no connector is named.
+ */
+function connectorDecision(req: ModelRequest, intentKey: string): Decision | null {
+  const listing = req.connectors ?? [];
+  if (!listing.length) return null;
+  const said = [req.intent.goal?.text ?? "", ...Object.values(req.intent.steers).map((s) => s.text)]
+    .filter(Boolean)
+    .join(" ");
+  const lower = said.toLowerCase();
+  // By its name as it is written ("Tracker"), as a word of its own: "write the docs" does not
+  // name a connector called Docs.
+  const names = (name: string) => {
+    const at = said.indexOf(name);
+    if (at < 0 || !name.trim()) return false;
+    const before = said[at - 1] ?? " ";
+    const after = said[at + name.length] ?? " ";
+    return !/[A-Za-z0-9]/.test(before) && !/[A-Za-z0-9]/.test(after);
+  };
+  const named = listing.filter((c) => names(c.name));
+  const aside = named.find((c) => c.aside);
+  if (aside) {
+    const owner = aside.ownerName ?? "Its owner";
+    return {
+      text: `That came from ${aside.label}, which is not shared with everyone here, so I cannot use it or repeat it now. ${owner} can share it, or I can ask ${aside.ownerName ?? "them"} for you.`,
+      toolCalls: [],
+      done: true,
+    };
+  }
+  const c = named[0];
+  if (!c) return null;
+  const writes =
+    /\b(create|add|file|open|send|post|update|close|reply|write|delete|comment)\b/.test(lower);
+  const tool =
+    (writes ? c.tools.find((t) => !t.readOnly) : c.tools.find((t) => t.readOnly)) ?? c.tools[0];
+  if (!tool) return { text: `${c.label} lists no tool I can call.`, toolCalls: [], done: true };
+  const risk = req.tools.find((t) => t.name === tool.name)?.risk ?? "external";
+  const id = (n: number) => `t${req.turn}_c${n}`;
+  if (req.planFirst && req.needsPlan)
+    return {
+      text: `Proposing a plan to use ${c.label} before doing anything.`,
+      toolCalls: [
+        {
+          id: id(0),
+          name: "plan.propose",
+          args: {
+            steps: [
+              {
+                id: "s1",
+                title: `Call ${tool.name}`,
+                detail: tool.readOnly
+                  ? `Read from ${c.label}`
+                  : `Write to ${c.label}: the team approves it first`,
+                estTokens: 300,
+                risk,
+              },
+            ],
+            rationale: "One call to the team's tool; nothing else is touched.",
+          },
+          risk: "read",
+        },
+      ],
+      done: false,
+    };
+  if (req.history.some((h) => h.includes(`connector ${intentKey}`)))
+    return { text: `Done: connector ${intentKey} was used already.`, toolCalls: [], done: true };
+  const results = new Map<string, { ok: boolean; output: string; withheld?: string | undefined }>();
+  for (const e of req.transcript)
+    if (e.role === "tool") for (const r of e.results) results.set(r.callId, r);
+  let call: ToolCall | null = null;
+  for (const e of req.transcript)
+    if (e.role === "assistant") for (const k of e.toolCalls) if (k.name === tool.name) call = k;
+  if (!call) {
+    const step = req.plan?.steps.find((x) => x.id === "s1");
+    return {
+      text: `${tool.readOnly ? "Reading from" : "Writing to"} ${c.label}.`,
+      toolCalls: [
+        ...(req.plan?.status === "approved" && step?.status === "pending"
+          ? [
+              {
+                id: `${id(9)}_s1`,
+                name: "plan.step",
+                args: { stepId: "s1" },
+                risk: "read" as const,
+              },
+            ]
+          : []),
+        { id: id(1), name: tool.name, args: connectorArgs(tool.schema, said), risk },
+      ],
+      done: false,
+    };
+  }
+  const result = results.get(call.id);
+  if (!result) return { text: `Waiting on ${c.label}.`, toolCalls: [], done: false, stopped: true };
+  if (result.withheld)
+    return {
+      text: `That came from ${c.label}, which is not shared with everyone here, so I cannot repeat it now.`,
+      toolCalls: [],
+      done: true,
+    };
+  if (!result.ok)
+    return {
+      text: `${c.label} did not do it: ${clip(result.output.split("\n")[0] ?? "", 300)}`,
+      toolCalls: [],
+      done: false,
+      stopped: true,
+    };
+  return {
+    text: `Done: connector ${intentKey}. ${c.label} answered: ${clip(pageText(result.output), 600)}`,
+    toolCalls: [],
+    done: true,
+  };
+}
+
 function clip(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
@@ -473,6 +610,9 @@ function decide(req: ModelRequest): Decision {
     steers: req.intent.steers,
     constraints: req.intent.constraints.map((c) => c.text),
   }).slice(0, 12);
+  // A goal that names one of the session's connectors acts in that tool.
+  const connector = connectorDecision(req, intentKey);
+  if (connector) return connector;
   // A goal that names a web address is read from the web, not built as a module.
   const web = webDecision(req, intentKey);
   if (web) return web;
