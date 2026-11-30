@@ -297,7 +297,9 @@ test("three approved sessions become a benchmark, a lead runs it, and a second r
   // Dismissed: it says so, cannot be run, and can be restored.
   await page.goto(benchUrl);
   await page.getByRole("button", { name: "Dismiss the benchmark Add a rate limiter" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Dismissed." })).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Dismissed. It is not run" }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Restore the benchmark Add a rate limiter" }).click();
   await expect(page.getByRole("button", { name: "Run", exact: true })).toBeVisible();
