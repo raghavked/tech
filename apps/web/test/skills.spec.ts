@@ -55,6 +55,8 @@ const rate5 = (page: Page) => planCard(page).getByRole("radio", { name: "5 of 5,
 test("a correction that ended well becomes a skill, a lead keeps it, and the next session follows it", async ({
   page,
 }) => {
+  // Two sessions, two plans and a library page: more than the default half minute on a busy machine.
+  test.setTimeout(120_000);
   const t = token();
   const ana = `ana-${t}`;
   const org = `acme-${t}`;
@@ -72,18 +74,18 @@ test("a correction that ended well becomes a skill, a lead keeps it, and the nex
   // Session one: the plan is sent back with a note, proposed again, approved, and the work is done.
   await newSession(page, `${org}-main`, `limiter-${t}`, "Rate limiter");
   await steer(page, "Rate limiter for the API");
-  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 15_000 });
+  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 30_000 });
   await planCard(page).getByLabel("A note with your decision (optional)").fill(NOTE);
   await planCard(page).getByRole("button", { name: "Ask to revise" }).click();
-  await expect(conversation(page)).toContainText("Revised plan", { timeout: 15_000 });
+  await expect(conversation(page)).toContainText("Revised plan", { timeout: 30_000 });
   await expect(planCard(page)).toContainText("Waiting for ratings");
   await rate5(page).click();
-  await expect(conversation(page)).toContainText("Done:", { timeout: 20_000 });
+  await expect(conversation(page)).toContainText("Done:", { timeout: 45_000 });
 
   // The session comes to rest and shows the skill drafted from that span, with what it was drawn from.
   const cards = skillCards(page);
   const card = cards.getByRole("article", { name: "A skill from this session: rate-limiter-api" });
-  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card).toContainText("Use this for a task like “Rate limiter for the API”.");
   await expect(card).toContainText("Drawn from a plan sent back and then approved · turn 3");
   // Keep, Edit and Dismiss are reached in that order from the keyboard.
@@ -124,21 +126,21 @@ test("a correction that ended well becomes a skill, a lead keeps it, and the nex
   await page.reload();
   await newSession(page, `${org}-uploads`, `uploads-${t}`, "Upload limits");
   await steer(page, "Upload rate limiter with a burst allowance");
-  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 15_000 });
+  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 30_000 });
   // It read the skill before planning, and the plan carries the skill's step.
   const used = conversation(page).getByRole("link", { name: "rate-limiter-api" }).first();
   await expect(conversation(page)).toContainText("Used the skill rate-limiter-api");
   await expect(planCard(page)).toContainText("Plan · 3 steps");
   await expect(planCard(page)).toContainText(`Follow the skill rate-limiter-api: ${NOTE}`);
   await rate5(page).click();
-  await expect(conversation(page)).toContainText("Wrote docs/limits.md", { timeout: 20_000 });
+  await expect(conversation(page)).toContainText("Wrote docs/limits.md", { timeout: 45_000 });
   await expect(conversation(page)).toContainText("Followed the skill rate-limiter-api.", {
-    timeout: 20_000,
+    timeout: 45_000,
   });
 
   // It went right the first time, with a 5: the session offers to save the prompt.
   const offer = skillCards(page).getByRole("form", { name: "This prompt worked first time." });
-  await expect(offer).toBeVisible({ timeout: 15_000 });
+  await expect(offer).toBeVisible({ timeout: 30_000 });
   await expect(offer).toContainText("Upload rate limiter with a burst allowance");
   await expect(offer).toContainText("approved with a rating of 5");
   await expect(offer.getByLabel("A name for it")).toHaveValue(
@@ -185,7 +187,7 @@ test("a correction that ended well becomes a skill, a lead keeps it, and the nex
   // A use at turn 1 of 2 opens that session looking back at turn 1.
   await uses.getByRole("link", { name: `uploads-${t}, turn 1` }).click();
   await expect(page.getByRole("button", { name: "Return to now" }).first()).toBeVisible({
-    timeout: 15_000,
+    timeout: 30_000,
   });
 
   // The editor: a new version, and the one it replaced is kept in the history.
@@ -357,18 +359,18 @@ test("skills are the workspace's own: an outsider sees none, a member proposes, 
   // With that on, a draft from a session is in use without the click, and the session says so.
   await newSession(page, `${org}-main`, `digest-${t}`, "Digest");
   await steer(page, "Weekly digest of open invoices");
-  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 15_000 });
+  await expect(planCard(page)).toContainText("Waiting for ratings", { timeout: 30_000 });
   await planCard(page)
     .getByLabel("A note with your decision (optional)")
     .fill("Group them by customer");
   await planCard(page).getByRole("button", { name: "Ask to revise" }).click();
-  await expect(conversation(page)).toContainText("Revised plan", { timeout: 15_000 });
+  await expect(conversation(page)).toContainText("Revised plan", { timeout: 30_000 });
   await rate5(page).click();
-  await expect(conversation(page)).toContainText("Done:", { timeout: 20_000 });
+  await expect(conversation(page)).toContainText("Done:", { timeout: 45_000 });
   await expect(skillCards(page)).toContainText(
     "weekly-digest-open-invoice is in use across the workspace.",
     {
-      timeout: 15_000,
+      timeout: 30_000,
     },
   );
   await expect(skillCards(page).getByRole("button", { name: /^Keep / })).toHaveCount(0);

@@ -211,8 +211,12 @@ test("a page the agent builds runs beside the chat as a static preview", async (
   await expect(page.getByRole("heading", { level: 1 })).toContainText(`Landing page for ${t}`);
   const button = page.getByRole("button");
   await expect(button).toHaveText("Pressed 0 times");
-  await button.click();
-  await expect(button).toHaveText("Pressed 1 time");
+  // The frame is written again whenever the agent writes one of the page's files, which starts
+  // the page (and its count) over: press until a press is counted.
+  await expect(async () => {
+    await button.click();
+    await expect(button).toHaveText(/Pressed [1-9]\d* times?/, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
   await expect(button).toHaveCSS("border-radius", "999px");
   // From inside, the app around it cannot be reached and nothing can be fetched.
   const probe = await page.locator("body").evaluate(async () => {

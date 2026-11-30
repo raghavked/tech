@@ -18,7 +18,12 @@ export default defineConfig({
   // test/live.spec.ts proves a hosted deployment and has its own config (playwright.live.config.ts).
   testIgnore: /live\.spec\.ts$/,
   timeout: 60_000,
-  retries: 0,
+  // Every flow shares one server and one built app, and the suite runs two files at a time: an
+  // assertion gets longer than the default five seconds before it is called a failure.
+  expect: { timeout: 10_000 },
+  // In CI a flow that fails once is run once more and reported as flaky, not hidden; locally a
+  // failure is a failure.
+  retries: process.env.CI ? 1 : 0,
   use: {
     baseURL: `http://127.0.0.1:${WEB_PORT}`,
     // A preinstalled Chromium can be used instead of a download (e.g. cloud sandboxes).

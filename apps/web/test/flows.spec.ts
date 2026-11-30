@@ -885,7 +885,10 @@ test("a council: Ana convenes four models, they answer and discuss, she rates th
   await expect(
     conclusion.getByRole("list", { name: "What each step reported" }).getByRole("listitem"),
   ).toHaveCount(5);
-  await expect(conclusion.getByRole("region", { name: "Dissent" })).toHaveCount(1);
+  // Whether anyone dissents follows from the task's own words (the stand-in's stance is a hash
+  // of them): one Dissent region when someone did, none beside "No dissent recorded." when not.
+  const noDissent = (await conclusion.getByText("No dissent recorded.").count()) > 0;
+  await expect(conclusion.getByRole("region", { name: "Dissent" })).toHaveCount(noDissent ? 0 : 1);
   // The concluded council's plan is a record: nothing on it decides anything any more.
   await expect(plan.getByRole("button", { name: /Approve now|Ask to revise|Reject/ })).toHaveCount(
     0,
