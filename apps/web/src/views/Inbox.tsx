@@ -591,7 +591,8 @@ function InboxRow({
           (n.kind === "contention" ||
             n.kind === "blocked" ||
             n.kind === "done" ||
-            n.kind === "skill") && (
+            n.kind === "skill" ||
+            n.kind === "benchmark") && (
             <button type="button" className="btn sm" onClick={onOpen}>
               {copy.inbox.open}
             </button>

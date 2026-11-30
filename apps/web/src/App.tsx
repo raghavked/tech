@@ -31,6 +31,7 @@ import { Home } from "./views/Home.js";
 import {
   Approvals,
   Audit,
+  Benchmarks,
   ChatView,
   GlancePanel,
   Inbox,
@@ -305,6 +306,8 @@ function View({
       return <Search q={route.q} org={route.org} me={me} ctx={ctx} />;
     case "skills": // team skills: the workspace's library
       return <Skills route={route} identity={identity} me={me} ctx={ctx} />;
+    case "benchmarks": // benchmarks from the team's own work
+      return <Benchmarks route={route} identity={identity} me={me} ctx={ctx} />;
     case "join": // an invitation link to a workspace
       return <Join key={route.token} token={route.token} identity={identity} ctx={ctx} />;
     case "audit": // governance: the audit trail of a workspace

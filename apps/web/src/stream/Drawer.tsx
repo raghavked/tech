@@ -32,6 +32,7 @@ import { AgentCard, Avatar, ErrorLine, ICONS, Icon } from "../ui.js";
 import { DeleteSession } from "../views/GovernanceCards.js";
 import { ReplayToggle } from "../views/ReplayScrubber.js";
 import { mayTakeBaton, takeBaton } from "./BatonLane.js";
+import { BenchmarkSection } from "./BenchmarkSection.js";
 import { describeCall } from "./blocks.js";
 import { ConnectorsSection } from "./ConnectorsSection.js";
 import { NetworkSection } from "./Egress.js";
@@ -766,6 +767,7 @@ function DetailsFace({
       {!hot && usage}
       <NetworkSection s={s} />
       <ConnectorsSection s={s} me={me.id} projectId={projectId} />
+      <BenchmarkSection s={s} me={me.id} orgId={orgId} />
       <section className="group" aria-label={copy.details.gates}>
         <h3>
           {copy.details.gates}

@@ -21,6 +21,7 @@ import "./styles/governance.css";
 import "./styles/network.css";
 import "./styles/providers.css";
 import "./styles/skills.css";
+import "./styles/benchmarks.css";
 import "./styles/spend-ring.css";
 import "./styles/surfaces-night.css";
 import "./styles/work.css";

@@ -58,6 +58,17 @@ export type Route =
       project: string | null;
       skill: string | null;
     }
+  /**
+   * Benchmarks (docs/27_benchmarks.md): `#/benchmarks[/:orgId[/:benchmark]]`. `?run=` opens one
+   * run of the benchmark, `&vs=` a second one beside it.
+   */
+  | {
+      name: "benchmarks";
+      orgId: string | null;
+      benchmarkId: string | null;
+      run: string | null;
+      vs: string | null;
+    }
   /** An invitation link to a workspace: `#/join/<token>`. */
   | { name: "join"; token: string }
   /** The audit trail (docs/26_governance.md): `#/audit[/:orgId][?session=<id>]`. */
@@ -112,6 +123,14 @@ export function parseHash(hash: string): Route {
       write: params.get("new") === "1",
       project: params.get("project"),
       skill: params.get("skill"),
+    };
+  if (parts[0] === "benchmarks")
+    return {
+      name: "benchmarks",
+      orgId: parts[1] ?? null,
+      benchmarkId: parts[2] ?? null,
+      run: params.get("run"),
+      vs: params.get("vs"),
     };
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "audit")

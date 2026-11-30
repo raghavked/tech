@@ -29,6 +29,8 @@ export type NotificationKind =
   | "search"
   /** A skill drafted from a session, raised to the project's leads (docs/22_skills.md). */
   | "skill"
+  /** A benchmark made from recurring work, raised to the leads (docs/27_benchmarks.md). */
+  | "benchmark"
   /** The desk (docs/25_desk_and_followups.md): a question for a person, its answer, a reminder. */
   | "question"
   | "answer"

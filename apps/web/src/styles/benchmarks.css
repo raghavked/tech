@@ -1,0 +1,566 @@
+/*
+ * Benchmarks (docs/27_benchmarks.md): the page (views/Benchmarks.tsx) and the section a
+ * session's Details shows (stream/BenchmarkSection.tsx). Tokens only; both themes follow from
+ * them. Names and titles are the sans at 600, numbers the sans with tabular figures, and the
+ * mono is kept for paths, commands and model ids.
+ */
+
+/* ---- the page ---------------------------------------------------------------------------- */
+.bm-page {
+  gap: 28px;
+}
+.bm-page h2 {
+  margin: 0;
+  font: var(--t-name);
+  color: var(--ink);
+}
+.bm-page h2 .n {
+  margin-left: 8px;
+  font: var(--t-num-sm);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.bm-page h3 {
+  margin: 0;
+  font: var(--t-name-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.bm-page p {
+  margin: 0;
+}
+.bm-page .group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bm-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.bm-group-head h2:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+.bm-group-head .btn {
+  text-decoration: none;
+}
+.bm-honest {
+  max-width: 64ch;
+}
+.bm-failed,
+.bm-dismissed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.bm-dismissed {
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+/* ---- lists: benchmarks, cases, rubric lines ------------------------------------------------ */
+.bm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.bm-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 14px 18px;
+}
+.bm-row + .bm-row {
+  border-top: 1px solid var(--line);
+}
+.bm-row-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+.bm-row-main > p {
+  flex-basis: 100%;
+}
+.bm-row-main .name {
+  font: var(--t-name-sm);
+  color: var(--ink);
+  text-decoration: none;
+}
+.bm-row-main a.name:hover {
+  text-decoration: underline;
+}
+.bm-row-main code {
+  font: var(--t-mono-sm);
+}
+.bm-row-last {
+  flex: 0 1 auto;
+  align-self: center;
+  color: var(--ink-2);
+}
+.bm-row-last b {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* ---- starting a run ------------------------------------------------------------------------ */
+.bm-runpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--select-line);
+  border-radius: var(--radius);
+  background: var(--select-wash);
+}
+.bm-runpanel fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.bm-runpanel legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.bm-runpanel .check,
+.bm-runs .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.bm-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.bm-modelid {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.bm-modelid input,
+.bm-rubric-add input,
+.bm-session-form input,
+.bm-session-form select {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--t-ui);
+  min-width: 0;
+}
+.bm-modelid input {
+  font: var(--t-mono-sm);
+  width: 220px;
+  max-width: 100%;
+}
+.bm-notes {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bm-error {
+  color: var(--danger-ink, var(--danger));
+}
+
+/* ---- the chart ----------------------------------------------------------------------------- */
+.bm-trend .chart-legend {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.bm-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bm-key .mono {
+  font: var(--t-mono-sm);
+  color: var(--ink-2);
+}
+.bm-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 24px;
+}
+.bm-panel .tick {
+  font: 11px var(--font);
+  fill: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.bm-panel .tick.name {
+  font-size: 12px;
+  fill: var(--ink-2);
+}
+.bm-point {
+  cursor: default;
+}
+.bm-trend .chart-reading {
+  margin-top: 6px;
+  color: var(--ink-2);
+  min-height: 1.4em;
+}
+
+/* ---- the runs table ------------------------------------------------------------------------ */
+.bm-tablewrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.bm-runs {
+  border-collapse: collapse;
+  width: 100%;
+  font: var(--t-ui);
+}
+.bm-runs th,
+.bm-runs td {
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--line);
+}
+.bm-runs tbody tr:last-child td {
+  border-bottom: 0;
+}
+.bm-runs th {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.bm-runs .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.bm-runs td.mono {
+  font: var(--t-mono-sm);
+  overflow-wrap: anywhere;
+}
+.bm-runs td b {
+  font-weight: 600;
+}
+.bm-state {
+  color: var(--ink-2);
+}
+.bm-state progress {
+  width: 120px;
+  height: 6px;
+  margin-right: 10px;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.bm-rowactions {
+  white-space: nowrap;
+  text-align: right;
+}
+.bm-rowactions .btn {
+  text-decoration: none;
+}
+.bm-rowactions > * + * {
+  margin-left: 6px;
+}
+
+/* ---- one run, or two side by side ---------------------------------------------------------- */
+.bm-versus {
+  color: var(--ink-2);
+}
+.bm-versus b {
+  font-weight: 500;
+  color: var(--ink);
+}
+.bm-cases {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bm-case {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
+}
+.bm-case header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bm-verdicts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bm-verdict {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: var(--t-caption);
+  font-weight: 500;
+}
+.bm-verdict.ok {
+  border-color: transparent;
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+.bm-verdict.bad {
+  border-color: transparent;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+.bm-numbers {
+  border-collapse: collapse;
+  width: 100%;
+  font: var(--t-ui);
+}
+.bm-numbers th,
+.bm-numbers td {
+  padding: 5px 12px 5px 0;
+  text-align: left;
+  vertical-align: baseline;
+  border-top: 1px solid var(--line);
+}
+.bm-numbers th {
+  width: 170px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.bm-numbers thead :is(th, td) {
+  width: auto;
+  border-top: 0;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.bm-rubric-verdicts li {
+  font: var(--t-ui);
+}
+.bm-more,
+.bm-rubric-verdicts,
+.bm-refused,
+.bm-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bm-refused .mono {
+  font: var(--t-mono-sm);
+  overflow-wrap: anywhere;
+}
+.bm-refused b {
+  font-weight: 500;
+}
+.bm-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.bm-file .path {
+  font: var(--t-mono-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.bm-diffnote {
+  padding: 6px 0;
+}
+.bm-diff {
+  margin-top: 6px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.bm-diff table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font: var(--t-mono);
+  font-size: 12.5px;
+}
+.bm-diff td {
+  padding: 0;
+  vertical-align: top;
+}
+.bm-diff code {
+  display: block;
+  padding: 0 12px 0 6px;
+  font: inherit;
+  white-space: pre;
+}
+.bm-diff .no {
+  width: 1%;
+  min-width: 36px;
+  padding: 0 8px 0 6px;
+  text-align: right;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  white-space: nowrap;
+}
+.bm-diff .sign {
+  width: 16px;
+  text-align: center;
+  user-select: none;
+  font-weight: 500;
+}
+.bm-diff .text {
+  width: 100%;
+  color: var(--ink);
+}
+.bm-diff tr.add {
+  background: var(--ok-soft);
+  box-shadow: inset 3px 0 0 var(--ok);
+}
+.bm-diff tr.add .sign,
+.bm-diff tr.add .no {
+  color: var(--ok-ink);
+}
+.bm-diff tr.del {
+  background: var(--danger-soft);
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+.bm-diff tr.del .sign,
+.bm-diff tr.del .no {
+  color: var(--danger-ink);
+}
+.bm-diff tr.hunk td {
+  padding: 4px 12px;
+  color: var(--ink-3);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+/* ---- the rubric ---------------------------------------------------------------------------- */
+.bm-rubric-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bm-rubric-add input {
+  flex: 1 1 280px;
+}
+
+/* ---- a session's Details ------------------------------------------------------------------- */
+.bm-session p {
+  margin: 0 0 8px;
+}
+.bm-session-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bm-session-form label {
+  font: var(--t-caption);
+  color: var(--ink-2);
+}
+.bm-session-form .bm-actions {
+  margin-top: 6px;
+}
+
+/* ---- a phone: the chart's panels stack, and a run reads as a card ---------------------------- */
+@media (max-width: 720px) {
+  .bm-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bm-runs thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .bm-runs,
+  .bm-runs tbody,
+  .bm-runs tr,
+  .bm-runs td {
+    display: block;
+    width: 100%;
+  }
+  .bm-runs tr {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .bm-runs tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .bm-runs td {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 3px 0;
+    border: 0;
+    text-align: right;
+  }
+  .bm-runs td[data-label]:not([data-label=""])::before {
+    content: attr(data-label);
+    color: var(--ink-3);
+    font: var(--t-caption);
+    text-align: left;
+    flex: none;
+  }
+  .bm-runs td.bm-state {
+    justify-content: flex-start;
+    align-items: center;
+    text-align: left;
+  }
+  .bm-runs td.bm-rowactions {
+    justify-content: flex-end;
+    padding-top: 8px;
+  }
+  .bm-numbers th {
+    width: 42%;
+  }
+  .bm-row {
+    padding: 12px 14px;
+  }
+}

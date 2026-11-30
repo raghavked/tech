@@ -24,6 +24,7 @@ import {
 import type { ShellContext } from "./App.js";
 import { api, type Me, type SessionRow } from "./api.js";
 import { pendingOf } from "./approvalsQueue.js";
+import { BENCH_ICON, benchPaths } from "./benchmarks.js";
 import { useFrame } from "./breakpoints.js";
 import { useChatUnread } from "./chat.js";
 import { copy } from "./copy.js";
@@ -174,6 +175,8 @@ export const Rail = memo(function Rail({
   const activeTeam = route.name === "management" ? route.teamId : null;
   const activeMemory = route.name === "memory" ? route.orgId : null;
   const activeSkills = route.name === "skills" ? (route.orgId ?? projects[0]?.orgId ?? null) : null;
+  const activeBenchmarks =
+    route.name === "benchmarks" ? (route.orgId ?? projects[0]?.orgId ?? null) : null;
   const activeGroup = route.name === "chat" ? route.groupId : null;
   const activeCouncil = route.name === "chat" ? route.councilId : null;
   const activeGroups = route.name === "chat" && !route.groupId && !route.newGroup;
@@ -538,6 +541,18 @@ export const Rail = memo(function Rail({
                 active={activeSkills === id}
               >
                 {orgs.length > 1 ? copy.skills.orgSkills(name) : copy.skills.rail}
+              </RailItem>
+            ))}
+          {/* benchmarks: one item per org, after its skills */}
+          {identity &&
+            orgs.map(([id, name]) => (
+              <RailItem
+                key={`benchmarks-${id}`}
+                href={benchPaths.list(id)}
+                icon={BENCH_ICON}
+                active={activeBenchmarks === id}
+              >
+                {orgs.length > 1 ? copy.benchmarks.orgBenchmarks(name) : copy.benchmarks.rail}
               </RailItem>
             ))}
           {identity && orgs.length > 0 && (

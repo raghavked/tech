@@ -87,6 +87,8 @@ export function groupOf(n: Notification, acted = false): InboxGroup {
   if (isDecision(n)) return "needs-you";
   // A skill drafted for a lead to keep is addressed to them and stops nothing: it sits with the mentions.
   if (n.kind === "mention" || n.kind === "search" || n.kind === "skill") return "mentions";
+  // A benchmark made from recurring work is addressed to the leads the same way.
+  if (n.kind === "benchmark") return "mentions";
   if (n.kind === "question" || n.kind === "answer" || n.kind === "followup") return "mentions";
   return "done";
 }
@@ -109,6 +111,7 @@ export function matchesFilter(n: Notification, f: InboxFilter, acted = false): b
         n.kind === "mention" ||
         n.kind === "search" ||
         n.kind === "skill" ||
+        n.kind === "benchmark" ||
         n.kind === "question" ||
         n.kind === "answer" ||
         n.kind === "followup"

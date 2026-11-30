@@ -24,6 +24,7 @@ import {
 import {
   type AgentProfile,
   deriveProjectRole,
+  MODEL_ID_PATTERN,
   PROJECT_RANK,
   ProjectClientMessage,
   type ProjectEvent,
@@ -40,6 +41,8 @@ import {
   type ServerMessage,
   type SessionEvent,
   type SessionPolicy,
+  type UsageQuery,
+  type UsageReport,
   usageTotal,
 } from "@henosis/protocol";
 import {
@@ -56,6 +59,9 @@ import { z } from "zod";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { handleAuditApi } from "./auditApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
+import { BenchmarkRunner, BenchmarkWatcher } from "./benchmarkRun.js";
+import { type Benchmark, BenchmarkError, BenchmarkRegistry } from "./benchmarks.js";
+import { handleBenchmarksApi, withBenchmarkUsage } from "./benchmarksApi.js";
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
 import { ConnectorRegistry } from "./connectors.js";
@@ -81,6 +87,7 @@ import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./
 import { KeyVault } from "./keys.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
 import {
+  agentProviderOf,
   type KeyedEndpoint,
   ModelFactory,
   type ModelUse,
@@ -330,6 +337,10 @@ export class HenosisServer {
   /** Team skills (docs/22_skills.md): each workspace's library, and the watcher that drafts from sessions. */
   readonly skills: SkillRegistry;
   readonly skillWatcher: SkillWatcher;
+  /** Benchmarks from the team's own work (docs/27_benchmarks.md): the cases, the watcher, the runs. */
+  readonly benchmarks: BenchmarkRegistry;
+  readonly benchmarkWatcher: BenchmarkWatcher;
+  readonly benchmarkRunner: BenchmarkRunner;
   /** Private sessions: who may read which (privacy.ts). */
   readonly privacy: SessionPrivacy;
   /** The desk: the workspace's own agent, its questions and its follow-ups (desk.ts). */
@@ -466,6 +477,27 @@ export class HenosisServer {
       },
       removeSession: (projectId, sessionId) => this.removeSession(projectId, sessionId),
       now: opts.now,
+      log: opts.log,
+    });
+    this.benchmarks = new BenchmarkRegistry(this.store);
+    this.benchmarkWatcher = new BenchmarkWatcher({
+      registry: this.benchmarks,
+      sessionsOf: (orgId) => this.benchmarkSessions(orgId),
+      isPrivate: (sessionId) => this.privacy.isPrivate(sessionId),
+      namesOf: (orgId) => this.peopleOf(orgId).map((p) => p.name),
+      onProposed: (orgId, benchmark) => this.raiseBenchmark(orgId, benchmark),
+      ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
+      log: opts.log,
+    });
+    this.benchmarkRunner = new BenchmarkRunner({
+      registry: this.benchmarks,
+      tools: () => this.tools,
+      modelFor: (orgId, target) => this.benchmarkModel(orgId, target.provider, target.model),
+      // A rubric line is judged only on the workspace's own key, never on one of the server's.
+      judgeFor: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
+      skillsFor: (orgId, projectId) => this.skills.inScope(orgId, projectId, "recipe"),
+      onUsage: (_orgId, userId, usage) => this.usageDays.record(userId, usage),
+      ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
       log: opts.log,
     });
     this.orgs.tenancy = opts.tenancy ?? "shared";
@@ -906,6 +938,8 @@ export class HenosisServer {
             { orgId: ref.orgId, projectId, sessionId, session: sh.session },
             e,
           );
+        // Benchmarks: a workflow that recurs is noticed when a session of it comes to rest.
+        if (!this.privacy.isPrivate(sessionId)) this.benchmarkWatcher.onSessionEvent(ref.orgId, e);
       });
     });
     return p;
@@ -1531,6 +1565,104 @@ export class HenosisServer {
     }
   }
 
+  // ---- benchmarks (docs/27_benchmarks.md) ---------------------------------------------------
+
+  /** A workspace's sessions that are open to the workspace, for the benchmark watcher: never a private one. */
+  private benchmarkSessions(orgId: string) {
+    const ids = new Set<string>();
+    for (const t of this.orgs.orgs.orgs.find((o) => o.id === orgId)?.teams ?? [])
+      for (const p of t.projects) ids.add(p.id);
+    for (const id of this.projects.keys()) if (this.orgs.project(id)?.orgId === orgId) ids.add(id);
+    const out = [];
+    for (const projectId of ids) {
+      let host: ProjectHost;
+      try {
+        host = this.project(projectId);
+      } catch {
+        continue;
+      }
+      for (const [sessionId, sh] of host.hosts)
+        if (!this.privacy.isPrivate(sessionId))
+          out.push({
+            projectId,
+            sessionId,
+            session: sh.session,
+            // The log as nobody in particular may read it: nothing of a personal connector.
+            events: sh.eventsFor(MAIN_BRANCH, null),
+          });
+    }
+    return out;
+  }
+
+  /**
+   * The model a benchmark run is on: the workspace's default, or a provider the workspace has
+   * connected (with a model id of its own, or the provider's default). A provider it has not
+   * connected is refused: a run never falls back to a key that is not the workspace's.
+   */
+  private benchmarkModel(orgId: string, provider: string | null, model: string): Model {
+    if (!provider) return this.models.sessionModel(orgId);
+    const usable = this.models.usable(orgId).find((p) => p === provider);
+    if (!usable)
+      throw new BenchmarkError(
+        "conflict",
+        "This workspace has not connected that provider. Connect it in Settings, or pick another model.",
+      );
+    if (model && !MODEL_ID_PATTERN.test(model))
+      throw new BenchmarkError("invalid", "That is not a model id.");
+    return this.models.modelFor(
+      { id: "benchmark", provider: agentProviderOf(usable), model },
+      orgId,
+    );
+  }
+
+  /**
+   * A benchmark was made from recurring work: it is raised once to the leads of the projects
+   * its sessions were in and to the workspace's admins. It is kept unless one of them
+   * dismisses it; the notice opens it.
+   */
+  private raiseBenchmark(orgId: string, benchmark: Benchmark): void {
+    const leads = new Set<string>();
+    for (const projectId of new Set(benchmark.cases.map((c) => c.source.projectId))) {
+      for (const m of Object.values(this.projects.get(projectId)?.state().members ?? {}))
+        if (m.role !== "member") leads.add(m.userId);
+      for (const id of this.leadsOf(orgId, projectId)) leads.add(id);
+    }
+    for (const p of this.orgs.members(orgId)) if (p.role === "admin") leads.add(p.id);
+    // A one-org server with no users.json takes everyone on trust: the people whose sessions
+    // these were are told.
+    if (leads.size === 0 && !this.orgs.strict && this.orgs.users.size === 0)
+      for (const c of benchmark.cases) if (c.source.ownerId) leads.add(c.source.ownerId);
+    const n = benchmark.cases.length;
+    for (const userId of leads) {
+      if (NOT_A_PERSON.test(userId)) continue;
+      if (this.orgs.strict && !this.orgs.isMember(userId, orgId)) continue;
+      this.notifier.notify(userId, {
+        kind: "benchmark",
+        who: "A benchmark",
+        verb: `from ${n} sessions:`,
+        what: benchmark.name,
+        body: "Made from work the team approved · kept unless you dismiss it",
+        link: "henosis://inbox",
+        route: `#/benchmarks/${encodeURIComponent(orgId)}/${encodeURIComponent(benchmark.id)}`,
+        tag: `benchmark:${benchmark.id}`,
+        ref: benchmark.id,
+      });
+    }
+  }
+
+  /** The usage report with the benchmark runs of the workspace it reads counted in. */
+  private withBenchmarkRuns(report: UsageReport, q: UsageQuery): UsageReport {
+    // On a one-org server a report that names no organisation reads the one there is.
+    const orgIds = q.org ? [q.org] : this.orgs.strict ? [] : this.benchmarks.orgIds();
+    let out = report;
+    for (const orgId of orgIds)
+      out = withBenchmarkUsage(out, this.benchmarks.runs(orgId), q, orgId, {
+        benchmark: (id) => this.benchmarks.get(orgId, id)?.name ?? "a benchmark",
+        person: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+      });
+    return out;
+  }
+
   /** A session of a workspace, opened, for the library's routes; null when the workspace has none of that id. */
   private sessionInOrg(orgId: string, sessionId: string) {
     const home = this.sessionHome(sessionId);
@@ -1609,6 +1741,7 @@ export class HenosisServer {
           this.orgs.reload();
         if (changed.includes("keys")) this.vault.reload();
         if (changed.includes("skills")) this.skills.reload();
+        if (changed.includes("benchmarks")) this.benchmarks.reload();
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
         if (changed.includes("audit")) this.governance.reload();
@@ -1772,6 +1905,8 @@ export class HenosisServer {
     for (const t of this.memoryTimers.values()) clearTimeout(t);
     this.memoryTimers.clear();
     this.skillWatcher.close();
+    this.benchmarkWatcher.close();
+    this.benchmarkRunner.close();
     for (const c of this.councils.values()) c.close();
     for (const p of this.projects.values()) p.close();
     for (const c of this.chats.values()) c.close();
@@ -2161,6 +2296,50 @@ export class HenosisServer {
         )
       )
         return true;
+      // Benchmarks from the team's own work (benchmarksApi.ts): cases, runs and their scores.
+      if (
+        handleBenchmarksApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            registry: this.benchmarks,
+            runner: this.benchmarkRunner,
+            watcher: this.benchmarkWatcher,
+            nameOf: (id) => this.names.get(id) ?? null,
+            ledgerLead: (orgId, userId) =>
+              [...this.projects.values()].some(
+                (p) =>
+                  this.orgs.project(p.projectId)?.orgId === orgId &&
+                  p.project.rankOf(userId) >= PROJECT_RANK.lead,
+              ),
+            sessionOf: (orgId, sessionId) => {
+              const found = this.sessionInOrg(orgId, sessionId);
+              const sh = found ? this.projects.get(found.projectId)?.hosts.get(sessionId) : null;
+              return found && sh ? { ...found, events: sh.eventsFor(MAIN_BRANCH, null) } : null;
+            },
+            reads: (userId, sessionId) => this.privacy.reads(userId, sessionId),
+            isPrivate: (sessionId) => this.privacy.isPrivate(sessionId),
+            namesOf: (orgId) => this.peopleOf(orgId).map((p) => p.name),
+            targetsOf: (orgId) => [
+              { provider: null, model: this.models.sessionModelName(orgId), label: "" },
+              ...this.models.usable(orgId).map((p) => ({
+                provider: p,
+                model: this.vault.describe(orgId, p).model,
+                label: this.models.endpoint(orgId, p).label,
+              })),
+            ],
+            judges: (orgId) => this.models.keyed(orgId),
+            settled: (benchmark) => this.notifier.settle([`benchmark:${benchmark.id}`]),
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
       // team-theme: GET reads a team's look; PUT (a lead or manager of the team) sets or clears it.
       const tt = url.pathname.match(/^\/api\/teams\/([^/]+)\/theme$/);
       if (tt) {
@@ -2220,14 +2399,18 @@ export class HenosisServer {
           // A private session's spend is the workspace's money: counted for everyone, listed
           // without its title for a lead, and not listed for anyone else off its list.
           redactUsage(
-            computeUsage(
-              {
-                root: this.opts.root,
-                store: this.store,
-                projects: this.projects,
-                chats: this.chats,
-                orgs: this.orgs,
-              },
+            // A benchmark run's tokens are the workspace's spend too (benchmarksApi.ts).
+            this.withBenchmarkRuns(
+              computeUsage(
+                {
+                  root: this.opts.root,
+                  store: this.store,
+                  projects: this.projects,
+                  chats: this.chats,
+                  orgs: this.orgs,
+                },
+                usageQueryOf(url.searchParams),
+              ),
               usageQueryOf(url.searchParams),
             ),
             see,
