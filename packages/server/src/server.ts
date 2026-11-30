@@ -56,6 +56,8 @@ import {
 } from "@henosis/runner";
 import { type RawData, type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
+import { type AccountMailer, Accounts } from "./accounts.js";
+import { handleAccountsApi } from "./accountsApi.js";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { handleAuditApi } from "./auditApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
@@ -146,6 +148,16 @@ export interface ServerOptions {
    * verifies ID tokens from the provider named (`authConfigFromEnv` reads HENOSIS_OIDC_*).
    */
   auth?: AuthConfig | undefined;
+  /**
+   * Built-in accounts (accounts.ts): the mailer codes go out through and the address they
+   * come from; without both, no email is proven and no password is reset by mail.
+   */
+  mail?: { mailer: AccountMailer; from: string } | undefined;
+  /**
+   * How many proxies in front of this server write `x-forwarded-for` (accountsApi.ts). 0, the
+   * default, counts the account limits by the socket's own address and reads no header.
+   */
+  trustProxy?: number | undefined;
   defaultPolicy?: SessionPolicy;
   log?: (line: string) => void;
   /** Which adapters run beside this server; reported by GET /api/integrations. */
@@ -282,6 +294,8 @@ interface Connection {
   dropOrg(orgId: string, why: string): void;
   /** A session's list changed: a socket whose person is no longer on it lets go of the session. */
   dropSession(sessionId: string, gone?: string): void;
+  /** Close the socket (the person's sessions ended); a client still signed in dials again. */
+  end(): void;
 }
 
 type AnyClientMessage = ClientMessage | ProjectClientMessage | ChatClientMessage;
@@ -322,6 +336,8 @@ export class HenosisServer {
   readonly notifier: Notifier;
   /** Who is asking: dev-mode assertions or verified ID tokens (auth.ts). */
   readonly auth: Auth;
+  /** The server's own accounts and their sessions; null outside `accounts` mode. */
+  readonly accounts: Accounts | null;
   /** Tokens per person per calendar day, for the glance's "tokens today" (glance.ts); a file under `root` in every edition. */
   readonly usageDays: UsageDays;
   /** "Keep this search": saved queries per person, persisted at <root>/searches.json. */
@@ -364,6 +380,27 @@ export class HenosisServer {
     this.store = opts.store ?? new FileStore(opts.root);
     this.orgs = new OrgRegistry(this.store);
     this.auth = new Auth(opts.auth ?? { mode: "dev", token: opts.token });
+    this.accounts =
+      opts.auth?.mode === "accounts"
+        ? new Accounts({
+            store: this.store,
+            signup: opts.auth.signup,
+            mailer: opts.mail?.mailer,
+            mailFrom: opts.mail?.from,
+            log: opts.log,
+          })
+        : null;
+    const accounts = this.accounts;
+    if (accounts)
+      this.auth.useAccounts({
+        // A token this process does not know may be one another instance just made.
+        verify: async (token) =>
+          accounts.principalOfToken(token) ??
+          (this.store.refreshDocs
+            ? this.freshen(true).then(() => accounts.principalOfToken(token))
+            : null),
+        describe: () => ({ signup: accounts.signup, mail: accounts.mail }),
+      });
     this.notifier = new Notifier(this.store, null, opts.log ?? (() => {}));
     this.usageDays = new UsageDays(opts.root);
     this.searches = new SavedSearches(opts.root);
@@ -528,7 +565,7 @@ export class HenosisServer {
     // supabase mode on a one-org server: a verified stranger is placed by the auto-join rules
     // (orgs.ts). On a server of workspaces nobody is placed: people make or join a workspace.
     this.orgs.autoJoin =
-      opts.auth?.mode === "supabase" && !this.orgs.strict
+      (opts.auth?.mode === "supabase" || opts.auth?.mode === "accounts") && !this.orgs.strict
         ? (opts.auth.autoJoin ?? DEFAULT_AUTO_JOIN)
         : [];
     for (const o of this.orgs.orgs.orgs) this.chat(o.id);
@@ -1745,6 +1782,8 @@ export class HenosisServer {
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
         if (changed.includes("audit")) this.governance.reload();
+        if (changed.some((n) => n === "accounts" || n === "account-sessions"))
+          this.accounts?.reload();
       })
       .catch((err: unknown) => {
         this.opts.log?.(
@@ -1967,6 +2006,30 @@ export class HenosisServer {
       void this.auth.describe().then((d) => json(200, d));
       return;
     }
+    // Built-in accounts (accountsApi.ts): signing up and in happen before anyone is signed in.
+    if (
+      this.accounts &&
+      handleAccountsApi(
+        req,
+        res,
+        url,
+        {
+          accounts: this.accounts,
+          orgs: this.orgs,
+          trustProxy: this.opts.trustProxy ?? 0,
+          serving: () => this.serving(),
+          fresh: () => this.freshen(true),
+          // Sessions of this person ended: their open sockets close, and only a browser that
+          // still holds a live session comes back.
+          onSessionsEnded: (userId) => {
+            for (const c of this.connections) if (c.userId() === userId) c.end();
+          },
+          log: this.opts.log,
+        },
+        json,
+      )
+    )
+      return;
     // Writes, and the two reads a person makes right after making or joining a workspace,
     // answer from documents read this instant; other reads from ones a moment old at most.
     const fresh =
@@ -2824,6 +2887,7 @@ export class HenosisServer {
         hostProject = null;
         send({ type: "error", message: gone ?? NOW_PRIVATE });
       },
+      end: () => ws.close(1008, "signed out"),
     };
     this.connections.add(conn);
     /**

@@ -797,6 +797,16 @@ export class OrgRegistry {
     return row;
   }
 
+  /** A person changed the name they go by (built-in accounts): their row follows. */
+  renamePerson(userId: string, name: string): void {
+    const resolved = this.resolved.get(userId);
+    if (resolved) resolved.name = name;
+    const row = this.users.get(userId);
+    if (!row || row.name === name) return;
+    row.name = name;
+    this.store.writeDoc("users", { users: [...this.users.values()] });
+  }
+
   /** The people of an org with their role in it, admins first, then by name. */
   members(
     orgId: string,

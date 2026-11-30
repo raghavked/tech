@@ -17,8 +17,9 @@
 ## Identity
 
 Who an actor is decides every rank check above, so the server answers it in one place,
-`packages/server/src/auth.ts`, in one of three modes picked by configuration. `GET /api/auth`
-tells a client which mode it is in and, under single sign-on, where to send the person.
+`packages/server/src/auth.ts`, in one of four modes picked by configuration: `dev`, `oidc`,
+`supabase` and `accounts`. `GET /api/auth` tells a client which mode it is in and, under
+single sign-on, where to send the person.
 
 **Modes.**
 
@@ -52,6 +53,12 @@ tells a client which mode it is in and, under single sign-on, where to send the 
   person is placed by `HENOSIS_AUTO_JOIN` (`org:team:project:role`, default
   `default:default:default:contributor`; the org, team and project are created on first
   use), so a new sign-up lands in a working team.
+- `accounts` (built-in accounts, `20_hosting.md`): `HENOSIS_AUTH=accounts`. The server keeps
+  people itself, with no outside service: an email and a password (scrypt, a salt per
+  account) give a session token, 32 random bytes of which only the SHA-256 is stored, good
+  for thirty days from its last use. The token rides on every `join` and request as the
+  other modes' tokens do. The user id is the account's own opaque id. An address counts as
+  proven only after a mailed code was entered, so without a mailer nobody's is.
 
 **Claims.** The user id is the token's `sub` (stable, opaque) or, when `orgs.json` sets
 `sso.userIdClaim: "email"`, its `email` (readable, but a provider may let it change). The

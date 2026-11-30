@@ -5,7 +5,9 @@
  * id stay in localStorage, the token itself only in memory and sessionStorage, so it goes
  * when the browser closes and never outlives its expiry here. In supabase mode
  * (supabase.ts) the token is the project's access token, kept the same way; supabase-js
- * holds the session itself and hands a fresh token over whenever it refreshes one.
+ * holds the session itself and hands a fresh token over whenever it refreshes one. With
+ * built-in accounts (accounts.ts) the token is the server's own session token, which lasts
+ * thirty days from its last use and is remembered here until Sign out ends it.
  */
 import type { Actor } from "@henosis/protocol";
 import { useSyncExternalStore } from "react";
@@ -15,7 +17,7 @@ export interface Identity {
   userId: string;
   token: string;
   /** Where the identity came from: the dev form (default), the provider's ID token, or Supabase Auth. */
-  provider?: "dev" | "oidc" | "supabase";
+  provider?: "dev" | "oidc" | "supabase" | "accounts";
   /** oidc, supabase: when the token expires, in ms since the epoch. */
   expiresAt?: number;
 }
@@ -45,6 +47,11 @@ function readStored(): Identity | null {
         ...(v.expiresAt ? { expiresAt: v.expiresAt } : {}),
       };
     }
+    // A built-in account without its session token is nobody: the sign-in form again.
+    if (v.provider === "accounts")
+      return v.token
+        ? { name: v.name, userId: v.userId, token: v.token, provider: "accounts" }
+        : null;
     return { name: v.name, userId: v.userId, token: v.token ?? "" };
   } catch {
     return null;

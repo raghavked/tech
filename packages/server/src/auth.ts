@@ -1,5 +1,5 @@
 /**
- * Who is asking. Three modes, picked by configuration (docs/07_security_and_compliance.md,
+ * Who is asking. Four modes, picked by configuration (docs/07_security_and_compliance.md,
  * "Identity"):
  *
  * - `dev` (Starter, the default): an optional shared token and a client-asserted user id that
@@ -17,6 +17,11 @@
  *   (`full_name`, `name`) or the email. A person users.json does not know is placed by the
  *   auto-join rules (orgs.ts) so a new sign-up lands in a working team.
  *
+ * - `accounts` (docs/20_hosting.md, "Built-in accounts"): the server keeps people itself
+ *   (accounts.ts): an email and a password give a session token, which is the bearer. The
+ *   user id is the account's own opaque id; the email counts as proven only once a mailed
+ *   code was entered, so without a mailer nobody's is.
+ *
  * Verification is `jose`; the discovery document and the key set are fetched once and the
  * key set re-fetched on an unknown key id, as jose does on its own.
  */
@@ -29,7 +34,21 @@ import {
 } from "jose";
 import { type AutoJoinRule, parseAutoJoin } from "./orgs.js";
 
-export type AuthMode = "dev" | "oidc" | "supabase";
+export type AuthMode = "dev" | "oidc" | "supabase" | "accounts";
+
+/** `accounts` mode: what the environment asks of the server's own accounts. */
+export interface AccountsConfig {
+  /** `HENOSIS_SIGNUP`: `closed` lets a new account be made only with an invitation link. */
+  signup?: "open" | "closed" | undefined;
+  /** `HENOSIS_AUTO_JOIN`: where a new person lands on a one-organisation server (orgs.ts). */
+  autoJoin?: AutoJoinRule[] | undefined;
+}
+
+/** Who a session token names, and what the sign-in page needs to know (accounts.ts answers both). */
+export interface AccountsVerifier {
+  verify(token: string): Promise<Principal | null>;
+  describe(): { signup: "open" | "closed"; mail: boolean };
+}
 
 export interface OidcConfig {
   /** `HENOSIS_OIDC_ISSUER`: the provider's issuer URL; `/.well-known/openid-configuration` hangs off it. */
@@ -68,7 +87,8 @@ export interface SupabaseConfig {
 export type AuthConfig =
   | { mode: "dev"; token?: string | undefined }
   | ({ mode: "oidc" } & OidcConfig)
-  | ({ mode: "supabase" } & SupabaseConfig);
+  | ({ mode: "supabase" } & SupabaseConfig)
+  | ({ mode: "accounts" } & AccountsConfig);
 
 /** The person behind a request, as far as the server can tell. */
 export interface Principal {
@@ -99,6 +119,9 @@ export interface AuthDescription {
   /** supabase: the project the web app creates its client against. */
   url?: string;
   anonKey?: string;
+  /** accounts: whether anyone may make an account, and whether codes are mailed here. */
+  signup?: "open" | "closed";
+  mail?: boolean;
 }
 
 /** A refusal: the message is what the client sees, always starting with `unauthorized`. */
@@ -126,7 +149,8 @@ const SUPABASE_AUDIENCE = "authenticated";
  * `SUPABASE_URL` and `SUPABASE_ANON_KEY` are required, `SUPABASE_JWT_SECRET` and
  * `HENOSIS_AUTO_JOIN` optional); else `HENOSIS_OIDC_ISSUER` turns oidc on (and then
  * `HENOSIS_OIDC_CLIENT_ID` is required, `HENOSIS_OIDC_AUDIENCE` optional); otherwise dev with
- * the shared token given (`--token` or `HENOSIS_TOKEN`).
+ * the shared token given (`--token` or `HENOSIS_TOKEN`). `HENOSIS_AUTH=accounts` turns the
+ * server's own accounts on (`HENOSIS_SIGNUP=closed` and `HENOSIS_AUTO_JOIN` optional).
  */
 export function authConfigFromEnv(
   env: Record<string, string | undefined>,
@@ -147,8 +171,18 @@ export function authConfigFromEnv(
       autoJoin: parseAutoJoin(env.HENOSIS_AUTO_JOIN),
     };
   }
+  if (asked === "accounts") {
+    const signup = env.HENOSIS_SIGNUP?.trim().toLowerCase();
+    if (signup && signup !== "open" && signup !== "closed")
+      throw new Error(`HENOSIS_SIGNUP=${signup} is not a setting; use open or closed`);
+    return {
+      mode: "accounts",
+      signup: signup === "closed" ? "closed" : "open",
+      autoJoin: parseAutoJoin(env.HENOSIS_AUTO_JOIN),
+    };
+  }
   if (asked && asked !== "dev" && asked !== "oidc")
-    throw new Error(`HENOSIS_AUTH=${asked} is not a mode; use dev, oidc or supabase`);
+    throw new Error(`HENOSIS_AUTH=${asked} is not a mode; use dev, oidc, supabase or accounts`);
   const issuer = asked === "dev" ? undefined : env.HENOSIS_OIDC_ISSUER?.trim();
   if (!issuer) return { mode: "dev", token: devToken };
   const clientId = env.HENOSIS_OIDC_CLIENT_ID?.trim();
@@ -175,6 +209,8 @@ export class Auth {
   private readonly supabase: SupabaseResolved | null;
   private discovery: Promise<Discovery> | null = null;
   private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
+  /** accounts: the registry that knows the sessions; the server hands it over (`useAccounts`). */
+  private accounts: AccountsVerifier | null = null;
 
   constructor(cfg: AuthConfig = { mode: "dev" }) {
     this.mode = cfg.mode;
@@ -186,6 +222,8 @@ export class Auth {
       this.sharedToken = null;
       const { mode: _mode, ...rest } = cfg;
       this.oidc = { ...rest, issuer: rest.issuer.replace(/\/+$/, "") };
+    } else if (cfg.mode === "accounts") {
+      this.sharedToken = null;
     } else {
       this.sharedToken = null;
       const url = cfg.url.replace(/\/+$/, "");
@@ -200,8 +238,14 @@ export class Auth {
     }
   }
 
+  /** accounts: the server's registry of accounts and sessions answers for a token from here on. */
+  useAccounts(accounts: AccountsVerifier): void {
+    this.accounts = accounts;
+  }
+
   /** The provider's name for the sign-in button. */
   get providerName(): string | null {
+    if (this.mode === "accounts") return "your email and password";
     if (this.supabase) return "your email";
     if (!this.oidc) return null;
     if (this.oidc.name) return this.oidc.name;
@@ -228,6 +272,11 @@ export class Auth {
    * project URL and the public key, which is all the web app's client needs.
    */
   async describe(): Promise<AuthDescription> {
+    if (this.mode === "accounts")
+      return {
+        mode: "accounts",
+        ...(this.accounts?.describe() ?? { signup: "closed", mail: false }),
+      };
     if (this.supabase)
       return { mode: "supabase", url: this.supabase.url, anonKey: this.supabase.anonKey };
     if (!this.oidc) return { mode: "dev", tokenRequired: Boolean(this.sharedToken) };
@@ -292,6 +341,12 @@ export class Auth {
 
   /** Verify an ID token (oidc) or an access token (supabase) and read the person out of it. */
   async verify(token: string): Promise<Principal> {
+    if (this.mode === "accounts") {
+      // A session token: unknown, revoked and expired are one answer.
+      const who = await this.accounts?.verify(token);
+      if (!who) throw new AuthError("sign in again");
+      return who;
+    }
     if (this.supabase) return this.verifySupabase(token, this.supabase);
     const cfg = this.oidc;
     if (!cfg) throw new AuthError("the server runs in dev mode");

@@ -11,6 +11,9 @@ importers:
       '@biomejs/biome':
         specifier: ^2.2.0
         version: 2.5.15
+      '@henosis/email':
+        specifier: workspace:*
+        version: link:packages/email
       '@henosis/kernel':
         specifier: workspace:*
         version: link:packages/kernel

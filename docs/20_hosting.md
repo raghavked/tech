@@ -59,11 +59,11 @@ Set these on the Vercel project (Production, and Preview if previews should work
 | `HENOSIS_STORE` | `postgres` | the store; unset or `file` keeps a file store under `HENOSIS_DIR` |
 | `HENOSIS_DATABASE_URL` | the session pooler URL (see below) | `openLiveStore("postgres", …)` |
 | `HENOSIS_DIR` | optional, `/tmp/henosis-store` by default | where blobs (and the usage and saved-search files) live |
-| `HENOSIS_AUTH` | `supabase` | sign-in through Supabase Auth |
+| `HENOSIS_AUTH` | `supabase`, or `accounts` | sign-in through Supabase Auth, or the server's own accounts with no outside service ("Built-in accounts" below; then the `SUPABASE_*` rows are not needed) |
 | `SUPABASE_URL` | `https://<ref>.supabase.co` | the project; its JWKS is `<url>/auth/v1/.well-known/jwks.json` and its issuer `<url>/auth/v1` |
 | `SUPABASE_ANON_KEY` | the project's anon (publishable) key | handed to the browser by `GET /api/auth` |
 | `SUPABASE_JWT_SECRET` | optional | only for a project whose Auth still signs HS256 tokens with a shared secret; current projects sign ES256 and the JWKS is enough |
-| `HENOSIS_TENANCY` | optional, `workspaces` by default under `HENOSIS_AUTH=supabase` (`shared` otherwise) | `workspaces`: each company makes its own workspace and sees only that. `shared`: the one-company server `henosis serve` is by default |
+| `HENOSIS_TENANCY` | optional, `workspaces` by default under `HENOSIS_AUTH=supabase` and `accounts` (`shared` otherwise) | `workspaces`: each company makes its own workspace and sees only that. `shared`: the one-company server `henosis serve` is by default |
 | `HENOSIS_KEYS_SECRET` | a long random string, 16 characters or more (`openssl rand -hex 32`) | seals the model key each workspace connects; without it no key can be connected and every workspace stays on the demo model. Keep it out of the database and its backups |
 | `HENOSIS_AUTO_JOIN` | optional, `shared` tenancy only; `default:default:default:contributor` by default | where a verified person users.json does not know is placed (`org:team:project:role`, comma-separated); the org, team and project are created on first use. A server of workspaces ignores it: nobody is placed, people make or join a workspace |
 | `HENOSIS_OFFLINE` | not set; `1` blocks every provider call | with it on, workspace keys are kept but not called, and every workspace runs the demo model. `0`, `false` and `no` mean off |
@@ -75,7 +75,7 @@ The models a workspace runs on come from the key that workspace connected, and f
 else.
 
 `GET /api/health` reports what is active: `{ ok, model: "scripted" | "claude", store: "file" |
-"postgres", auth: "dev" | "oidc" | "supabase", tenancy: "shared" | "workspaces", keys: true |
+"postgres", auth: "dev" | "oidc" | "supabase" | "accounts", tenancy: "shared" | "workspaces", keys: true |
 false, sessions, projects }`, so a deployment can be checked from outside. `model` is the
 server's own model, which is what a workspace without a key runs on: `scripted` for the
 hosted function. `keys` says whether workspaces can connect a key here (the server has a
@@ -218,6 +218,81 @@ the database password and `HENOSIS_KEYS_SECRET`. The demo model says so in its s
 ("This server runs no commands, so the tests were not run."). `henosis serve` for one
 organisation keeps the shell, behind its approval, with none of the server's environment
 passed to the command and no path outside the scratch copy of the workspace.
+
+## Built-in accounts
+
+`HENOSIS_AUTH=accounts` makes the server keep its own people: an email, a name and a
+password, nothing outside it. It is the mode to use when there is no identity provider to
+lean on. A hosted or a self-hosted server signs people in the moment it starts
+(`packages/server/src/accounts.ts`, `accountsApi.ts`; in the browser `apps/web/src/accounts.ts`
+and `views/AccountSignIn.tsx`).
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `HENOSIS_AUTH` | `accounts` | built-in accounts |
+| `HENOSIS_TENANCY` | optional; `workspaces` by default on the hosted function, `shared` under `henosis serve` | as everywhere: `workspaces` is a server of separate companies |
+| `HENOSIS_SIGNUP` | optional, `open` by default; `closed` | `closed`: a new account can be made only by someone holding an open invitation link (for their address, when the invitation names one) |
+| `HENOSIS_TRUST_PROXY` | optional; `1` by default on the hosted function, `0` under `henosis serve` | how many proxies in front of the server write `x-forwarded-for`. Set it to `1` behind one reverse proxy; leave it `0` when clients connect directly |
+| `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` | optional, both or neither: `smtp://user:pass@host:587`, `Henosis <no-reply@example.com>` | with both, emails are proven and passwords reset by a mailed code |
+| `HENOSIS_AUTO_JOIN` | optional, `shared` tenancy only | where a new account lands on a one-organisation server, as under Supabase sign-in |
+
+**What a person does.** Create account (name, email, password) or Sign in, on one form.
+Settings, Account: change the name, change the password (the current one is asked for again;
+every other session ends), Sign out everywhere. An invitation link opened signed out keeps its
+place: the person signs in or creates an account and lands back on the invitation.
+
+**What is stored**, as documents of the store (a folder or Postgres alike):
+
+- `accounts`: per account an opaque id (`u_` and 20 hex characters; never the email), the
+  email trimmed and lower-cased (one account each), the name, the password as
+  `scrypt$N$r$p$salt$hash` (a random 16-byte salt per account, N = 2^15, r = 8, p = 1; the
+  parameters sit beside the hash, so the cost can be raised and an older hash is rewritten
+  at its owner's next sign-in), whether the email was proven, and the SHA-256 of a pending
+  six-digit code.
+- `account-sessions`: per session the SHA-256 of its token, the account, when it was made
+  and last used, and when it ends. A token is 32 random bytes, answered once at sign-in; it
+  ends thirty days after its last use, on Sign out, and (all of an account's) on Sign out
+  everywhere or a password reset. An account holds ten sessions at most; an eleventh ends
+  the one used longest ago. When sessions end the sockets opened with them are closed.
+- `account-resets`: the SHA-256 of one-time reset links (below).
+
+No password, hash, code or token is logged or answered, except the token once.
+
+**Rules and limits.** A password is 10 to 200 characters and is not the email. A wrong
+password and an email nobody has get one answer, "That email and password do not match.",
+in the same time. Sign-up says when an email already has an account, and reveals nothing
+else. Counted in the serving process: 30 sign-in attempts from one client address and 20 on
+one email in fifteen minutes; after three wrong passwords for an email from an address a
+wait that doubles from five seconds to fifteen minutes; 20 sign-ups from one address an
+hour; 5000 accounts; four passwords hashed at once. An IPv6 address is counted by its /64.
+
+**The client address.** The limits count the socket's own address unless
+`HENOSIS_TRUST_PROXY` says how many proxies stand in front; then it is the entry that many
+from the right of `x-forwarded-for`, the one the outermost trusted proxy wrote. What a client
+puts in that header itself is never read. Behind a reverse proxy with the setting left at
+`0`, every person shares the proxy's address and its allowance.
+
+**Without a mailer, nothing is proven.** Nobody has shown they hold their address, so the
+server names no address for anyone: the sign-in page says nothing about codes, members are
+listed without an email, an invitation made "for this address alone" is refused for
+everyone as it is for any unproven address (Settings does not offer to make one), and open
+invitation links work. With `HENOSIS_SMTP_URL` and `HENOSIS_MAIL_FROM` set, sign-up mails a
+six-digit code (kept as a hash, fifteen minutes, five tries); the person is asked for it on
+the home page and in Settings and can work meanwhile, and their address counts once it is
+entered. Changing the email of an account is not built yet.
+
+**A lost password.** With a mailer: "Forgot your password?" mails a code, and the code with a
+new password sets it; the answer is the same whether or not the email has an account.
+Without one the page says "Ask whoever runs this server to reset it." and the operator runs
+
+```
+henosis account reset <email> [--dir ./store | --store postgres --database-url URL] [--app-url https://henosis.example.com/app]
+```
+
+which prints a link (`<app-url>/#/reset/<token>`) that sets a new password once, within the
+hour. The command writes only `account-resets`, beside a running server. Either way a reset
+ends every session of the account. A workspace admin cannot reset another person's password
+in this version.
 
 ## Known limits (a demo-grade deployment)
 

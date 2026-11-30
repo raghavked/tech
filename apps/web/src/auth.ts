@@ -17,7 +17,7 @@ import { clearIdentity, getIdentity, type Identity, saveIdentity } from "./ident
 
 /** What GET /api/auth answers (packages/server/src/auth.ts, `AuthDescription`). */
 export interface AuthInfo {
-  mode: "dev" | "oidc" | "supabase";
+  mode: "dev" | "oidc" | "supabase" | "accounts";
   tokenRequired?: boolean;
   provider?: string;
   issuer?: string;
@@ -31,6 +31,9 @@ export interface AuthInfo {
   /** supabase (supabase.ts): the project the browser creates its client against. */
   url?: string;
   anonKey?: string;
+  /** accounts (accounts.ts): whether anyone may make an account, and whether codes are mailed. */
+  signup?: "open" | "closed";
+  mail?: boolean;
 }
 
 export const DEV_AUTH: AuthInfo = { mode: "dev" };
@@ -132,7 +135,10 @@ export function loadAuthInfo(): Promise<AuthInfo> {
   if (!loading) {
     loading = getJson<AuthInfo>("/api/auth")
       .then((d) =>
-        d && (d.mode === "oidc" || d.mode === "dev" || d.mode === "supabase") ? d : DEV_AUTH,
+        d &&
+        (d.mode === "oidc" || d.mode === "dev" || d.mode === "supabase" || d.mode === "accounts")
+          ? d
+          : DEV_AUTH,
       )
       .catch(() => DEV_AUTH)
       .then((d) => {

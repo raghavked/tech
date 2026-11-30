@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.2.0",
+    "@henosis/email": "workspace:*",
     "@henosis/kernel": "workspace:*",
     "@henosis/runner": "workspace:*",
     "@henosis/server": "workspace:*",

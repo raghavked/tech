@@ -423,7 +423,9 @@ function Invites({
   // Where people sign in with a name they type, nobody's sign-in proves an address, so an
   // invitation for one address could not be accepted by anyone: the field is not offered.
   const auth = useAuthInfo();
-  const addressed = auth !== null && auth.mode !== "dev";
+  // The same where the server keeps its own accounts and mails no codes (accounts.ts).
+  const addressed =
+    auth !== null && auth.mode !== "dev" && !(auth.mode === "accounts" && !auth.mail);
   // The one-time link is new content the press made: focus goes to it, selected, ready to copy.
   const madeId = made?.id ?? null;
   useEffect(() => {

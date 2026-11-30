@@ -15,6 +15,13 @@
  *   HENOSIS_TENANCY                                  `workspaces` (the default under Supabase
  *                                                    sign-in) or `shared`
  *   HENOSIS_AUTH=supabase, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_JWT_SECRET, HENOSIS_AUTO_JOIN
+ *   HENOSIS_AUTH=accounts                            the server's own accounts instead: an email
+ *                                                    and a password, nothing outside (tenancy
+ *                                                    `workspaces` by default, as under Supabase);
+ *                                                    HENOSIS_SIGNUP=closed, and HENOSIS_SMTP_URL
+ *                                                    with HENOSIS_MAIL_FROM to prove emails
+ *   HENOSIS_TRUST_PROXY                              proxies in front that write x-forwarded-for;
+ *                                                    1 here, the platform's own edge
  *   HENOSIS_TOKEN                                    the dev-mode shared token instead
  *
  * Models: the hosted service has no provider key of its own and reads none from the
@@ -28,6 +35,7 @@ import { mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
+import { parseSmtpUrl, SmtpMailer } from "@henosis/email";
 import { defaultTools, ScriptedModel } from "@henosis/runner";
 import {
   authConfigFromEnv,
@@ -37,6 +45,7 @@ import {
   StoreBusyError,
   storeKindOf,
   tenancyFromEnv,
+  trustProxyFromEnv,
 } from "@henosis/server";
 
 /** Fluid compute: a session's websocket may stay open this long (seconds). */
@@ -84,7 +93,14 @@ async function build(): Promise<HenosisServer> {
   });
   const token = process.env.HENOSIS_TOKEN;
   const auth = authConfigFromEnv(process.env, token);
-  const tenancy = tenancyFromEnv(process.env, auth.mode === "supabase" ? "workspaces" : "shared");
+  const tenancy = tenancyFromEnv(
+    process.env,
+    auth.mode === "supabase" || auth.mode === "accounts" ? "workspaces" : "shared",
+  );
+  // Built-in accounts mail their codes through SMTP when it is configured; without it no
+  // email is proven. The platform's edge is the one proxy whose x-forwarded-for is believed.
+  const smtp = process.env.HENOSIS_SMTP_URL?.trim();
+  const mailFrom = process.env.HENOSIS_MAIL_FROM?.trim();
   const keysSecret = keysSecretFrom(process.env);
   const server = new HenosisServer({
     root,
@@ -99,6 +115,10 @@ async function build(): Promise<HenosisServer> {
     tools: defaultTools().withoutHostTools(),
     token,
     auth,
+    ...(auth.mode === "accounts" && smtp && mailFrom
+      ? { mail: { mailer: new SmtpMailer(parseSmtpUrl(smtp)), from: mailFrom } }
+      : {}),
+    trustProxy: trustProxyFromEnv(process.env, 1),
     log,
   });
   server.attach(http, { wsPath: null, apiPrefix: API_PREFIX });

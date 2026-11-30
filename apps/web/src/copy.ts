@@ -4279,4 +4279,75 @@ export const copy = {
       failed: "That did not work",
     },
   },
+
+  /**
+   * Built-in accounts (accounts.ts, views/AccountSignIn.tsx): the server keeps people itself,
+   * an email and a password. What the server refuses arrives in its own sentence.
+   */
+  accounts: {
+    signInLine: "Sign in with your email and password.",
+    createLine: "Make your account. It is kept on this server and nowhere else.",
+    name: "Your name",
+    email: "Email",
+    password: "Password",
+    newPassword: "New password",
+    currentPassword: "Current password",
+    rule: "At least 10 characters.",
+    show: "Show",
+    hide: "Hide",
+    showPassword: "Show password",
+    hidePassword: "Hide password",
+    signIn: "Sign in",
+    signingIn: "Signing in",
+    create: "Create account",
+    creating: "Creating",
+    newHere: "New here?",
+    haveOne: "Have an account?",
+    needName: "Give your name.",
+    needEmail: "Give your email.",
+    needPassword: "Give your password.",
+    tooShort: "A password is at least 10 characters.",
+    closedLine:
+      "This server takes new accounts by invitation. Open the invitation link you were sent, then create your account.",
+    forgot: "Forgot your password?",
+    askOperator: "Ask whoever runs this server to reset it.",
+    resetLine: "Give your email and we send a code to set a new password.",
+    sendCode: "Send a code",
+    sending: "Sending",
+    resetSent: (email: string) =>
+      `If ${email} has an account, a six-digit code is on its way. Enter it with a new password.`,
+    code: "Code",
+    codeHint: "six digits",
+    setPassword: "Set password",
+    saving: "Saving",
+    backToSignIn: "Back to sign in",
+    resetDone: "Your password is changed. Sign in with it.",
+    linkLine: "Set a new password for your account. This link works once.",
+    signedInAs: (name: string) => `Signed in as ${name}`,
+    signOut: "Sign out",
+    // An email nobody has confirmed yet, on a server that mails codes: asked for, never demanded.
+    confirmLine: (email: string) =>
+      `We sent a six-digit code to ${email}. Enter it to confirm the address. You can keep working meanwhile.`,
+    confirm: "Confirm",
+    confirming: "Confirming",
+    sendAgain: "Send again",
+    sentAgain: "A new code is on its way.",
+    confirmed: "Your email is confirmed.",
+    // Settings, "Account".
+    title: "Account",
+    emailProven: "Confirmed",
+    emailUnproven: "Not confirmed yet",
+    save: "Save",
+    saved: "Saved.",
+    changePassword: "Change password",
+    passwordChanged: (ended: number) =>
+      ended === 0
+        ? "Your password is changed."
+        : ended === 1
+          ? "Your password is changed. One other session was signed out."
+          : `Your password is changed. ${ended} other sessions were signed out.`,
+    everywhere: "Sign out everywhere",
+    everywhereLine: "Ends every session of your account, on every browser, this one included.",
+    identityLine: "Signed in with your email and password",
+  },
 } as const;

@@ -1,0 +1,98 @@
+/*
+ * Built-in accounts (views/AccountSignIn.tsx): the sign-in form's two states on the home
+ * page, the confirm-your-email prompt, and Settings' Account section. Tokens only; both
+ * themes follow from them. Labels are sentence case in the one sans; a code is a number in
+ * tabular figures.
+ */
+.acct .field,
+.acct-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.acct p {
+  margin: 0;
+}
+/* The password and its Show toggle share one line; the field takes what the toggle leaves. */
+.acct-pass {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.acct-pass .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.acct-pass .btn {
+  flex: none;
+  min-width: 52px;
+}
+.acct [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.acct .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+/* Under the form: the way to the other state on the left, the lost password on the right. */
+.acct-switch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+.acct-email {
+  color: var(--ink-3);
+}
+.home .acct-confirm {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* Settings, "Account": one card per thing a person changes. */
+.acct-settings {
+  gap: 12px;
+}
+.acct-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.acct-card h3 {
+  margin: 0;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.acct-card .row {
+  flex-wrap: wrap;
+}
+.acct-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.acct-inline {
+  display: flex;
+  gap: 8px;
+}
+.acct-inline .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 380px;
+}
+.acct-stack,
+.acct-settings .acct-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 380px;
+}

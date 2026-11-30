@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import { watchAccount } from "./accounts.js";
 import { hoistCallback, loadAuthInfo, watchExpiry } from "./auth.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { onIdentityChange } from "./identity.js";
@@ -12,6 +13,7 @@ import "@fontsource-variable/hanken-grotesk/wght.css";
 import "@fontsource-variable/hanken-grotesk/wght-italic.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
+import "./styles/accounts.css";
 import "./styles/approval-dial.css";
 import "./styles/baton-handoff.css";
 import "./styles/connectors.css";
@@ -46,6 +48,8 @@ watchExpiry(onIdentityChange);
 // link brought back in the URL, as soon as the server says that is how people sign in.
 loadAuthInfo().then((info) => {
   if (info.mode === "supabase") supabaseClient(info).catch(() => undefined);
+  // Built-in accounts (accounts.ts): a session that ended elsewhere ends here too.
+  if (info.mode === "accounts") watchAccount();
 });
 // Deep links: ?link=henosis://… on load, then "henosis:link" DOM events (the desktop shell dispatches them).
 connectLinks();

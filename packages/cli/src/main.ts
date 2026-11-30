@@ -15,6 +15,7 @@ import {
   ScriptedModel,
 } from "@henosis/runner";
 import {
+  Accounts,
   authConfigFromEnv,
   HenosisServer,
   keysSecretFrom,
@@ -24,6 +25,7 @@ import {
   renderMigrateTable,
   storeKindOf,
   tenancyFromEnv,
+  trustProxyFromEnv,
 } from "@henosis/server";
 import {
   councilSection,
@@ -56,6 +58,7 @@ const USAGE = `henosis <command> [options]
   fleet    <ledger.json>                                                        fleet brief from a project ledger
   slack    --config slack.json [--port 7700] [--host ...] [--dir ./store] [--model ...]    serve plus the Slack adapter (socket mode)
   github   --config github.json [--port 7700] [--host ...] [--dir ./store] [--model ...]   serve plus the GitHub adapter (one comment per pull request)
+  account  reset <email> [--dir ./store] [--store ...] [--app-url URL]          built-in accounts: print a one-time link that sets a new password
   digest   [--dir ./store] [--out ./digests | --smtp smtp://u:p@host:587]      the leads' digests: .eml files, SMTP, or the text to stdout
            [--from "Henosis <digest@example.com>"] [--cadence weekly|daily] [--to <user>] [--app-url URL]
 
@@ -74,6 +77,10 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              and (optional) HENOSIS_OIDC_AUDIENCE switch serve to single sign-on (docs/07, "Identity").
              HENOSIS_AUTH=supabase with SUPABASE_URL and SUPABASE_ANON_KEY (optional SUPABASE_JWT_SECRET,
              HENOSIS_AUTO_JOIN=org:team:project:role) signs people in through Supabase Auth (docs/20).
+             HENOSIS_AUTH=accounts keeps people on this server itself: an email and a password, no outside service
+             (HENOSIS_SIGNUP=closed: a new account needs an invitation link; HENOSIS_TRUST_PROXY=1 behind one
+             reverse proxy, so limits count the real client address; with HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM
+             emails are proven and passwords reset by a mailed code).
              HENOSIS_DATABASE_URL is the postgres store's connection string (or --database-url).
              HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM are what the digest command sends through when --smtp and --from are absent.
 Exit codes: 0 ok, 2 usage, 3 verification failed, 4 network.`;
@@ -139,6 +146,15 @@ async function pickStore(flags: Record<string, string | true>, root: string, ser
   } catch (err) {
     throw new StoreUsageError(err instanceof Error ? err.message : String(err));
   }
+}
+
+/** Built-in accounts mail their codes through HENOSIS_SMTP_URL, from HENOSIS_MAIL_FROM, when both are set. */
+async function accountMail(env: NodeJS.ProcessEnv) {
+  const smtp = env.HENOSIS_SMTP_URL?.trim();
+  const from = env.HENOSIS_MAIL_FROM?.trim();
+  if (!smtp || !from) return undefined;
+  const { parseSmtpUrl, SmtpMailer } = await import("@henosis/email");
+  return { mailer: new SmtpMailer(parseSmtpUrl(smtp)), from };
 }
 
 /** The settings page's E-mail row: a mailer is configured when `henosis digest` has somewhere to send. */
@@ -245,6 +261,9 @@ async function main(): Promise<number> {
         token,
         auth,
         tenancy,
+        ...(auth.mode === "accounts"
+          ? { mail: await accountMail(process.env), trustProxy: trustProxyFromEnv(process.env) }
+          : {}),
         ...(egress ? { egress: { defaults: egress } } : {}),
         // A workspace can connect its own model key in Settings; a folder store keeps the
         // secret that seals them beside itself when HENOSIS_KEYS_SECRET is not set.
@@ -258,9 +277,11 @@ async function main(): Promise<number> {
           ? `, sign-in via ${auth.issuer}`
           : auth.mode === "supabase"
             ? `, sign-in via Supabase Auth at ${auth.url}`
-            : token
-              ? ", token required"
-              : "";
+            : auth.mode === "accounts"
+              ? `, built-in accounts, sign-up ${auth.signup ?? "open"}`
+              : token
+                ? ", token required"
+                : "";
       process.stdout.write(
         `henosis server on ws://127.0.0.1:${bound}/ws (model ${model.name}, store ${kind === "file" ? root : `postgres, blobs under ${root}`}${identity})\n`,
       );
@@ -415,6 +436,30 @@ async function main(): Promise<number> {
         return 0;
       } finally {
         await server.close();
+      }
+    }
+    case "account": {
+      // Built-in accounts (docs/20_hosting.md): a one-time link that sets a new password, for
+      // the person who runs the server to hand to the person who lost theirs. It writes one
+      // document of its own beside a running server and never touches the accounts themselves.
+      const email = positional[1];
+      if (positional[0] !== "reset" || !email) return usage();
+      const root = resolve(flag(flags, "dir", "./store"));
+      const { store } = await pickStore(flags, root, false);
+      try {
+        const token = new Accounts({ store }).createResetToken(email);
+        if (!token) {
+          process.stderr.write("account: no account has that email\n");
+          return 2;
+        }
+        await store.flush();
+        const app = flag(flags, "app-url", process.env.HENOSIS_APP_URL ?? "").replace(/\/+$/, "");
+        process.stdout.write(
+          `${app || "<where the app is served>"}/#/reset/${token}\nThe link works once, for one hour. Opening it ends every session of the account.\n`,
+        );
+        return 0;
+      } finally {
+        await store.close();
       }
     }
     case "migrate": {

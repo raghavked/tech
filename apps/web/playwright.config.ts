@@ -10,6 +10,12 @@ const STORE = API_PORT === 7730 ? "../../store-web-smoke" : `../../store-web-smo
 const WS_WEB_PORT = WEB_PORT + 1;
 const WS_API_PORT = API_PORT + 1;
 const WS_STORE = `${STORE}-workspaces`;
+// A third pair, two ports up: the same server of workspaces with built-in accounts
+// (HENOSIS_AUTH=accounts), for test/accounts.spec.ts, where people sign up with an email and
+// a password.
+const ACCT_WEB_PORT = WEB_PORT + 2;
+const ACCT_API_PORT = API_PORT + 2;
+const ACCT_STORE = `${STORE}-accounts`;
 
 export default defineConfig({
   testDir: "./test",
@@ -70,6 +76,22 @@ export default defineConfig({
       stdout: "pipe",
       stderr: "pipe",
       env: { HENOSIS_WS: `ws://127.0.0.1:${WS_API_PORT}` },
+    },
+    {
+      command: `rm -rf ${ACCT_STORE} && node ../../packages/cli/dist/main.js serve --port ${ACCT_API_PORT} --host 127.0.0.1 --dir ${ACCT_STORE}`,
+      url: `http://127.0.0.1:${ACCT_API_PORT}/health`,
+      reuseExistingServer: false,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { HENOSIS_OFFLINE: "1", HENOSIS_TENANCY: "workspaces", HENOSIS_AUTH: "accounts" },
+    },
+    {
+      command: `pnpm exec vite preview --host 127.0.0.1 --port ${ACCT_WEB_PORT} --strictPort`,
+      url: `http://127.0.0.1:${ACCT_WEB_PORT}`,
+      reuseExistingServer: false,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { HENOSIS_WS: `ws://127.0.0.1:${ACCT_API_PORT}` },
     },
   ],
 });

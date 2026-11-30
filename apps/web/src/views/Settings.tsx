@@ -21,6 +21,7 @@ import { signOutAnywhere } from "../supabase.js";
 import { type Theme, useTheme } from "../theme.js";
 import { requestTour } from "../tour.js";
 import { Avatar, ICONS, Icon, toast } from "../ui.js";
+import { AccountSettings } from "./AccountSignIn.js";
 import { MyAgent, TeamAgents } from "./AgentSettings.js";
 import { YourConnectors } from "./Connectors.js";
 import { TeamLook } from "./TeamLook.js";
@@ -54,6 +55,7 @@ export function Settings({
       <div className="column page settings">
         <h1>Settings</h1>
         <Profile identity={identity} />
+        <AccountSettings identity={identity} />
         <WorkspaceSettings identity={identity} />
         <YourConnectors identity={identity} />
         <MyAgent identity={identity} />
@@ -136,11 +138,13 @@ function Profile({ identity }: { identity: Identity }) {
         <Row
           title="Identity"
           detail={
-            identity.provider === "supabase"
-              ? "Signed in with your email"
-              : identity.provider === "oidc"
-                ? "Signed in through your company's provider"
-                : "Remembered in this browser only"
+            identity.provider === "accounts"
+              ? copy.accounts.identityLine
+              : identity.provider === "supabase"
+                ? "Signed in with your email"
+                : identity.provider === "oidc"
+                  ? "Signed in through your company's provider"
+                  : "Remembered in this browser only"
           }
         >
           <span className="row">

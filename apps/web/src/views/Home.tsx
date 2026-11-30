@@ -4,6 +4,7 @@ import type { Me } from "../api.js";
 import { copy } from "../copy.js";
 import { type Identity, saveIdentity, slugify } from "../identity.js";
 import { Mark } from "../ui.js";
+import { AccountSignIn } from "./AccountSignIn.js";
 import { AskDesk } from "./Desk.js";
 import { FirstRun } from "./FirstRun.js";
 import { SignInPending, SsoSignIn, useAuthInfo } from "./SignIn.js";
@@ -71,6 +72,8 @@ function IdentityForm({ identity, me }: { identity: Identity | null; me: Me | nu
   const auth = useAuthInfo();
   if (auth?.mode === "oidc") return <SsoSignIn identity={identity} me={me} auth={auth} />;
   if (auth?.mode === "supabase") return <SupabaseSignIn identity={identity} me={me} auth={auth} />;
+  // Built-in accounts (accounts.ts): an email and a password the server itself keeps.
+  if (auth?.mode === "accounts") return <AccountSignIn identity={identity} me={me} auth={auth} />;
   if (!auth && !identity) return <SignInPending />;
   if (identity && !editing)
     return (

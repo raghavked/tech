@@ -13,6 +13,7 @@
  * `identityOfSupabaseToken` is pure (vitest covers it); the rest touches the window.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { signOutAccount } from "./accounts.js";
 import { type AuthInfo, decodeJwt, loadAuthInfo } from "./auth.js";
 import { clearIdentity, getIdentity, type Identity, saveIdentity } from "./identity.js";
 
@@ -148,10 +149,14 @@ export async function signOut(info: AuthInfo): Promise<void> {
 
 /**
  * Sign out, wherever the identity came from: under Supabase Auth the session the library
- * keeps ends too, so a reload does not sign the person straight back in; otherwise the
- * identity is simply forgotten.
+ * keeps ends too, so a reload does not sign the person straight back in; with a built-in
+ * account the server ends the session as well; otherwise the identity is simply forgotten.
  */
 export function signOutAnywhere(): void {
+  if (getIdentity()?.provider === "accounts") {
+    signOutAccount();
+    return;
+  }
   if (getIdentity()?.provider !== "supabase") {
     clearIdentity();
     return;
