@@ -19,7 +19,7 @@ into it. On a Dress Blues disc the ring is Apricot Illusion and the bead Chocola
 an apricot edge, so the mark carries all three colours of the palette and one idea: someone
 joins the circle. It survives at 16 px because the gap is a quarter of the ring and the bead is
 the largest single shape. Files: `design/mark.svg`, `design/logo.svg` (mark plus the wordmark
-in Instrument Serif), `design/favicon.svg`; inline in the app as `Mark` in `apps/web/src/ui.tsx`.
+in Hanken Grotesk, semibold), `design/favicon.svg`; inline in the app as `Mark` in `apps/web/src/ui.tsx`.
 
 The mark moves. **Joining** (`.mark.joining`): the bead travels once round the ring and settles
 into the gap, then rests a beat before it goes again; this is the loading motion for anything
@@ -56,11 +56,16 @@ handful of properties on `<html>`.
 
 ## Type
 
-Instrument Sans at 15 px with a 1.6 line height for everything that is read; Instrument Serif,
-upright and regular, for everything that has a name: page titles, session titles, the wordmark,
-people's names in the stream and the panel, crew names. JetBrains Mono only inside tool lines
-for paths and commands. The serif is what makes a Henosis screen recognisable at a glance next
-to claude.ai and ChatGPT, which are sans-only; it is never used for body text.
+One family, Hanken Grotesk, for everything that is read and everything that has a name: 15 px
+with a 1.6 line height for text; semibold, a little tighter, for page titles, session titles,
+the wordmark, people's names and crew names. Weight and size carry the hierarchy. There is no
+second display face, and nothing in the interface is set in italics: emphasis inside a
+sentence is a step heavier, and only the emphasis in a document someone wrote leans. Small
+labels are sentence case, not tracked capitals. IBM Plex Mono is for what a machine reads:
+commands, code, paths and keys. Numbers are the sans with tabular figures. Both faces are
+served with the app (no request leaves for a font), and the landing page carries its own copies.
+The palette, the mark and the bead are what make a Henosis screen recognisable; the type stays
+out of the way.
 
 ## Interface register
 
@@ -73,8 +78,8 @@ the canvas, and motion that says what just happened.
 
 ## Signature elements
 
-- **The serif for names.** Titles, the wordmark, people and crews are set in Instrument Serif;
-  the serif marks what has a name, the sans says what happened.
+- **Semibold for names.** Titles, the wordmark, people and crews are set a step heavier in the
+  same face; weight marks what has a name, regular says what happened.
 - **The bead.** The composer and every human message carry a small apricot bead at the
   top-right (`.folded`, and the built-in beads in `tokens.css`): the newcomer's mark, repeated
   where a person's words enter the session. Agent text is plain and has no bead.

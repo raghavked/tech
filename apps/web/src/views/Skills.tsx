@@ -350,7 +350,7 @@ function SkillList({
           <section className="group" aria-label={c.proposals}>
             <div className="sk-group-head">
               <h2>
-                {c.proposals} <span className="mono n">{proposals.length}</span>
+                {c.proposals} <span className="tnum n">{proposals.length}</span>
               </h2>
               <p className="small muted">{c.proposalsLine}</p>
             </div>
@@ -428,7 +428,7 @@ function SkillList({
                     aria-pressed={filter === f}
                     onClick={() => setFilter(f)}
                   >
-                    {c.filters[f]} <span className="mono n">{groups[f].length}</span>
+                    {c.filters[f]} <span className="tnum n">{groups[f].length}</span>
                   </button>
                 ))}
               </fieldset>
@@ -468,7 +468,7 @@ function SkillList({
                       <span>{scopeWord(s, projects)}</span>
                       <span>{c.uses(s.useCount)}</span>
                       <span>{cameFrom(s)}</span>
-                      <span className="mono">{c.version(s.version)}</span>
+                      <span className="tnum">{c.version(s.version)}</span>
                     </p>
                   </div>
                   {can.manage && s.status === "retired" && (
@@ -740,7 +740,7 @@ function SkillPage({
           <p className="small muted sk-meta">
             <span>{scopeWord(skill, projects)}</span>
             <span>{c.uses(skill.useCount)}</span>
-            <span className="mono">{c.version(skill.version)}</span>
+            <span className="tnum">{c.version(skill.version)}</span>
           </p>
           <div className="sk-actions">
             {can.manage && skill.status === "proposed" && (
@@ -882,7 +882,7 @@ function SkillPage({
 
         <section className="group" aria-label={c.usedBy}>
           <h2>
-            {c.usedBy} <span className="mono n">{skill.useCount}</span>
+            {c.usedBy} <span className="tnum n">{skill.useCount}</span>
           </h2>
           {skill.uses.length === 0 ? (
             <p className="muted">{c.usedNone}</p>

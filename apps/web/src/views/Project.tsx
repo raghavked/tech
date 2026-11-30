@@ -465,7 +465,7 @@ function RowMeter({
         />
       )}
       <span className="figures">
-        <span className="mono used">{compactTokens(used)}</span>
+        <span className="tnum used">{compactTokens(used)}</span>
         <span className="faint small">
           {closed
             ? copy.project.spent
@@ -750,7 +750,7 @@ function SpendCard({
         <span className="kicker grow">{copy.project.spend}</span>
         {b?.budget ? (
           <span className="small faint">
-            {copy.project.budgetWord} <span className="mono">{compactTokens(b.budget)}</span>
+            {copy.project.budgetWord} <span className="tnum">{compactTokens(b.budget)}</span>
           </span>
         ) : null}
       </div>
@@ -765,7 +765,7 @@ function SpendCard({
         />
         <p className="spend-words">
           <span className="spend-figures">
-            <b className="mono">{formatTokens(total)}</b>{" "}
+            <b className="tnum">{formatTokens(total)}</b>{" "}
             {cap === null
               ? copy.usage.tokens
               : `${copy.usage.of(formatTokens(cap))} ${copy.usage.tokens}`}
@@ -798,7 +798,7 @@ function SpendCard({
               <span className="bar-track" aria-hidden="true">
                 <span className="bar-seg seg-hand" style={{ width: `${(r.total / max) * 100}%` }} />
               </span>
-              <span className="bar-value mono">{compactTokens(r.total)}</span>
+              <span className="bar-value tnum">{compactTokens(r.total)}</span>
             </a>
           </li>
         ))}

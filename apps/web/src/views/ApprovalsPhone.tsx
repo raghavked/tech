@@ -117,12 +117,12 @@ export function QueueCard({
         {r.ratings && <span className="pill gate sm">{copy.queue.gatePill}</span>}
         <span className={`pill risk ${r.risk} sm`}>{r.risk}</span>
         {!r.ratings && <span className="qneeds">{r.needs}</span>}
-        <span className="ago mono">{copy.queue.turn(r.turn)}</span>
+        <span className="ago tnum">{copy.queue.turn(r.turn)}</span>
       </div>
       {r.quorum && (
         <div className="qm">
           <Meter quorum={r.quorum} />
-          <span className="n mono">
+          <span className="n tnum">
             {copy.queue.quorum(r.quorum.count, r.quorum.min, r.quorum.bar, r.quorum.average)}
           </span>
           {consequence && state !== "voted" && <span className="cons">{consequence}</span>}
@@ -136,7 +136,7 @@ export function QueueCard({
             {r.ratings && r.myRating !== null && (
               <span className="mine">
                 <MiniDial value={r.myRating} gate={r.quorum} />
-                <span className="mono">{r.myRating}</span>
+                <span className="tnum">{r.myRating}</span>
               </span>
             )}
           </span>
@@ -164,7 +164,7 @@ export function QueueCard({
           >
             {r.ratings ? (
               <>
-                {copy.queue.approve} <span className="mono">with {rating ?? DEFAULT_RATING}</span>
+                {copy.queue.approve} <span className="tnum">with {rating ?? DEFAULT_RATING}</span>
               </>
             ) : (
               copy.queue.approve
@@ -274,7 +274,7 @@ export function GateSheet({
               onClose();
             }}
           >
-            {copy.queue.approve} <span className="mono">with {n}</span>
+            {copy.queue.approve} <span className="tnum">with {n}</span>
           </button>
         )
       }
@@ -356,7 +356,7 @@ export function GateSheet({
           {(!mine || rating !== null) && (
             <div className={`word${rating ? ` ${ratingLevel(rating)}` : " rest"}`}>
               <span className="w">{copy.rating.word(n)}</span>
-              <span className="n mono">
+              <span className="n tnum">
                 {mine
                   ? copy.approval.sent(n)
                   : rating

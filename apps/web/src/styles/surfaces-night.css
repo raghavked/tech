@@ -424,9 +424,10 @@ hr {
   --mark-dash: 4 6;
 }
 .seal .when {
-  font: 500 11.5px / 16px var(--mono);
+  font: 500 11.5px / 16px var(--font);
   letter-spacing: 0.06em;
   opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
 .seal.denied {
   --seal-ink: var(--danger-ink);

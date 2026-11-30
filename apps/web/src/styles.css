@@ -228,8 +228,9 @@ button.chip {
   padding: 4px 13px;
 }
 .drawer .drawer-head .seg .n {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .drawer .drawer-head .seg .on .n {
   color: var(--ink-2);
@@ -256,7 +257,7 @@ button.chip {
   white-space: nowrap;
 }
 .drawer .sub .serif {
-  font-size: 15px;
+  font-size: 13.5px;
   color: var(--ink);
 }
 .drawer .sub .sep {
@@ -278,7 +279,7 @@ button.chip {
   color: var(--danger-ink);
   font-weight: 500;
 }
-.drawer h3 .sum .mono {
+.drawer h3 .sum :is(.mono, .tnum) {
   font-size: 12px;
 }
 .drawer h3 .foldhead {
@@ -350,8 +351,9 @@ button.chip {
   min-width: 0;
 }
 .drawer .person .who .name {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14.5px;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -362,8 +364,7 @@ button.chip {
   color: var(--ink-3);
 }
 .drawer .person .who .role .writing {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--apricot-deep);
 }
 .drawer .person.off {
@@ -395,9 +396,9 @@ button.chip {
   font-size: 13px;
 }
 .drawer .offer em {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 13.5px;
 }
 /* the crewmate: a navy tile that is exactly the rail card */
 .drawer .crewname {
@@ -444,7 +445,6 @@ button.chip {
 .drawer .chat .typing {
   font-size: 12.5px;
   color: var(--ink-3);
-  font-style: italic;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -505,9 +505,8 @@ button.chip {
 .drawer .intent .k.goal {
   background: var(--apricot-soft);
   color: var(--accent-ink);
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14px;
+  font-family: var(--font);
+  font-size: 13px;
   padding: 0 7px;
 }
 .drawer .intent .by {
@@ -559,8 +558,9 @@ button.chip {
   flex: none;
 }
 .drawer .branch.here .name {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14.5px;
 }
 .drawer .branch.here .name .here {
   font: 12px var(--font);
@@ -644,11 +644,12 @@ button.chip {
   gap: 8px;
 }
 .drawer .usage .big b {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-weight: 500;
   font-size: 20px;
   color: var(--ink);
   letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 .drawer .usage .big span {
   font-size: 12.5px;
@@ -667,8 +668,9 @@ button.chip {
   gap: 1px;
 }
 .drawer .usage .split b {
-  font: 500 12.5px var(--mono);
+  font: 500 12.5px var(--font);
   color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .drawer .turns {
   display: flex;
@@ -786,9 +788,8 @@ button.chip {
   border-left: 0;
 }
 .drawer .memline .cf {
-  font: 600 11.5px var(--font);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  font: 600 12px var(--font);
+  letter-spacing: 0;
   color: var(--warn-ink);
   margin-right: 6px;
 }
@@ -866,16 +867,18 @@ button.chip {
 }
 .topbar .status .turn {
   color: var(--ink-3);
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 .topbar .title .pill {
   font-family: var(--font);
 }
 .topbar .btn .n {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
   margin-left: 2px;
+  font-variant-numeric: tabular-nums;
 }
 .topbar .btn.on .n {
   color: var(--ink-2);
@@ -915,11 +918,10 @@ button.chip {
   overflow-wrap: anywhere;
 }
 .msg .text .goal {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--accent-ink);
   margin-right: 6px;
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .msg.human .text,
 .msg.team .text {
@@ -1037,7 +1039,7 @@ button.chip {
   gap: 6px;
 }
 .divider.join .serif {
-  font-size: 16px;
+  font-size: 14.5px;
   color: var(--accent-ink);
   font-style: normal;
 }
@@ -1058,7 +1060,6 @@ button.chip {
 }
 /* the result line that took the buttons' place (and a ledger row's): one message, edited in place */
 .edited {
-  font-style: italic;
   color: var(--ink-3);
 }
 .divider.decided .edited {
@@ -1191,8 +1192,9 @@ button.chip {
   border: 0;
 }
 .vote .who {
-  font-family: var(--serif);
-  font-size: 15.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14px;
   color: var(--ink);
   flex: none;
 }
@@ -1201,23 +1203,23 @@ button.chip {
   color: var(--ink-3);
 }
 .vote .q {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--ink-3);
   flex: 1 1 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 13px;
   quotes: "“" "”";
   padding-left: 32px;
 }
 .vote .st {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12.5px;
   color: var(--ink-2);
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .vote.rated .st {
   color: var(--ink);
@@ -1594,7 +1596,7 @@ button.chip {
     gap: 8px;
   }
   .topbar .title .serif {
-    font-size: 19px;
+    font-size: 16.5px;
   }
   .topbar .status,
   .topbar .title .pill,
@@ -1722,7 +1724,7 @@ button.chip {
 .strip .gatechip:hover {
   background: var(--apricot-deep);
 }
-.strip .gatechip .mono {
+.strip .gatechip :is(.mono, .tnum) {
   font-size: 13px;
   font-weight: 500;
 }
@@ -1833,14 +1835,13 @@ fieldset.seg {
   font-size: 14px;
 }
 .sheet .row .serif {
-  font-size: 19px;
+  font-size: 16.5px;
 }
 .sheet h3 {
   font-size: 12px;
   color: var(--fg-3);
   font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   padding: 14px 0 4px;
 }
 .sheet .krow {
@@ -1921,7 +1922,7 @@ fieldset.seg {
   min-width: 0;
 }
 .compare .side .serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .compare .turn {
   font-size: 14px;
@@ -1997,10 +1998,10 @@ fieldset.seg {
   font-size: 12.5px;
 }
 .scrubber .viewing .at i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--ink-2);
-  font-size: 14px;
+  font-size: 13px;
 }
 .scrubber .viewing.preview .b {
   color: var(--ink);
@@ -2155,10 +2156,11 @@ fieldset.seg {
   border: 1.5px solid var(--line);
   display: grid;
   place-items: center;
-  font: 600 9px var(--mono);
+  font: 600 9px var(--font);
   color: var(--ink-2);
   background: var(--surface);
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 .scrubber .track .pstep .lbl {
   flex: 1 1 auto;
@@ -2200,9 +2202,10 @@ fieldset.seg {
   right: 6px;
   bottom: 2px;
   height: 14px;
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   font-size: 11px;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .track .times span {
   position: absolute;
@@ -2223,8 +2226,8 @@ fieldset.seg {
   color: var(--ink);
   font-family: var(--font);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  font-size: 10.5px;
+  letter-spacing: 0;
+  font-size: 11px;
   transform: translateX(-100%);
 }
 .track .times .now::before {
@@ -2388,11 +2391,10 @@ fieldset.seg {
   margin: 0;
 }
 .plan .goal .lbl {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--accent-ink);
   margin-right: 6px;
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .plan .why {
   margin-top: -6px;
@@ -2481,8 +2483,9 @@ fieldset.seg {
   font-size: 14px;
 }
 .notice .actions .wait {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 480px) {
   .notice .actions .btn {
@@ -2504,12 +2507,12 @@ fieldset.seg {
 .plan .raters {
   align-items: center;
 }
-.plan .rater .mono {
+.plan .rater :is(.mono, .tnum) {
   font-size: 12px;
 }
 .plan .rater q {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--ink-3);
   quotes: "“" "”";
   max-width: 200px;
@@ -2697,7 +2700,7 @@ button.rowitem.pick {
   cursor: pointer;
 }
 .rowitem.pick .t.serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 a.btn:hover {
   text-decoration: none;
@@ -2722,7 +2725,7 @@ a.btn:hover {
   flex: none;
 }
 .meter .tchip {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
@@ -2821,12 +2824,13 @@ a.btn:hover {
   color: var(--ink);
 }
 .meter .pop .head .serif {
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .meter .pop .head .turn {
   margin-left: auto;
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .meter .pop .kv {
   display: grid;
@@ -2835,8 +2839,9 @@ a.btn:hover {
   align-items: center;
 }
 .meter .pop .kv .v {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 .meter .pop .rule {
   height: 1px;
@@ -2853,8 +2858,9 @@ a.btn:hover {
   justify-content: space-between;
 }
 .meter .pop .bud .row .v {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 .meter .pop .bud .left {
   color: var(--ink-3);
@@ -3031,10 +3037,10 @@ a.btn:hover {
   color: var(--ink);
 }
 .groupspage .lead i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .groupspage .filters {
   display: flex;
@@ -3049,9 +3055,10 @@ a.btn:hover {
   font-size: 13px;
 }
 .groupspage .filters .chip .n {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11.5px;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .groupspage .filters .chip.on .n {
   color: var(--accent-ink);
@@ -3135,8 +3142,9 @@ a.btn:hover {
   border-radius: 14px;
   display: grid;
   place-items: center;
-  font-family: var(--serif);
-  font-size: 22px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 19.5px;
   line-height: 1;
   color: var(--accent-ink);
   background: var(--apricot-soft);
@@ -3150,9 +3158,9 @@ a.btn:hover {
 }
 .grouprow .em.direct .avatar {
   --size: 40px;
-  font-size: 14px;
-  font-family: var(--serif);
-  font-weight: 400;
+  font-size: 13px;
+  font-family: var(--font);
+  font-weight: 600;
 }
 .grouprow.read .em {
   background: var(--surface-2);
@@ -3174,8 +3182,9 @@ a.btn:hover {
   min-width: 0;
 }
 .grouprow .name {
-  font-family: var(--serif);
-  font-size: 19px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16.5px;
   line-height: 1.25;
   color: var(--ink);
   white-space: nowrap;
@@ -3201,8 +3210,7 @@ a.btn:hover {
 }
 .grouprow .scope {
   font: var(--t-kicker);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-full);
@@ -3210,7 +3218,7 @@ a.btn:hover {
   line-height: 18px;
   flex: none;
   align-self: center;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .grouprow .last {
   grid-column: 2;
@@ -3225,8 +3233,9 @@ a.btn:hover {
   overflow: hidden;
 }
 .grouprow .last .who {
-  font-family: var(--serif);
-  font-size: 15.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14px;
   color: var(--ink);
   flex: none;
 }
@@ -3234,7 +3243,7 @@ a.btn:hover {
   color: var(--accent-ink);
 }
 .grouprow .last .who.agent em {
-  font-style: italic;
+  font-weight: 500;
 }
 .grouprow .last .q {
   overflow: hidden;
@@ -3262,9 +3271,8 @@ a.btn:hover {
   align-items: center;
   gap: 8px;
   color: var(--ink-2);
-  font-style: italic;
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-size: 13.5px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3308,8 +3316,9 @@ a.btn:hover {
 .grouprow .count.at {
   background: var(--apricot);
   color: #56352d;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .grouprow .last .q.faint {
   color: var(--ink-3);
@@ -3344,9 +3353,8 @@ a.btn:hover {
 }
 .chatcol .divider.day {
   font-weight: 500;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  font-size: 11.5px;
+  letter-spacing: 0;
+  font-size: 12px;
 }
 .chatcol .divider.new {
   font-size: 12px;
@@ -3510,10 +3518,10 @@ a.btn:hover {
 }
 .join-line i,
 .join-toast i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .join-line .minus,
 .ledger .minus {
@@ -3595,16 +3603,16 @@ a.btn:hover {
   gap: 8px;
   padding: 4px 10px 2px;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .mention-list .head .q {
   margin-left: auto;
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .mention-list .head .q b {
   color: var(--accent-ink);
@@ -3650,7 +3658,7 @@ a.btn:hover {
   text-overflow: ellipsis;
 }
 .mention-list .name .n.serif {
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .mention-list .name .n b {
   font-weight: 600;
@@ -3701,10 +3709,10 @@ a.btn:hover {
   margin-right: 5px;
 }
 .mention-list .foot i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 /* said while the connection was away (chatClient.ts pending): there, muted, until it goes out */
@@ -3713,7 +3721,6 @@ a.btn:hover {
 }
 .msg.waiting .meta .when,
 .msg.waiting .meta .small {
-  font-style: italic;
 }
 /* someone who is not in the group: one line, and Join where the group's scope takes them in */
 .composer-wrap .notin {
@@ -3773,7 +3780,7 @@ a.btn:hover {
   font-weight: 400;
 }
 .drawer.members .drawer-head .serif {
-  font-size: 24px;
+  font-size: 21px;
   line-height: 1;
 }
 .drawer.members .drawer-head .sub {
@@ -3887,8 +3894,7 @@ a.btn:hover {
   gap: 8px;
   padding: 6px 10px 4px;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .drawer.members .picker .ph .n {
@@ -3935,7 +3941,7 @@ a.btn:hover {
   text-overflow: ellipsis;
 }
 .drawer.members .picker .opt .name .t.serif {
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .drawer.members .picker .opt .name .t b {
   font-weight: 600;
@@ -3975,8 +3981,9 @@ a.btn:hover {
   display: inline;
 }
 .drawer.members .picker .opt .side .tok {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 .drawer.members .picker .foot {
   display: block;
@@ -3993,10 +4000,9 @@ a.btn:hover {
 }
 .drawer.members .picker .foot i,
 .drawer.members .on-it {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--accent-ink);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .drawer.members .status {
   font-size: 12px;
@@ -4054,7 +4060,7 @@ a.btn:hover {
   gap: 6px;
 }
 .drawer.members .mrow .name .t.serif {
-  font-size: 16.5px;
+  font-size: 15px;
 }
 .drawer.members .mrow .name .you {
   font-size: 12px;
@@ -4244,10 +4250,10 @@ a.btn:hover {
   color: var(--ink-2);
 }
 .drawer.members .confirm p b {
-  font-family: var(--serif);
-  font-weight: 400;
+  font-family: var(--font);
+  font-weight: 600;
   color: var(--ink);
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .drawer.members .confirm .actions {
   display: flex;
@@ -4289,9 +4295,10 @@ a.btn:hover {
   border-top: 0;
 }
 .ledger .l .who {
-  font-family: var(--serif);
+  font-family: var(--font);
+  font-weight: 600;
   color: var(--ink);
-  font-size: 14.5px;
+  font-size: 13px;
 }
 
 /* ---- the New group sheet: two halves over the shell ---- */
@@ -4323,7 +4330,7 @@ a.btn:hover {
   padding: 20px 28px 12px;
 }
 .newgroup .form .head h2 {
-  font-size: 28px;
+  font-size: 22px;
   margin: 0;
 }
 .newgroup .form .head .sub {
@@ -4383,8 +4390,7 @@ a.btn:hover {
 }
 .newgroup .lbl {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   display: flex;
   align-items: center;
@@ -4431,8 +4437,9 @@ a.btn:hover {
   border-color: var(--danger);
 }
 .newgroup .namefield .hash {
-  font-family: var(--serif);
-  font-size: 22px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 19.5px;
   color: var(--accent-ink);
   line-height: 1;
 }
@@ -4519,9 +4526,9 @@ a.btn:hover {
   min-width: 0;
 }
 .newgroup .scope .t .nm {
-  font-family: var(--serif);
-  font-weight: 400;
-  font-size: 17px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 15.5px;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -4651,8 +4658,9 @@ a.btn:hover {
   min-width: 0;
 }
 .newgroup .pick .meta .nm {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4668,10 +4676,10 @@ a.btn:hover {
   text-overflow: ellipsis;
 }
 .newgroup .pick .meta .s i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
-  font-size: 14px;
+  font-size: 13px;
 }
 .newgroup .pick .meta .s .st {
   display: inline-flex;
@@ -4838,8 +4846,9 @@ a.btn:hover {
   min-width: 0;
 }
 .newgroup .mini .bar .nm {
-  font-family: var(--serif);
-  font-size: 20px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 17.5px;
   white-space: nowrap;
 }
 .newgroup .mini .bar .pp {
@@ -4872,9 +4881,9 @@ a.btn:hover {
   line-height: 1.45;
 }
 .newgroup .joined .txt b {
-  font-family: var(--serif);
-  font-weight: 400;
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   color: var(--ink);
 }
 .newgroup .roster {
@@ -4956,8 +4965,9 @@ a.btn:hover {
   background: var(--select-wash);
 }
 .newgroup .mini .mention .it .nm {
-  font-family: var(--serif);
-  font-size: 14.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
   white-space: nowrap;
 }
 .newgroup .mini .mention .it .s {
@@ -4998,10 +5008,10 @@ a.btn:hover {
   font-weight: 500;
 }
 .newgroup .fact i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
-  font-size: 14.5px;
+  font-size: 13px;
 }
 @media (max-width: 960px) {
   .sheet.newgroup {
@@ -5150,7 +5160,7 @@ a.btn:hover {
   color: var(--ink-3);
 }
 .teamlook .page-head h2 {
-  font-size: 36px;
+  font-size: 30px;
   margin: 0;
   line-height: 1.1;
 }
@@ -5160,10 +5170,10 @@ a.btn:hover {
   margin: 6px 0 0;
 }
 .teamlook .page-head .lede i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--ink);
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .teamlook .page-head .end {
   margin-left: auto;
@@ -5206,10 +5216,10 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .teamlook .gh h3 {
-  font-family: var(--serif);
-  font-size: 23px;
+  font-family: var(--font);
+  font-size: 20px;
   margin: 0;
-  font-weight: 400;
+  font-weight: 600;
 }
 .teamlook .gh .sub {
   font-size: 13px;
@@ -5261,9 +5271,8 @@ a.btn:hover {
   border-bottom-color: transparent;
 }
 .teamlook .tag {
-  font: 600 10.5px var(--font);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font: 600 12px var(--font);
+  letter-spacing: 0;
   color: var(--accent-ink);
 }
 
@@ -5363,7 +5372,7 @@ a.btn:hover {
   min-width: 0;
 }
 .teamlook .preset .pn .serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .teamlook .preset .pn .d {
   font-size: 12px;
@@ -5436,9 +5445,9 @@ a.btn:hover {
 .teamlook .field.emb {
   width: 64px;
   text-align: center;
-  font-family: var(--serif);
-  font-size: 17px;
-  font-weight: 400;
+  font-family: var(--font);
+  font-size: 15.5px;
+  font-weight: 600;
 }
 
 /* the checks: a small table, cream and dark side by side */
@@ -5458,8 +5467,7 @@ a.btn:hover {
 }
 .teamlook .checks .ch h4 {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   margin: 0;
 }
@@ -5513,10 +5521,9 @@ a.btn:hover {
   display: grid;
   grid-template-columns: 1fr 112px 112px;
   gap: 12px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   padding: 0 0 6px;
 }
 .teamlook .check {
@@ -5544,12 +5551,13 @@ a.btn:hover {
   gap: 4px;
 }
 .teamlook .check .v .n {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12.5px;
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .teamlook .check .v .n b {
   font-weight: 500;
@@ -5557,9 +5565,8 @@ a.btn:hover {
 }
 .teamlook .check .v .n .m {
   margin-left: auto;
-  font: 600 10.5px var(--font);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font: 600 12px var(--font);
+  letter-spacing: 0;
 }
 .teamlook .check .v.ok .n .m {
   color: var(--ok-ink);
@@ -5611,7 +5618,7 @@ a.btn:hover {
   border: 1px solid var(--field-line);
   flex: none;
 }
-.teamlook .fix .mono {
+.teamlook .fix :is(.mono, .tnum) {
   font-size: 12.5px;
 }
 .teamlook .fix .btn {
@@ -5684,10 +5691,10 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .teamlook .preview .ph h3 {
-  font-family: var(--serif);
-  font-size: 22px;
+  font-family: var(--font);
+  font-size: 19.5px;
   margin: 0;
-  font-weight: 400;
+  font-weight: 600;
 }
 .teamlook .preview .ph .sub {
   font-size: 13px;
@@ -5731,8 +5738,9 @@ a.btn:hover {
   align-items: center;
   gap: 9px;
   padding: 0 4px 10px;
-  font-family: var(--serif);
-  font-size: 20px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 17.5px;
 }
 .look .prail .emb {
   margin-left: auto;
@@ -5763,9 +5771,8 @@ a.btn:hover {
 }
 .look .prail .section {
   padding: 10px 6px 4px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0;
   color: var(--rail-muted);
   display: flex;
 }
@@ -5809,10 +5816,10 @@ a.btn:hover {
   line-height: 1.4;
 }
 .look .pagent .doing i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--p-highlight);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .look .pagent .foot {
   display: flex;
@@ -5865,7 +5872,7 @@ a.btn:hover {
   gap: 10px;
 }
 .look .pcanvas .ttl .serif {
-  font-size: 22px;
+  font-size: 19.5px;
 }
 .look .pcanvas .ttl .tp {
   height: 20px;
@@ -5918,13 +5925,13 @@ a.btn:hover {
   color: var(--ink-2);
 }
 .look .pmsg .meta .who {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   color: var(--ink);
 }
 .look .pmsg .meta .to {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--p-hand);
 }
 .look .pmsg .text {
@@ -5966,8 +5973,7 @@ a.btn:hover {
 }
 .teamlook .shows h4 {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   margin: 0;
 }
@@ -6030,9 +6036,9 @@ a.btn:hover {
   font-weight: 500;
 }
 .teamlook .savebar .txt i {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15.5px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 14px;
 }
 .teamlook .savebar .txt .low {
   color: var(--danger-ink);
@@ -6195,8 +6201,9 @@ a.btn:hover {
 .avatar.more {
   background: var(--surface-2);
   color: var(--ink-2);
-  font: 600 calc(var(--size) * 0.36) / 1 var(--mono);
+  font: 600 calc(var(--size) * 0.36) / 1 var(--font);
   letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
 }
 .sidebar .avatar.more,
 .rail .avatar.more {
@@ -6279,9 +6286,9 @@ a.btn:hover {
 }
 .empty.page h2 {
   margin: 0;
-  font-family: var(--serif);
-  font-weight: 400;
-  font-size: 26px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 23px;
   line-height: 1.15;
   letter-spacing: -0.01em;
 }
@@ -6313,9 +6320,8 @@ a.btn:hover {
   max-width: 560px;
 }
 .empty.page .ghost-row .tag {
-  font-size: 11.5px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0;
   color: var(--ink-3);
   font-weight: 600;
 }
@@ -6332,7 +6338,7 @@ a.btn:hover {
 }
 .empty.page .ghost-row .row .serif {
   color: var(--ink-2);
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .empty.page .ghost-row .row .s {
   display: block;
@@ -6429,8 +6435,9 @@ a.btn:hover {
   border-right-color: var(--rail-2);
 }
 .hcard .t {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -6454,8 +6461,8 @@ a.btn:hover {
   line-height: 1.4;
 }
 .hcard .doing i {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--apricot);
 }
 .hcard .foot {
@@ -6466,7 +6473,7 @@ a.btn:hover {
 }
 .hcard .foot .tokens {
   margin-left: auto;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-variant-numeric: tabular-nums;
 }
 /* New session: the one gradient on the screen; the N key lives in the tooltip, not through a ring */
@@ -6556,8 +6563,12 @@ a.btn:hover {
   padding-bottom: 5px;
 }
 .sidebar .item.project .lbl {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 14px;
+}
+.sidebar .item.project.active .lbl {
+  font-weight: 600;
 }
 .sidebar .item.chatrow .hash {
   color: var(--rail-muted);
@@ -6680,15 +6691,15 @@ a.btn:hover {
   line-height: 1.25;
 }
 .sidebar .me .meta .serif {
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .sidebar .me .role {
   font-size: 12px;
   color: var(--rail-muted);
 }
 .sidebar .me .role i {
-  font-style: italic;
   color: var(--apricot);
+  font-weight: 500;
 }
 .sidebar .me .dots {
   color: var(--rail-muted);
@@ -6741,10 +6752,11 @@ a.btn:hover {
   min-width: 0;
 }
 .sidebar .menu .mrow .hint {
-  font: 11.5px var(--mono);
+  font: 11.5px var(--font);
   color: var(--rail-muted);
   margin-left: auto;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .sidebar .menu .seg {
   margin-left: auto;
@@ -6899,8 +6911,9 @@ a.btn:hover {
   color: var(--apricot);
 }
 .sidebar.collapsed .sq .initial {
-  font-family: var(--serif);
-  font-size: 18px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16px;
   color: var(--apricot);
 }
 .sidebar.collapsed .sq.av .avatar {
@@ -6986,7 +6999,7 @@ a.btn:hover {
     white-space: nowrap;
   }
   .sidebar .sys .who .serif {
-    font-size: 16px;
+    font-size: 14.5px;
     color: var(--rail-fg);
   }
   .sidebar .brand-row .x {
@@ -7079,7 +7092,7 @@ a.btn:hover {
 .lede-line b.hot {
   font-weight: 600;
 }
-.lede-line .mono {
+.lede-line :is(.mono, .tnum) {
   color: var(--ink);
 }
 .seg.range {
@@ -7124,7 +7137,6 @@ a.btn:hover {
   color: var(--ink-3);
 }
 .i {
-  font-style: italic;
 }
 
 /* two columns on a wide page: the board or the entries, and the team's own column */
@@ -7164,7 +7176,7 @@ a.btn:hover {
 }
 .sidecol .card h2.kicker {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
 }
 .sidecol .card .chat {
   max-height: 220px;
@@ -7206,8 +7218,7 @@ a.btn:hover {
 }
 .needcard .kind {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   flex: 1;
 }
@@ -7222,7 +7233,7 @@ a.btn:hover {
   color: var(--ink);
 }
 .needcard .sentence i {
-  font-style: italic;
+  font-weight: 500;
 }
 .needcard .sentence i.mono {
   font-style: normal;
@@ -7493,8 +7504,9 @@ a.btn:hover {
   display: block;
 }
 .area .tick {
-  font: 11px var(--mono);
+  font: 11px var(--font);
   fill: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .chart-table {
   border-collapse: collapse;
@@ -7553,8 +7565,9 @@ a.btn:hover {
   flex: 1;
 }
 .member .who .n {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7753,7 +7766,7 @@ a.btn:hover {
   min-width: 0;
 }
 .rowitem.agentrow .t.serif {
-  font-size: 17px;
+  font-size: 15.5px;
   font-weight: 400;
   display: flex;
   align-items: center;
@@ -7825,7 +7838,7 @@ a.btn:hover {
   font-size: 18px;
   line-height: 1.3;
 }
-.notice.contention .sentence .mono {
+.notice.contention .sentence :is(.mono, .tnum) {
   font-size: 15px;
 }
 .notice.contention .rule {
@@ -7894,8 +7907,9 @@ a.btn:hover {
   min-width: 0;
 }
 .people .who .n {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
 }
 .people .who .r {
   font-size: 12px;
@@ -7906,7 +7920,7 @@ a.btn:hover {
   gap: 10px;
 }
 .sidecol .wash .serif {
-  font-size: 16px;
+  font-size: 14.5px;
 }
 
 /* ---- the memory browser: tools, the conflict card, entry rows, the aside ---------------- */
@@ -8003,9 +8017,9 @@ a.btn:hover {
 }
 .attribution .serif {
   color: var(--ink-2);
-  font-size: 13.5px;
+  font-size: 13px;
 }
-.attribution .mono {
+.attribution :is(.mono, .tnum) {
   font-size: 12px;
 }
 .attribution a.mono {
@@ -8278,7 +8292,7 @@ a.btn:hover {
   gap: 4px;
 }
 .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .lead h1 {
-  font-size: 38px;
+  font-size: 30px;
 }
 .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .lead p {
   display: flex;
@@ -8287,9 +8301,9 @@ a.btn:hover {
   align-items: baseline;
 }
 .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .lead p i.serif {
-  font-style: italic;
   color: var(--ink);
-  font-size: 17px;
+  font-size: 15.5px;
+  font-weight: 500;
 }
 .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .filters {
   grid-column: 1 / -1;
@@ -8313,8 +8327,7 @@ a.btn:hover {
 }
 .aside h3 {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .aside .keys {
@@ -8426,7 +8439,7 @@ a.btn:hover {
   padding: 0 2px;
 }
 .gh .serif {
-  font-size: 21px;
+  font-size: 18.5px;
 }
 .gh .sub,
 .inboxpage .group > header .why {
@@ -8526,12 +8539,14 @@ a.btn:hover {
   font-weight: 400;
 }
 .qrow .t .who {
-  font-family: var(--serif);
-  font-size: 17.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16px;
 }
 .qrow .t .sess {
-  font-family: var(--serif);
-  font-size: 17.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16px;
   color: var(--accent-ink);
 }
 .qrow .t code,
@@ -8562,8 +8577,9 @@ a.btn:hover {
   color: var(--ink-3);
 }
 .qrow .s .proj {
-  font-family: var(--serif);
-  font-size: 14.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
   color: var(--ink);
 }
 .qrow .s .ago {
@@ -8680,8 +8696,9 @@ a.btn:hover {
   color: var(--ink);
 }
 .drow .txt .sess {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   color: var(--accent-ink);
 }
 .drow .txt .by {
@@ -8789,7 +8806,7 @@ a.btn:hover {
   min-width: 0;
 }
 .gates .gate .l .serif {
-  font-size: 15.5px;
+  font-size: 14px;
   flex: none;
 }
 .gates .gate .l .muted {
@@ -8922,15 +8939,15 @@ a.btn:hover {
   min-width: 0;
 }
 .ibrow .t {
-  font-family: var(--serif);
-  font-size: 18px;
+  font-family: var(--font);
+  font-size: 16px;
   line-height: 1.3;
   color: var(--ink);
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-weight: 400;
+  font-weight: 600;
 }
 .ibrow .t a {
   color: inherit;
@@ -8952,9 +8969,9 @@ a.btn:hover {
   color: var(--ink-2);
 }
 .ibrow .s q {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14.5px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 13px;
   color: var(--ink);
   quotes: "\201C" "\201D";
 }
@@ -8968,7 +8985,7 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .ibrow .m .serif {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 .ibrow .m .sep::before {
@@ -9102,7 +9119,7 @@ a.btn:hover {
 .stand .r:last-child {
   border-bottom: 0;
 }
-.stand .r .mono {
+.stand .r :is(.mono, .tnum) {
   font-size: 12.5px;
   color: var(--ink-2);
 }
@@ -9225,8 +9242,9 @@ a.btn:hover {
   gap: 3px;
 }
 .ntoast .l1 .who {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14.5px;
 }
 .ntoast .l1 code {
   font-size: 12px;
@@ -9241,10 +9259,9 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .ntoast .l2 .you {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   color: var(--accent-ink);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .ntoast .l2 .sep::before {
   content: "·";
@@ -9437,7 +9454,7 @@ a.btn:hover {
   max-width: 40%;
 }
 .palette .q .scope .serif {
-  font-size: 14px;
+  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -9471,18 +9488,18 @@ a.btn:hover {
   gap: 8px;
   padding: 12px 12px 5px;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .palette .list > div:first-child .section {
   padding-top: 6px;
 }
 .palette .section .n {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11px;
   letter-spacing: 0;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 .palette .section .why {
   margin-left: auto;
@@ -9532,8 +9549,9 @@ a.btn:hover {
   color: var(--ink);
 }
 .palette .row .lab .name {
-  font-family: var(--serif);
-  font-size: 16.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 15px;
   color: var(--ink);
 }
 .palette .row .lab .name b.m,
@@ -9728,7 +9746,7 @@ a.btn:hover {
   text-overflow: ellipsis;
 }
 .sheet.keys .head .sub .serif {
-  font-size: 15px;
+  font-size: 13.5px;
   color: var(--ink);
 }
 .sheet.keys .head .sub .sep::before {
@@ -9774,8 +9792,7 @@ a.btn:hover {
   align-items: center;
   gap: 8px;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   padding: 0 0 8px;
 }
@@ -9982,7 +9999,7 @@ a.btn:hover {
   background: var(--apricot-deep);
 }
 .searchpage .qbar .scope .serif {
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .searchpage .qbar .clear {
   width: 28px;
@@ -10064,12 +10081,13 @@ a.btn:hover {
   cursor: pointer;
 }
 .searchpage .tab .n {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12px;
   color: var(--ink-3);
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
 }
 .searchpage .tab.on {
   color: var(--ink);
@@ -10207,8 +10225,9 @@ a.btn:hover {
   line-height: 1.35;
 }
 .hit .t .name {
-  font-family: var(--serif);
-  font-size: 17.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16px;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -10266,7 +10285,7 @@ a.btn:hover {
   border-radius: var(--radius-lg);
 }
 .searchpage .nohits .serif {
-  font-size: 20px;
+  font-size: 17.5px;
 }
 .refine {
   display: flex;
@@ -10278,8 +10297,7 @@ a.btn:hover {
 }
 .refine h3 {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   margin-bottom: 8px;
 }
@@ -10309,13 +10327,14 @@ a.btn:hover {
   white-space: nowrap;
 }
 .facet .lab.serif {
-  font-size: 15.5px;
+  font-size: 14px;
   color: var(--ink);
 }
 .facet .n {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12px;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .facet .avatar {
   --size: 22px;
@@ -10348,8 +10367,9 @@ a.btn:hover {
   box-shadow: var(--shadow-soft), var(--edge);
 }
 .refine .save .t {
-  font-family: var(--serif);
-  font-size: 17px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 15.5px;
 }
 .refine .save p {
   font-size: 13px;
@@ -10389,7 +10409,7 @@ a.btn:hover {
 }
 @media (max-width: 720px) {
   .column.page.wide:is(.queuepage, .inboxpage, .searchpage) > .lead h1 {
-    font-size: 32px;
+    font-size: 26px;
   }
   .topbar .keyhints,
   .topbar .right .keys {
@@ -10600,7 +10620,7 @@ a.btn:hover {
   padding: 20px 24px 12px;
 }
 .convene .form .head h2 {
-  font-size: 26px;
+  font-size: 22px;
   margin: 0;
 }
 .convene .form .head .sub {
@@ -10649,8 +10669,7 @@ a.btn:hover {
 }
 .convene .lbl {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   display: flex;
   align-items: center;
@@ -10745,7 +10764,7 @@ a.btn:hover {
   text-overflow: ellipsis;
 }
 .convene .pick .meta .nm.serif {
-  font-size: 16.5px;
+  font-size: 15px;
 }
 .convene .pick .meta .s {
   font-size: 12.5px;
@@ -10890,7 +10909,7 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .council-head h1.task {
-  font-size: 26px;
+  font-size: 22px;
   line-height: 1.25;
   margin: 2px 0 0;
 }
@@ -10943,9 +10962,8 @@ a.btn:hover {
 .answercard .cite,
 .council-line .cite {
   color: var(--accent-ink);
-  font-style: italic;
-  font-family: var(--serif);
-  font-size: 13.5px;
+  font-family: var(--font);
+  font-size: 13px;
 }
 .council-stream {
   display: flex;
@@ -10974,9 +10992,8 @@ a.btn:hover {
 }
 /* the stance word: the serif, italic, in the ink the stance earns (agree ok, differ warn, add accent) */
 .stance {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
+  font-family: var(--font);
+  font-size: 13.5px;
 }
 .stance.agree {
   color: var(--ok-ink);
@@ -11001,8 +11018,7 @@ a.btn:hover {
 }
 .dissent .kind {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--warn-ink);
 }
 .dissent-line {
@@ -11056,7 +11072,7 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .council-round.conclusion .notice .head .serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .council-round.conclusion .notice p {
   margin: 0;
@@ -11087,7 +11103,7 @@ a.btn:hover {
   flex-wrap: wrap;
 }
 .council-round.conclusion .reports li .t .serif {
-  font-size: 16px;
+  font-size: 14.5px;
 }
 .council-round.conclusion .reports li .t .pill {
   margin-left: auto;
@@ -11122,10 +11138,10 @@ a.btn:hover {
   color: var(--ink-2);
 }
 .council-head .confirm p b {
-  font-family: var(--serif);
-  font-weight: 400;
+  font-family: var(--font);
+  font-weight: 600;
   color: var(--ink);
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .council-head .confirm .actions {
   display: flex;
@@ -11147,7 +11163,7 @@ a.btn:hover {
   font-weight: 400;
 }
 .drawer.council-members .drawer-head .serif {
-  font-size: 24px;
+  font-size: 21px;
   line-height: 1;
 }
 .drawer.council-members .drawer-head .sub {
@@ -11366,8 +11382,9 @@ a.btn:hover {
   min-width: 0;
 }
 .w11bar .app .name {
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
 }
 .w11bar .caps {
   margin-left: auto;
@@ -11602,7 +11619,7 @@ a.btn:hover {
   text-decoration: none;
 }
 .traystep .traymenu .row.item .serif {
-  font-size: 14px;
+  font-size: 13px;
 }
 .traystep .traymenu .row .age,
 .traystep .traymenu .row .kbd {
@@ -11616,7 +11633,6 @@ a.btn:hover {
 }
 .traystep .traymenu .row.more {
   color: var(--ink-2);
-  font-style: italic;
 }
 .traystep .traymenu .sep {
   height: 1px;
@@ -11635,8 +11651,9 @@ a.btn:hover {
   border: 1px solid var(--select-line);
 }
 .traystep .waits .h {
-  font-family: var(--serif);
-  font-size: 19px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16.5px;
   line-height: 1.2;
 }
 .traystep .waits ul {
@@ -11664,8 +11681,9 @@ a.btn:hover {
   color: var(--ink);
 }
 .traystep .waits .serifname {
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
   color: var(--ink);
 }
 .traystep .waits .cta {
@@ -11685,7 +11703,8 @@ a.btn:hover {
   white-space: nowrap;
 }
 .traystep .waits .cta .cap i {
-  font-family: var(--serif);
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
 }
 @media (max-width: 720px) {
@@ -11738,7 +11757,8 @@ a.btn:hover {
   line-height: 1.2;
 }
 .arrival .head .sub i {
-  font-family: var(--serif);
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--accent-ink);
 }
 .arrival .on {
@@ -11769,8 +11789,7 @@ a.btn:hover {
 }
 .arrival .fact dt {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .arrival .fact dd {
@@ -11828,8 +11847,7 @@ a.btn:hover {
 .arrival .side h4 {
   margin: 0 0 2px;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .arrival .side .who {
@@ -12150,9 +12168,9 @@ a.btn:hover {
 .notice.denied .vote q {
   display: block;
   margin-top: 2px;
-  font-style: italic;
   color: var(--ink);
   quotes: "“" "”";
+  font-weight: 500;
 }
 .notice.denied .so {
   color: var(--ok-ink);
@@ -12173,9 +12191,9 @@ a.btn:hover {
   align-items: flex-start;
 }
 .notice.plan .decision q {
-  font-style: italic;
   font-size: 15px;
   quotes: "“" "”";
+  font-weight: 500;
 }
 .notice.plan .decision .so {
   margin: 0;
@@ -12212,8 +12230,7 @@ a.btn:hover {
 }
 .server-gone .last .k {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .server-gone .actions {
@@ -12266,8 +12283,7 @@ a.btn:hover {
 .invite-boxes .box h4 {
   margin: 0;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .invite-boxes .box p {
@@ -12302,8 +12318,9 @@ a.btn:hover {
   display: inline-flex;
   flex-direction: column;
   gap: 3px;
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .strip .tok .hair {
   display: block;
@@ -12392,7 +12409,7 @@ a.btn:hover {
   line-height: 1.2;
 }
 .sheet .sheet-head .ttl .serif {
-  font-size: 21px;
+  font-size: 18.5px;
 }
 .sheet .sheet-head .ttl .sub {
   font-size: 12.5px;
@@ -12449,7 +12466,7 @@ a.btn:hover {
 }
 .gatesheet .ask .serif,
 .qcard .say .serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .gatesheet .ask code,
 .qcard .say code {
@@ -12471,7 +12488,8 @@ a.btn:hover {
   border-radius: 12px;
   background: var(--rail);
   color: var(--rail-fg);
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
+  font-variant-numeric: tabular-nums;
 }
 .gatesheet .held code {
   flex: 1;
@@ -12486,9 +12504,8 @@ a.btn:hover {
   flex: none;
 }
 .gatesheet .held .tag {
-  font: 600 10.5px var(--font);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font: 600 12px var(--font);
+  letter-spacing: 0;
   color: var(--apricot);
 }
 .gatesheet .rule {
@@ -12565,7 +12582,7 @@ a.btn:hover {
     font-size: 22px;
   }
   .topbar .title > .serif {
-    font-size: 19px;
+    font-size: 16.5px;
     max-width: 100%;
   }
   .topbar .title .meter,
@@ -12633,7 +12650,7 @@ a.btn:hover {
   }
   .sentence-bar .sentence {
     margin: 0;
-    font: 400 23px / 1.22 var(--serif);
+    font: 600 20px / 1.22 var(--font);
     padding: 4px 4px 2px;
   }
   .sentence-bar .sentence .n {
@@ -12883,9 +12900,10 @@ a.btn:hover {
     height: 18px;
     border-radius: 9px;
     background: var(--surface-2);
-    font: 600 11px / 18px var(--mono);
+    font: 600 11px / 18px var(--font);
     padding: 0 5px;
     color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
   }
   .thumb .seg button.on .n {
     background: var(--apricot);
@@ -12957,9 +12975,10 @@ a.btn:hover {
   color: var(--ink-2);
 }
 .drawer.export .opt .meta {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 /* the include list: an off row carries its reason in italic serif; the masked count in amber */
 .drawer.export .inc {
@@ -13006,9 +13025,8 @@ a.btn:hover {
   border-color: var(--ink-3);
 }
 .drawer.export .inc .why {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 13.5px;
+  font-family: var(--font);
+  font-size: 13px;
   color: var(--ink-3);
 }
 .drawer.export .inc .why.amber {
@@ -13018,8 +13036,9 @@ a.btn:hover {
   color: var(--warn-ink);
 }
 .drawer.export .inc .n {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .drawer.export .foot .hint {
   margin: 0;
@@ -13068,8 +13087,7 @@ a.btn:hover {
   flex: 1;
   margin: 0;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .glance .gl-pill {
@@ -13083,7 +13101,8 @@ a.btn:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font: 600 12px / 20px var(--mono);
+  font: 600 12px / 20px var(--font);
+  font-variant-numeric: tabular-nums;
 }
 .glance .gl-pill b {
   font-weight: inherit;
@@ -13107,17 +13126,17 @@ a.btn:hover {
   color: var(--ink-3);
 }
 .glance .gl-asof {
-  font-style: italic;
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-size: 13px;
 }
 .glance .gl-empty {
   margin: 2px 0 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  font-family: var(--serif);
-  font-size: 15.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14px;
   color: var(--ink-2);
 }
 .glance .gl-empty .mark {
@@ -13137,8 +13156,9 @@ a.btn:hover {
   border-top: 1px solid var(--line);
 }
 .glance .gl-who {
-  font-family: var(--serif);
-  font-size: 16.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 15px;
   line-height: 22px;
   color: var(--ink);
   text-decoration: none;
@@ -13166,8 +13186,7 @@ a.btn:hover {
 }
 .glance .gl-gatepill {
   font: var(--t-kicker);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .glance .gl-quorum .segs {
@@ -13190,8 +13209,9 @@ a.btn:hover {
   box-shadow: inset 0 0 0 1px var(--apricot-deep);
 }
 .glance .gl-quorum .n {
-  font: 500 12px / 16px var(--mono);
+  font: 500 12px / 16px var(--font);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .glance .gl-acts {
   display: flex;
@@ -13255,9 +13275,9 @@ a.btn:hover {
 }
 .glance .gl-outcome i.serif {
   grid-column: 2;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 13.5px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 13px;
   color: var(--ink-3);
 }
 @keyframes gl-draw {
@@ -13280,15 +13300,15 @@ a.btn:hover {
 }
 .glance .gl-row.more {
   color: var(--ink-3);
-  font-style: italic;
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-size: 13px;
 }
 /* Agents: the count in serif, then the dots that live. */
 .glance .gl-big {
   margin: 0;
-  font-family: var(--serif);
-  font-size: 22px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 19.5px;
   line-height: 26px;
   color: var(--ink);
 }
@@ -13345,9 +13365,10 @@ a.btn:hover {
 /* Tokens: the figure in mono, the apricot meter, red when over, "nothing stops" at the foot. */
 .glance .gl-figure {
   margin: 0;
-  font: 500 26px / 30px var(--mono);
+  font: 500 26px / 30px var(--font);
   letter-spacing: -0.01em;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 .glance .gl-meter {
   display: block;
@@ -13370,9 +13391,8 @@ a.btn:hover {
   background: var(--danger);
 }
 .glance .gl-foot {
-  font-style: italic;
-  font-family: var(--serif);
-  font-size: 13.5px;
+  font-family: var(--font);
+  font-size: 13px;
 }
 /* The tray's menu made rich. */
 .glance .gw-foot {

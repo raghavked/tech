@@ -209,7 +209,7 @@ export function Stream({
             if (!d) return null;
             return (
               <div className={`option${d.author === me.id ? " mine" : ""}`} key={id}>
-                <span className="n mono" aria-hidden="true">
+                <span className="n tnum" aria-hidden="true">
                   {i + 1}
                 </span>
                 <span className="what">
@@ -475,7 +475,7 @@ export function EdgeOfThePast({ marks, at }: { marks: TurnMark[]; at: number }) 
       </div>
       <div className="next">
         {chips.map((m) => (
-          <span className="chip mono" key={m.turn}>
+          <span className="chip tnum" key={m.turn}>
             {copy.stream.turn(m.turn)} · {m.what}
           </span>
         ))}

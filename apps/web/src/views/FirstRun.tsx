@@ -58,7 +58,7 @@ export function PolicyFields({
         <span className="muted">{copy.home.tokenBudget}</span>
         <input
           id={`${idPrefix}-budget`}
-          className="input sm mono budget"
+          className="input sm tnum budget"
           type="number"
           min={1}
           inputMode="numeric"

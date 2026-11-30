@@ -793,7 +793,7 @@ export function AgentCard({
         </span>
         {tokens > 0 && (
           <span
-            className={`tokens mono${tone}`}
+            className={`tokens tnum${tone}`}
             title={copy.usage.chip(formatTokens(tokens))}
             style={
               spent === null

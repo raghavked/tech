@@ -262,7 +262,7 @@ export function Inbox({
             >
               <i />
               {copy.inbox.filters[f]}
-              <span className="n mono">{counts[f]}</span>
+              <span className="n tnum">{counts[f]}</span>
             </button>
           ))}
           <span className="seg right">
@@ -302,7 +302,7 @@ export function Inbox({
             <section className={`group ${g.id}`} key={g.id}>
               <header>
                 <h2>{g.title}</h2>
-                <span className="n mono">{g.rows.length}</span>
+                <span className="n tnum">{g.rows.length}</span>
                 {g.why && <span className="why">{g.why}</span>}
                 {g.id === "needs-you" && (
                   <a className="right" href={paths.approvals()}>
@@ -410,7 +410,7 @@ function StandRow({
         {title}
         <span className="s">{sub}</span>
       </span>
-      <span className="mono">{n}</span>
+      <span className="tnum">{n}</span>
     </div>
   );
 }
@@ -511,7 +511,7 @@ function InboxRow({
           {where && <span className="sep" />}
           <span className={`tag k-${kind}`}>{KIND_PILL[kind] ?? kind}</span>
           <span className="sep" />
-          <time className="mono" dateTime={new Date(n.at).toISOString()}>
+          <time className="tnum" dateTime={new Date(n.at).toISOString()}>
             {ageOf(n.at)}
           </time>
         </div>

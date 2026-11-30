@@ -504,7 +504,7 @@ export const BatonLane = memo(function BatonLane({
               })}
               {more.length > 0 && (
                 <span
-                  className="baton-more mono"
+                  className="baton-more tnum"
                   style={{ "--i": seats.length } as CSSProperties}
                   title={copy.composer.baton.more(more.map(name))}
                 >
@@ -539,7 +539,7 @@ export const BatonLane = memo(function BatonLane({
                 <div className="baton-line">
                   <span className="say">{sentence}</span>
                   {waited !== null && (
-                    <span className="clock mono" aria-hidden="true">
+                    <span className="clock tnum" aria-hidden="true">
                       {Math.floor(waited / 60)}:{String(waited % 60).padStart(2, "0")}
                     </span>
                   )}

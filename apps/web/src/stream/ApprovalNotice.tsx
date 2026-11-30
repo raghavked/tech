@@ -347,7 +347,7 @@ function Reading({
         {sent != null && !voice ? (
           <p className="then">
             {copy.approval.reading.yours} <b>{sent}</b>
-            {copy.approval.reading.isIn} <span className="mono">{average(gate.average)}</span>
+            {copy.approval.reading.isIn} <span className="tnum">{average(gate.average)}</span>
             {need > 0
               ? copy.approval.reading.more(need)
               : gate.average + 1e-9 < gate.bar
@@ -397,7 +397,7 @@ function Reading({
       <p className="then" aria-live="polite">
         {resting ? copy.approval.reading.plain : copy.approval.reading.withYour} <b>{shown}</b>
         {resting ? copy.approval.reading.wouldBe : copy.approval.reading.is}{" "}
-        <span className="mono">{average(then.avg)}</span>
+        <span className="tnum">{average(then.avg)}</span>
         {then.need > 0
           ? copy.approval.reading.more(then.need)
           : then.opens
@@ -559,10 +559,10 @@ function Tally({ gate, decides }: { gate: DialGate; decides: boolean }) {
         ))}
       </span>
       <span className="progress">
-        <span className="mono">{countOf(gate.count, gate.min)}</span> {copy.approval.ratersWord} ·{" "}
+        <span className="tnum">{countOf(gate.count, gate.min)}</span> {copy.approval.ratersWord} ·{" "}
         {gate.count ? (
           <>
-            <span className="mono avg">{average(gate.average)}</span> {copy.approval.average}
+            <span className="tnum avg">{average(gate.average)}</span> {copy.approval.average}
           </>
         ) : (
           copy.approval.noneYet

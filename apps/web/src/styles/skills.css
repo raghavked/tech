@@ -18,14 +18,14 @@
 .sk-page h2 .n,
 .sk-group-head h2 .n {
   margin-left: 8px;
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .sk-page h3 {
   margin: 8px 0 0;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .sk-page p {

@@ -274,7 +274,7 @@ export function ToldDrawer({
           <div className="bh">
             <Mark size={22} />
             <span className="t">{copy.told.heading}</span>
-            <span className="when mono">{copy.told.when(clockOf(at))}</span>
+            <span className="when tnum">{copy.told.when(clockOf(at))}</span>
           </div>
           <p className="serif">{brief.paragraph}</p>
           <div className="bfoot small">

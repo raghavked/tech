@@ -367,7 +367,7 @@ export function Team({
                 {usage && totalTokens > 0 && (
                   <>
                     {copy.team.spentLead}
-                    <span className="mono">{compactTokens(totalTokens)}</span>
+                    <span className="tnum">{compactTokens(totalTokens)}</span>
                     {turns === null
                       ? copy.team.spentTail(ratedPlans, turnsCounted)
                       : copy.team.spentTailRange}
@@ -382,7 +382,7 @@ export function Team({
           <div className="row group-head">
             <h2 className="grow">
               {copy.team.needsYou}
-              {cards > 0 && <span className="count-word mono">{cards}</span>}
+              {cards > 0 && <span className="count-word tnum">{cards}</span>}
             </h2>
             {(approvals.length > 0 || needs > 0) && (
               <a className="small" href={paths.approvals()}>
@@ -577,7 +577,7 @@ export function Team({
                       {c.project} · {copy.team.crewLine(c.n, [...c.owners].join(", "))}
                     </span>
                   </span>
-                  <span className="small mono muted">{compactTokens(c.tokens)}</span>
+                  <span className="small tnum muted">{compactTokens(c.tokens)}</span>
                 </a>
               ))}
             </div>
@@ -745,7 +745,7 @@ function NeedsYouCard({
     <article className={`needcard ${kind}`}>
       <div className="row">
         <span className="kind">{copy.team.kind[kind]}</span>
-        {age && <span className="age mono">{age}</span>}
+        {age && <span className="age tnum">{age}</span>}
       </div>
       <p className="serif sentence">{sentence}</p>
       <p className="rule">{rule}</p>

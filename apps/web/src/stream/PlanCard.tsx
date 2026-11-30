@@ -220,7 +220,7 @@ function PlanCardRow({
           <i style={{ width: pct(used) }} />
           <s className="tick est" style={{ left: pct(p.estTokens) }} />
         </span>
-        <span className="cap mono">
+        <span className="cap tnum">
           {budget
             ? copy.plan.ofBudget(compactTokens(used), compactTokens(budget))
             : copy.plan.usedOfEst(compactTokens(used), compactTokens(p.estTokens))}
@@ -254,7 +254,7 @@ function PlanCardRow({
               onChange={(e) => setNote(e.target.value)}
             />
           )}
-          <span className="mono progress">
+          <span className="tnum progress">
             {copy.plan.progress(
               r.count,
               s.policy.planApproval.min,
@@ -275,7 +275,7 @@ function PlanCardRow({
               <span className="serif">{name(id)}</span>
               <span className="sr-only"> {copy.plan.ratedIt} </span>
               <MiniDial value={x.rating} />
-              <span className="mono">{x.rating}</span>
+              <span className="tnum">{x.rating}</span>
               {x.note && <q>{x.note}</q>}
             </span>
           ))}

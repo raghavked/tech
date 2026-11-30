@@ -56,8 +56,9 @@
   gap: 6px;
 }
 .work-head .seg .n {
-  font: var(--t-mono-sm);
+  font: var(--t-num-sm);
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .work-head .seg .on .n {
   color: var(--ink-2);
@@ -74,7 +75,7 @@
   flex: none;
   color: var(--ink-3);
 }
-.work-head .where .mono {
+.work-head .where :is(.mono, .tnum) {
   font-size: 12.5px;
   min-width: 0;
 }
@@ -182,11 +183,10 @@
   color: var(--ink-2);
 }
 .workpanel .trow .by .serif {
-  font-size: 15px;
+  font-size: 13.5px;
 }
 /* an agent's name wears the italic, as "to the team" and the goal do: a second voice, not a second colour */
 .workpanel .by-agent {
-  font-style: italic;
 }
 .workpanel .trow .by .turn {
   font-size: 12.5px;
@@ -242,10 +242,10 @@
   min-width: 0;
 }
 .file-bar .meta .serif {
-  font-size: 15px;
+  font-size: 13.5px;
   color: var(--ink);
 }
-.file-bar .meta .mono {
+.file-bar .meta :is(.mono, .tnum) {
   font-size: 12.5px;
   color: var(--ink-3);
 }
@@ -306,8 +306,9 @@
 .workpanel .md {
   max-width: 640px;
   margin: 0 auto;
-  font-family: var(--serif);
-  font-size: 18.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 16.5px;
   line-height: 28px;
   color: var(--ink);
 }
@@ -327,13 +328,13 @@
 .workpanel .md h4,
 .workpanel .md h5,
 .workpanel .md h6 {
-  font-family: var(--serif);
-  font-weight: 400;
+  font-family: var(--font);
+  font-weight: 600;
   margin: 26px 0 10px;
   color: var(--ink);
 }
 .workpanel .md .md-h1 {
-  font-size: 32px;
+  font-size: 28px;
   line-height: 36px;
   margin-bottom: 14px;
 }
@@ -344,14 +345,12 @@
 .workpanel .md .md-h3 {
   font-size: 20px;
   line-height: 26px;
-  font-style: italic;
 }
 .workpanel .md .md-h4,
 .workpanel .md .md-h5,
 .workpanel .md .md-h6 {
   font-size: 18.5px;
   line-height: 26px;
-  font-style: italic;
   color: var(--ink-2);
 }
 .workpanel .md ul,
@@ -414,7 +413,6 @@
   padding: 2px 0 2px 16px;
   border-left: 3px solid var(--rule);
   color: var(--ink-2);
-  font-style: italic;
 }
 .workpanel .md blockquote > :last-child {
   margin-bottom: 0;
@@ -443,8 +441,7 @@
 }
 .workpanel .md th {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
   border-bottom-color: var(--rule);
 }
@@ -684,16 +681,17 @@
   color: var(--ink-2);
 }
 .workpanel .cause .serif {
-  font-size: 15px;
+  font-size: 13.5px;
   color: var(--ink);
 }
-.workpanel .cause .mono {
+.workpanel .cause :is(.mono, .tnum) {
   font-size: 12.5px;
   color: var(--ink-3);
 }
 .workpanel .cause .why i {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 500;
+  font-size: 13.5px;
   color: var(--ink);
 }
 .workpanel .diff {
@@ -893,7 +891,7 @@
 .pwork .prow .from .serif {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 16px;
+  font-size: 14.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -908,7 +906,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pwork .prow .from .s .mono {
+.pwork .prow .from .s :is(.mono, .tnum) {
   font-size: 12px;
   color: var(--ink-3);
 }

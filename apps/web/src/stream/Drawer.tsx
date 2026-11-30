@@ -111,7 +111,7 @@ export function Drawer({
             >
               <i className={`dot xs${here > 1 ? " running" : ""}`} aria-hidden="true" />
               {copy.panel.title}
-              <span className="n mono" aria-hidden="true">
+              <span className="n tnum" aria-hidden="true">
                 {here}
               </span>
             </button>
@@ -960,7 +960,7 @@ export function UsageSection({ s }: { s: SessionState }) {
                   <i className="k-in" style={{ width: `${(t.usage.input / heaviest) * 100}%` }} />
                   <i className="k-out" style={{ width: `${(t.usage.output / heaviest) * 100}%` }} />
                 </span>
-                <span className="mono">{compactTokens(total)}</span>
+                <span className="tnum">{compactTokens(total)}</span>
               </div>
             );
           })}

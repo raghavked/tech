@@ -188,10 +188,10 @@ export function Bars({
                   {r.label}
                   {r.sub && <span className="faint"> · {r.sub}</span>}
                 </td>
-                <td className="num mono">{formatTokens(r.input)}</td>
-                <td className="num mono">{formatTokens(r.output)}</td>
-                <td className="num mono">{formatTokens(totals[i] ?? 0)}</td>
-                <td className="num mono">
+                <td className="num tnum">{formatTokens(r.input)}</td>
+                <td className="num tnum">{formatTokens(r.output)}</td>
+                <td className="num tnum">{formatTokens(totals[i] ?? 0)}</td>
+                <td className="num tnum">
                   {total ? `${Math.round(((totals[i] ?? 0) / total) * 100)}%` : "0%"}
                 </td>
               </tr>
@@ -223,7 +223,7 @@ export function Bars({
                   )}
                 </span>
                 <span
-                  className={`bar-value mono${on ? " readout" : ""}`}
+                  className={`bar-value tnum${on ? " readout" : ""}`}
                   role={on ? "status" : undefined}
                 >
                   {on ? readout(sum, total ? sum / total : 0) : compactTokens(sum)}
@@ -346,7 +346,7 @@ export function Area({
             {points.map((p) => (
               <tr key={p.label}>
                 <td>{p.label}</td>
-                <td className="num mono">{formatTokens(p.value)}</td>
+                <td className="num tnum">{formatTokens(p.value)}</td>
               </tr>
             ))}
           </tbody>
@@ -443,7 +443,7 @@ export function Area({
           </svg>
           {cur && (
             <span className="chart-tip" role="status">
-              <b className="mono">{formatTokens(cur.value)}</b> {unit} · {cur.label}
+              <b className="tnum">{formatTokens(cur.value)}</b> {unit} · {cur.label}
               {cur.detail ? ` · ${cur.detail}` : ""}
             </span>
           )}

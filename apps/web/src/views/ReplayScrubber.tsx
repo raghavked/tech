@@ -302,9 +302,9 @@ export function ReplayToggle({
                   aria-current={i === at ? "true" : undefined}
                   onClick={() => onView(i === marks.length - 1 ? null : m.endSeq)}
                 >
-                  <span className="n mono">{m.turn}</span>
+                  <span className="n tnum">{m.turn}</span>
                   <span className="what ellipsis">{m.what || copy.replay.now}</span>
-                  <span className="tok mono">{turnTokens(m.turn)}</span>
+                  <span className="tok tnum">{turnTokens(m.turn)}</span>
                 </button>
               ))}
             </li>

@@ -6,6 +6,12 @@ import { onIdentityChange } from "./identity.js";
 import { connectLinks } from "./links.js";
 import { connectShell } from "./shell.js";
 import { supabaseClient } from "./supabase.js";
+// The faces, served with the app: one variable sans (upright, and italic for emphasis inside a
+// document) and a mono for code. tokens.css names them.
+import "@fontsource-variable/hanken-grotesk/wght.css";
+import "@fontsource-variable/hanken-grotesk/wght-italic.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
 import "./styles/approval-dial.css";
 import "./styles/baton-handoff.css";
 import "./styles/council-table.css";

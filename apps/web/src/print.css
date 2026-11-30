@@ -48,22 +48,23 @@
   color: var(--paper-ink-3);
 }
 .paper .serif {
-  font-family: var(--serif);
-  font-weight: 400;
+  font-family: var(--font);
+  font-weight: 600;
 }
 .paper .p-stars {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11.5px;
   letter-spacing: 0.05em;
   white-space: nowrap;
   color: var(--paper-ink);
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-stars .off {
   color: var(--paper-ink-3);
 }
 .paper q {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
+  font-weight: 500;
   color: var(--paper-ink-2);
   quotes: "“" "”";
 }
@@ -86,8 +87,9 @@
   color: var(--paper-ink-2);
 }
 .paper .run-head .wm {
-  font-family: var(--serif);
-  font-size: 17px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 15.5px;
   color: var(--paper-ink);
   line-height: 1;
 }
@@ -100,21 +102,22 @@
 }
 .paper .run-head .right {
   text-align: right;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11px;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
 }
 
 .paper h1 {
-  font-family: var(--serif);
-  font-weight: 400;
-  font-size: 28px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 24.5px;
   line-height: 1.12;
   margin: 22px 0 4px;
   color: var(--paper-ink);
 }
 .paper h1 i {
-  font-style: italic;
+  font-weight: 500;
 }
 .paper .sub {
   font-size: 12.5px;
@@ -124,10 +127,10 @@
   gap: 4px 14px;
 }
 .paper .sub b {
-  font-weight: 400;
+  font-weight: 600;
   color: var(--paper-ink);
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-size: 13px;
 }
 
 /* the facts strip (session) and the six counts (audit): one-point ink rule above, hairline below */
@@ -161,17 +164,17 @@
 }
 .paper .facts .k,
 .paper .counts .k {
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0;
   color: var(--paper-ink-3);
   white-space: nowrap;
 }
 .paper .facts .v,
 .paper .counts .v {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 14px;
   margin-top: 2px;
+  font-variant-numeric: tabular-nums;
 }
 .paper .facts .v small {
   font-family: var(--font);
@@ -193,14 +196,16 @@
   break-inside: avoid;
 }
 .paper .p-msg .t {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
   color: var(--paper-ink-3);
   padding-top: 3px;
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-msg .who {
-  font-family: var(--serif);
-  font-size: 15px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13.5px;
   line-height: 1.3;
 }
 .paper .p-msg .who .role {
@@ -226,15 +231,15 @@
   color: var(--paper-ink-3);
 }
 .paper .p-line {
-  font-family: var(--serif);
+  font-family: var(--font);
+  font-weight: 600;
   font-size: 13px;
   color: var(--paper-ink-2);
   text-align: center;
   padding: 2px 0;
 }
 .paper .p-omit {
-  font-family: var(--serif);
-  font-style: italic;
+  font-family: var(--font);
   font-size: 12px;
   color: var(--paper-ink-3);
   text-align: center;
@@ -278,8 +283,9 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
-  font-family: var(--serif);
-  font-size: 14.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
 }
 .paper .p-plan .ph .st {
   margin-left: auto;
@@ -303,9 +309,10 @@
 }
 .paper .p-plan .p-row .n,
 .paper .p-plan .p-row .est {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 11px;
   color: var(--paper-ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-plan .p-row .est .act {
   color: var(--paper-ink);
@@ -322,8 +329,9 @@
 }
 .paper .p-plan .rate .who,
 .paper .p-gate .p-votes .who {
-  font-family: var(--serif);
-  font-size: 13.5px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
   color: var(--paper-ink);
 }
 
@@ -345,14 +353,16 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
 }
 .paper .p-gate .p-gh .rl {
   margin-left: auto;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
   color: var(--paper-ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-gate .p-votes {
   display: flex;
@@ -382,9 +392,8 @@
 .paper .p-ledger th {
   text-align: left;
   font-weight: 400;
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  letter-spacing: 0;
   color: var(--paper-ink-3);
   padding: 0 10px 6px 0;
   border-bottom: 1px solid var(--paper-ink);
@@ -403,14 +412,16 @@
   break-inside: avoid;
 }
 .paper .p-ledger td.t {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
   color: var(--paper-ink-2);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-ledger td.w {
-  font-family: var(--serif);
-  font-size: 14px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 13px;
   line-height: 1.25;
   white-space: nowrap;
 }
@@ -422,14 +433,16 @@
 }
 .paper .p-ledger td.a .rl {
   color: var(--paper-ink-3);
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-ledger td.e {
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
   color: var(--paper-ink-2);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .paper .p-ledger tr.kernel td.w,
 .paper .p-ledger tr.kernel td.a,
@@ -486,10 +499,11 @@
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   gap: 12px;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 10.5px;
   color: var(--paper-ink-3);
   align-items: center;
+  font-variant-numeric: tabular-nums;
 }
 .paper .run-foot .c {
   text-align: center;
@@ -532,9 +546,10 @@
 }
 .paper-view .sheet-cap .sz {
   margin-left: auto;
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12px;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .paper-view pre.md {
   font: 12px / 1.5 var(--mono);
@@ -663,9 +678,10 @@
   }
   .paper a[href^="http"]::after {
     content: " (" attr(href) ")";
-    font-family: var(--mono);
+    font-family: var(--font);
     font-size: 9pt;
     color: var(--paper-ink-2);
+    font-variant-numeric: tabular-nums;
   }
   /* one ink: on a monochrome printer the agent's arc goes dotted so the two arcs still read as two */
   @media (monochrome) {

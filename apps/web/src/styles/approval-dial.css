@@ -146,9 +146,10 @@
   stroke-linecap: round;
 }
 .dial .bar-label {
-  font: 500 10.5px var(--mono);
+  font: 500 10.5px var(--font);
   letter-spacing: 0.04em;
   fill: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .dial .dstop .tick,
 .minidial .dstop .tick {
@@ -167,18 +168,19 @@
   stroke-width: 2.5;
 }
 .dial .dstop .label {
-  font: italic 400 15px var(--serif);
+  font: 400 13.5px var(--font);
   fill: var(--ink-2);
   transition: fill var(--t-fast) var(--ease-move);
 }
 .dial .dstop .num,
 .minidial .dstop .num {
-  font: 400 10.5px var(--mono);
+  font: 400 10.5px var(--font);
   fill: var(--ink-3);
   paint-order: stroke;
   stroke: var(--dial-ground);
   stroke-width: 3px;
   stroke-linejoin: round;
+  font-variant-numeric: tabular-nums;
 }
 .dial .dstop.near .label,
 .dial .dstop.picked .label {
@@ -319,9 +321,10 @@
 }
 .dial .dial-keys {
   text-align: center;
-  font: 400 12px / 16px var(--mono);
+  font: 400 12px / 16px var(--font);
   color: var(--ink-3);
   pointer-events: none;
+  font-variant-numeric: tabular-nums;
 }
 .dial .dial-keys .coarse {
   display: none;
@@ -418,12 +421,12 @@
   white-space: nowrap;
 }
 .minidial .reads .w {
-  font: italic 400 19px / 1.2 var(--serif);
+  font: 400 16.5px / 1.2 var(--font);
   color: var(--ink);
 }
 .minidial .reads .n,
 .minidial .reads .idle {
-  font: 400 12px var(--mono);
+  font: 400 12px var(--font);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -525,8 +528,7 @@
 }
 .notice .say .lbl {
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .notice .say .word,
@@ -539,13 +541,13 @@
 }
 .notice .say .word .w,
 .gatesheet .rate .word .w {
-  font: italic 400 38px / 1.1 var(--serif);
+  font: 600 28px / 1.1 var(--font);
   color: var(--ink);
 }
 .notice .say .word .n,
 .gatesheet .rate .word .n,
 .qrow .rate .word .n {
-  font: 400 13px var(--mono);
+  font: 400 13px var(--font);
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -598,7 +600,7 @@
 .notice .say .then b {
   font-weight: 600;
 }
-.notice .say .then .mono {
+.notice .say .then :is(.mono, .tnum) {
   font-size: 13.5px;
 }
 .notice .say .next {
@@ -643,8 +645,9 @@
   min-width: 0;
 }
 .notice .ballot .name {
-  font-family: var(--serif);
-  font-size: 16px;
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: 14.5px;
   color: var(--ink);
 }
 .notice .ballot .you {
@@ -661,7 +664,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: italic 400 14.5px var(--serif);
+  font: 400 13px var(--font);
   color: var(--ink-2);
 }
 .notice .ballot .said q {
@@ -698,7 +701,7 @@
 .notice .ballot .cast .n {
   min-width: 1ch;
   text-align: right;
-  font: 400 13px var(--mono);
+  font: 400 13px var(--font);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
@@ -707,7 +710,7 @@
 }
 .notice .ballot .cast .w {
   min-width: 48px;
-  font: italic 400 14px var(--serif);
+  font: 400 13px var(--font);
   color: var(--ink-2);
 }
 .notice .ballot .cast .w.low {
@@ -749,11 +752,11 @@
 .notice .tally .quorum i.on {
   background: var(--apricot-deep);
 }
-.notice .tally .mono {
+.notice .tally :is(.mono, .tnum) {
   font-size: 13px;
   color: var(--ink);
 }
-.notice .tally.low .mono.avg {
+.notice .tally.low .tnum.avg {
   color: var(--warn-ink);
 }
 .notice .tally .verdict {
@@ -762,7 +765,7 @@
   color: var(--ink);
 }
 .notice .actions .btn .num,
-.gatesheet .btn .mono {
+.gatesheet .btn :is(.mono, .tnum) {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
@@ -825,7 +828,7 @@
   min-height: 0;
 }
 .qrow .rate .word .w {
-  font: italic 400 28px / 1.1 var(--serif);
+  font: 400 24.5px / 1.1 var(--font);
   color: var(--ink-3);
 }
 .qrow.open .ctl .line:first-child {

@@ -177,8 +177,14 @@ the cream variant (`.on-paper`) or one ink with a dotted agent arc (`.mark-ink`,
 
 ## 3. Type
 
-Three voices (type-scale): Instrument Serif says *who*, Instrument Sans says *what*, JetBrains Mono
-says *how much*. Fourteen steps, each a `font:` shorthand with a line height on the 4 px beat.
+One family, two voices (type-scale, revised): Hanken Grotesk says everything that is read and
+everything that has a name, with weight (400, 500, 600) and size carrying the hierarchy; IBM Plex
+Mono is for commands, code, paths and keys. Numbers are the sans with tabular figures
+(`--t-num`, `--t-figure`). No display serif, no italics in the interface, no tracked capitals:
+labels are sentence case. The values in the table below are the earlier serif scale; the
+current ones are in `design/tokens.css` (`--t-display` 600 30/36, `--t-title` 600 21/28,
+`--t-name` 600 16/24, `--t-name-sm` 600 14/20, `--t-kicker` 600 12/16). Each is a `font:`
+shorthand with a line height on the 4 px beat.
 
 | token | value | used for |
 |---|---|---|

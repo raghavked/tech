@@ -298,7 +298,7 @@ export function Search({
               >
                 <div className="head">
                   <h2>{copy.search.kinds[g.kind]}</h2>
-                  <span className="n mono">{g.all}</span>
+                  <span className="n tnum">{g.all}</span>
                   <span className="why">
                     {whyOf(
                       g.kind,
@@ -466,7 +466,7 @@ function Hit({
         {h.status && (h.kind === "session" || h.kind === "agent") && <Status status={h.status} />}
         {h.entryKind && <span className="pill kind">{h.entryKind}</span>}
         {h.conflict && <span className="pill risk irreversible sm">{copy.search.conflict}</span>}
-        {h.at && <span className="mono">{ageOf(h.at, now)}</span>}
+        {h.at && <span className="tnum">{ageOf(h.at, now)}</span>}
         <span className="enter">
           <kbd>↵</kbd> {copy.search.open}
         </span>

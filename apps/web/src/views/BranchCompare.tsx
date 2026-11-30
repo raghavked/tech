@@ -186,7 +186,7 @@ export function BranchCompare({
 
 function Counts({ plus, minus }: { plus: number; minus: number }) {
   return (
-    <span className="mono muted counts">
+    <span className="tnum muted counts">
       {plus > 0 && <span>+{plus}</span>}
       {minus > 0 && <span>−{minus}</span>}
       {plus === 0 && minus === 0 && <span>±0</span>}

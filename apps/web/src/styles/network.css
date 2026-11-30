@@ -8,8 +8,7 @@
 .net-card h4 {
   margin: 6px 0 0;
   font: var(--t-kicker);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .net-card .net-row {
@@ -88,8 +87,8 @@
 .net-refused li:last-child {
   border-bottom: 0;
 }
-.net-hosts .mono,
-.net-refused .mono {
+.net-hosts :is(.mono, .tnum),
+.net-refused :is(.mono, .tnum) {
   font-size: 13.5px;
   color: var(--ink);
   overflow-wrap: anywhere;

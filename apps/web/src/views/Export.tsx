@@ -171,7 +171,7 @@ export function ExportSheet({
                   <span className="t">{w.doors[d].t}</span>
                   <span className="s">{w.doors[d].s}</span>
                 </span>
-                <span className="mono meta">
+                <span className="tnum meta">
                   {d === "markdown" ? w.markdownFile : w.rows(rowCount(model, d))}
                 </span>
               </label>
@@ -273,7 +273,7 @@ function IncludeRow({
         {label}
         {why && <span className={amber ? " why amber" : " why"}> {why}</span>}
       </span>
-      <span className="n mono">{n}</span>
+      <span className="n tnum">{n}</span>
     </label>
   );
 }
@@ -580,7 +580,7 @@ function LedgerLine({ r }: { r: LedgerRow }) {
         <Ask text={r.did} />
         {r.rule && <span className="rl"> {r.rule}</span>}
         {r.quote && <q> {r.quote}</q>}
-        {r.masked > 0 && <span className="amber mono"> · {w.masked(r.masked)}</span>}
+        {r.masked > 0 && <span className="amber tnum"> · {w.masked(r.masked)}</span>}
       </td>
       <td className="e">
         <EvidenceCell e={r.evidence} />

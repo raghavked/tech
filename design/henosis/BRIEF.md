@@ -20,8 +20,9 @@ close into the ring, then the centre dot appears, whenever something joins (a me
 session connecting). The founder chose this mark; do not draw the older ring-and-bead.
 
 ## Type
-Instrument Serif for everything that has a name (titles, people, agents, crews, groups).
-Instrument Sans for everything that is read. JetBrains Mono inside tool lines and numbers.
+Hanken Grotesk for everything: regular for what is read, semibold for what has a name (titles,
+people, agents, crews, groups). IBM Plex Mono inside tool lines, for commands, code and paths.
+Numbers are the sans with tabular figures. No italics and no tracked capitals in the interface.
 
 ## Motion principles
 Motion means joining or living. Loaders: arcs-close (the mark), orbit-converge (three dots in the three

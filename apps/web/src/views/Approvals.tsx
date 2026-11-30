@@ -369,7 +369,7 @@ export function Approvals({
             <div className="group">
               <div className="gh">
                 <span className="serif">{copy.queue.done}</span>
-                <span className="n mono">{done.length}</span>
+                <span className="n tnum">{done.length}</span>
               </div>
               <div className="qlist quiet">
                 {done.map((r) => (
@@ -448,7 +448,7 @@ export function Approvals({
               >
                 <i />
                 {copy.queue.filters[f]}
-                <span className="n mono">{counts[f]}</span>
+                <span className="n tnum">{counts[f]}</span>
               </button>
             ))}
             <span className="sort">
@@ -460,7 +460,7 @@ export function Approvals({
           <div className="group">
             <div className="gh">
               <span className="serif">{copy.queue.waiting}</span>
-              <span className="n mono">{shown.length}</span>
+              <span className="n tnum">{shown.length}</span>
               <span className="sub">{copy.queue.foldsHint}</span>
               {oldest && (
                 <a className="right" href={paths.session(oldest.projectId, oldest.sessionId)}>
@@ -517,7 +517,7 @@ export function Approvals({
             <div className="group">
               <div className="gh">
                 <span className="serif">{copy.queue.done}</span>
-                <span className="n mono">{done.length}</span>
+                <span className="n tnum">{done.length}</span>
               </div>
               <div className="qlist quiet">
                 {done.map((r) => (
@@ -538,7 +538,7 @@ export function Approvals({
                   {copy.queue.needYou}
                   <span className="sub">{copy.queue.needYouSub}</span>
                 </span>
-                <span className="n mono">{glance.needYou}</span>
+                <span className="n tnum">{glance.needYou}</span>
               </div>
               <div className="g">
                 <i className="pulse" />
@@ -546,7 +546,7 @@ export function Approvals({
                   {copy.queue.voteIn}
                   <span className="sub">{copy.queue.voteInSub}</span>
                 </span>
-                <span className="n mono">{glance.voteIn}</span>
+                <span className="n tnum">{glance.voteIn}</span>
               </div>
               <div className="g">
                 <i className="idle" />
@@ -554,7 +554,7 @@ export function Approvals({
                   {copy.queue.theirs}
                   <span className="sub">{copy.queue.theirsSub}</span>
                 </span>
-                <span className="n mono">{glance.theirs}</span>
+                <span className="n tnum">{glance.theirs}</span>
               </div>
             </div>
           </div>
@@ -567,7 +567,7 @@ export function Approvals({
                     <div className="l">
                       <span className="serif">{r.sessionTitle}</span>
                       <span className="muted ellipsis">{r.code ?? r.action}</span>
-                      <span className="n mono">
+                      <span className="n tnum">
                         {r.quorum?.count} of {r.quorum?.min}
                       </span>
                     </div>
@@ -696,12 +696,12 @@ function QueueRowItem({
             <span>{copy.queue.noVotes}</span>
           )}
           <span className="sep">·</span>
-          <span className="ago mono">{copy.queue.turn(r.turn)}</span>
+          <span className="ago tnum">{copy.queue.turn(r.turn)}</span>
         </div>
         {r.quorum && (
           <div className="qm">
             <Meter quorum={r.quorum} />
-            <span className="n mono">
+            <span className="n tnum">
               {copy.queue.quorum(r.quorum.count, r.quorum.min, r.quorum.bar, r.quorum.average)}
             </span>
             <span className="note">
@@ -737,7 +737,7 @@ function QueueRowItem({
                   />
                   <span className={`word${rating ? ` ${ratingLevel(rating)}` : ""}`}>
                     <span className="w">{copy.rating.word(rating ?? DEFAULT_RATING)}</span>
-                    <span className="n mono">
+                    <span className="n tnum">
                       {rating
                         ? copy.approval.picked(rating)
                         : copy.approval.ifYouLeaveIt(DEFAULT_RATING)}
@@ -866,7 +866,7 @@ function DoneRow({ r }: { r: QueueRow }) {
         <span className={`res ${ok ? "ok" : "no"}`}>
           {ok ? copy.queue.approved : copy.queue.denied}
         </span>
-        <span className="ago mono">{copy.queue.turn(r.turn)}</span>
+        <span className="ago tnum">{copy.queue.turn(r.turn)}</span>
       </span>
     </div>
   );

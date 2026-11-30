@@ -14,8 +14,7 @@
   font: var(--t-label, 600 12px / 1.3 var(--font));
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
   color: var(--ink-3);
 }
 .ws-card {
@@ -47,7 +46,7 @@
   align-items: baseline;
   gap: 4px 12px;
 }
-.ws-key .mono {
+.ws-key :is(.mono, .tnum) {
   font-size: 13.5px;
   color: var(--ink);
 }

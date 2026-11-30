@@ -614,7 +614,7 @@ export function SessionView({
           >
             <Icon d={ICONS.workspace} size={14} />
             <span className="lbl">{copy.work.open}</span>
-            <span className="n mono" aria-hidden="true">
+            <span className="n tnum" aria-hidden="true">
               {Object.keys((view.state ?? s).workspace).length}
             </span>
           </button>
@@ -632,7 +632,7 @@ export function SessionView({
             <span className="lbl">
               {phone && team?.team ? copy.session.teamWith(withNames) : copy.session.team}
             </span>
-            <span className="n mono" aria-hidden="true">
+            <span className="n tnum" aria-hidden="true">
               {online.length}
             </span>
           </button>
@@ -1021,7 +1021,7 @@ function GateChip({
   };
   return (
     <button type="button" className="chip gatechip" onClick={back}>
-      <span className="mono">{count}</span> {copy.approval.waitsForYou(count)}
+      <span className="tnum">{count}</span> {copy.approval.waitsForYou(count)}
     </button>
   );
 }

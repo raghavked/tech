@@ -413,7 +413,7 @@ export function Memory({
                 disabled={(l === "team" && !teams.length) || (l === "project" && !projects.length)}
                 onClick={() => go(l)}
               >
-                {copy.memory.scopes[l]} <span className="mono n">{counts[l]}</span>
+                {copy.memory.scopes[l]} <span className="tnum n">{counts[l]}</span>
               </button>
             ))}
           </fieldset>
@@ -483,7 +483,7 @@ export function Memory({
                 <div className="row group-head">
                   <h2>
                     {copy.memory.conflicts}
-                    <span className="count-word mono">{conflicts.length}</span>
+                    <span className="count-word tnum">{conflicts.length}</span>
                   </h2>
                   <span className="small muted">{copy.memory.conflictsLine}</span>
                 </div>
@@ -505,7 +505,7 @@ export function Memory({
               <div className="row group-head">
                 <h2>
                   {copy.memory.entries}
-                  <span className="count-word mono">{rows.length}</span>
+                  <span className="count-word tnum">{rows.length}</span>
                 </h2>
                 <span className="small muted">{copy.memory.entriesLine}</span>
               </div>
@@ -560,13 +560,13 @@ export function Memory({
               <span className="kicker">{copy.memory.atScope}</span>
               <dl className="kv">
                 <dt>{copy.memory.statEntries}</dt>
-                <dd className="mono">{stats.entries}</dd>
+                <dd className="tnum">{stats.entries}</dd>
                 <dt>{copy.memory.statOpen}</dt>
-                <dd className={`mono${stats.open ? " warn-ink" : ""}`}>{stats.open}</dd>
+                <dd className={`tnum${stats.open ? " warn-ink" : ""}`}>{stats.open}</dd>
                 <dt>{copy.memory.statRetracted}</dt>
-                <dd className="mono">{stats.retracted}</dd>
+                <dd className="tnum">{stats.retracted}</dd>
                 <dt>{copy.memory.statReadHour}</dt>
-                <dd className="mono">{stats.readInLastHour}</dd>
+                <dd className="tnum">{stats.readInLastHour}</dd>
                 <dt>{copy.memory.statOldest}</dt>
                 <dd className="mono ellipsis">
                   {stats.oldest ? (stats.oldest.key ?? `#${stats.oldest.seq}`) : "—"}
@@ -581,7 +581,7 @@ export function Memory({
                   <li key={p.id}>
                     <Avatar id={p.id} name={p.name} />
                     <span className="n ellipsis">{p.name}</span>
-                    <span className="mono c">{p.n}</span>
+                    <span className="tnum c">{p.n}</span>
                     <span className="track" aria-hidden="true">
                       <span
                         className="fill"
@@ -594,7 +594,7 @@ export function Memory({
                   <li className="agents">
                     <span className="avatar agent initials">A</span>
                     <span className="n">{copy.memory.agentsWord}</span>
-                    <span className="mono c">{authors.agents}</span>
+                    <span className="tnum c">{authors.agents}</span>
                     <span className="track" aria-hidden="true">
                       <span
                         className="fill"
@@ -615,7 +615,7 @@ export function Memory({
               <ul className="scopetree">
                 <li className={level === "org" ? "on" : ""}>
                   <a href={paths.memory(orgId)}>{orgName}</a>
-                  <span className="mono c">{counts.org}</span>
+                  <span className="tnum c">{counts.org}</span>
                 </li>
                 {teams.map(([tid, tname]) => {
                   const tOpen = (feed.data?.conflicts ?? []).filter(
@@ -632,7 +632,7 @@ export function Memory({
                     >
                       <a href={paths.memory(orgId, { team: tid })}>{tname}</a>
                       {tOpen > 0 && <span className="open-word">{copy.memory.openN(tOpen)}</span>}
-                      <span className="mono c">{n}</span>
+                      <span className="tnum c">{n}</span>
                       <ul>
                         {projects
                           .filter(([pid]) => teamOfProject(pid) === tid)
@@ -642,7 +642,7 @@ export function Memory({
                               className={level === "project" && project === pid ? "on" : ""}
                             >
                               <a href={paths.memory(orgId, { team: tid, project: pid })}>{pname}</a>
-                              <span className="mono c">
+                              <span className="tnum c">
                                 {
                                   everything
                                     .filter(isShown)

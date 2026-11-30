@@ -1143,7 +1143,7 @@ export function AgentCard({
           {t.with.length ? `with ${withNames.join(", ")}` : nameOf(row.ownerId)}
         </span>
         {tokens > 0 && (
-          <span className="tokens mono" title={copy.usage.chip(formatTokens(tokens))}>
+          <span className="tokens tnum" title={copy.usage.chip(formatTokens(tokens))}>
             {compactTokens(tokens)}
           </span>
         )}

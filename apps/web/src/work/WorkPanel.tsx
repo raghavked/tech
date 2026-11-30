@@ -194,7 +194,7 @@ export function WorkPanel(props: WorkPanelProps) {
               }
             >
               {w.files}
-              <span className="n mono" aria-hidden="true">
+              <span className="n tnum" aria-hidden="true">
                 {files}
               </span>
             </button>
@@ -317,7 +317,7 @@ function FilesFace({
                     <span className={c.by.kind === "agent" ? "serif by-agent" : "serif"}>
                       {who(c)}
                     </span>
-                    <span className="mono turn">{copy.stream.turn(c.turn)}</span>
+                    <span className="tnum turn">{copy.stream.turn(c.turn)}</span>
                   </span>
                 )}
               </button>
@@ -467,7 +467,7 @@ function FileFace(
             <span className={change.by.kind === "agent" ? "serif by-agent" : "serif"}>
               {who(change)}
             </span>{" "}
-            <span className="mono">{copy.stream.turn(change.turn)}</span>
+            <span className="tnum">{copy.stream.turn(change.turn)}</span>
           </span>
         )}
       </div>
@@ -794,7 +794,7 @@ function DocumentView({
       </div>
       {passage && !past ? (
         <fieldset className="passage" ref={bar} aria-label={w.passageLabel}>
-          <span className="where mono">{w.linesOf(passage.from, passage.to)}</span>
+          <span className="where tnum">{w.linesOf(passage.from, passage.to)}</span>
           <button type="button" className="btn sm" onClick={() => steer("ask")}>
             {w.ask}
           </button>
@@ -1097,7 +1097,7 @@ function Changes({
               {state && <span className="pill">{state}</span>}
               {d && !d.tooLarge && (
                 <span
-                  className="counts mono"
+                  className="counts tnum"
                   role="img"
                   aria-label={w.countsLabel(d.plus, d.minus)}
                 >

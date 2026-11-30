@@ -326,7 +326,7 @@
   left: 50%;
   translate: -50% 0;
   white-space: nowrap;
-  font: 400 13px / 16px var(--serif);
+  font: 600 13px / 14.5px var(--font);
   letter-spacing: 0.01em;
   color: var(--ink-2);
 }
@@ -534,7 +534,7 @@
   margin: 0 4px;
 }
 .baton-rest .serif {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 .baton-lane.talking .baton-rest {
@@ -555,13 +555,13 @@
   color: var(--ink);
 }
 .baton-line .say .serif {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 .baton-line .say .no {
   color: var(--danger-ink);
 }
 .baton-line .clock {
-  font: 400 12.5px / 16px var(--mono);
+  font: 400 12.5px / 16px var(--font);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }

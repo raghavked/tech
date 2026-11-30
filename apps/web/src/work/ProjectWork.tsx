@@ -111,7 +111,7 @@ export function ProjectWork({
                     <span className="s">
                       {w.by(who(f), f.turn)}
                       {" · "}
-                      <span className="mono" title={w.agoTitle}>
+                      <span className="tnum" title={w.agoTitle}>
                         {age ?? w.noTime}
                       </span>
                     </span>

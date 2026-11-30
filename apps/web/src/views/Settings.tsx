@@ -331,10 +331,10 @@ function TeamPolicy({ me }: { me: Me | null }) {
             </Row>
           ))}
           <Row title="Contention" detail={CONTENTION[p.contention]}>
-            <span className="small muted mono">{p.contention}</span>
+            <span className="small muted tnum">{p.contention}</span>
           </Row>
           <Row title="Turn budget" detail="Turns per branch before the agent asks for direction">
-            <span className="small muted mono">{p.maxTurns}</span>
+            <span className="small muted tnum">{p.maxTurns}</span>
           </Row>
         </div>
       )}

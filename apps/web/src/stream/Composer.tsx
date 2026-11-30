@@ -255,7 +255,7 @@ export function Composer({
           {to === "agent" && !past && (
             <button
               type="button"
-              className={`chip mono how${mode !== "steer" || interrupt ? " on" : ""}`}
+              className={`chip tnum how${mode !== "steer" || interrupt ? " on" : ""}`}
               aria-label={copy.composer.modeAndScope}
               aria-expanded={more}
               onClick={() => setMore((v) => !v)}
@@ -421,7 +421,7 @@ function QueueList({
       {queued.length === 0 && <span className="faint">{copy.composer.nothingQueued}</span>}
       {queued.map((q, i) => (
         <div className="row" key={q.id}>
-          <span className="faint mono">{i + 1}</span>
+          <span className="faint tnum">{i + 1}</span>
           <span className="grow ellipsis">{describeQueued(q.msg, name)}</span>
           <span className="faint">{when(q.at)}</span>
           <button
