@@ -83,7 +83,8 @@ export type InboxGroup = "needs-you" | "mentions" | "done";
 export function groupOf(n: Notification, acted = false): InboxGroup {
   if (acted || n.read) return "done";
   if (isDecision(n)) return "needs-you";
-  if (n.kind === "mention" || n.kind === "search") return "mentions";
+  // A skill drafted for a lead to keep is addressed to them and stops nothing: it sits with the mentions.
+  if (n.kind === "mention" || n.kind === "search" || n.kind === "skill") return "mentions";
   return "done";
 }
 
@@ -101,7 +102,7 @@ export function matchesFilter(n: Notification, f: InboxFilter, acted = false): b
     case "needs-you":
       return g === "needs-you";
     case "mentions":
-      return n.kind === "mention" || n.kind === "search";
+      return n.kind === "mention" || n.kind === "search" || n.kind === "skill";
     case "approvals":
       return n.kind === "approval" || n.kind === "plan";
     case "handoffs":

@@ -26,7 +26,9 @@ export type NotificationKind =
   | "plan"
   | "mention"
   | "joined"
-  | "search";
+  | "search"
+  /** A skill drafted from a session, raised to the project's leads (docs/22_skills.md). */
+  | "skill";
 
 export interface Notification {
   id: string;

@@ -38,7 +38,14 @@ import {
   SessionPolicy,
   type SessionPolicyPatch,
 } from "@henosis/protocol";
-import type { Firewall, MemoryAccess, Model, ToolRegistry, WorkspaceGuard } from "@henosis/runner";
+import type {
+  Firewall,
+  MemoryAccess,
+  Model,
+  SkillAccess,
+  ToolRegistry,
+  WorkspaceGuard,
+} from "@henosis/runner";
 import { SessionHost } from "./host.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
@@ -95,6 +102,8 @@ export interface ProjectHostOptions {
   memory?: MemoryStore | undefined;
   /** The workspace's firewall and guard setting (network.ts); without one nothing outside is reachable. */
   firewall?: Firewall | undefined;
+  /** The workspace's skills as one session's agent reaches them (docs/22_skills.md). */
+  skills?: ((sessionId: string) => SkillAccess) | undefined;
 }
 
 export class ProjectHost {
@@ -173,6 +182,7 @@ export class ProjectHost {
       guard: this.guardFor(sessionId),
       memory: this.memoryFor(sessionId),
       firewall: this.opts.firewall,
+      skills: this.opts.skills?.(sessionId),
       onBriefed: (actorId: string, atSeq: number, markdown: string) => {
         if (this.project.state().sessions[sessionId])
           this.project.briefed(sessionId, actorId, "handoff", atSeq, markdown);

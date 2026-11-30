@@ -38,6 +38,7 @@ import { navigate, paths, type Route } from "./router.js";
 import { MemoryResults, matchSession, needleOf, searchKeys, useMemorySearch } from "./search.js";
 import { isDesktop } from "./shell.js";
 import { isTyping, type TargetLike } from "./shortcuts.js";
+import { SKILL_ICON, skillPaths } from "./skills.js";
 import { signOutAnywhere } from "./supabase.js";
 import { type Theme, useMotion, useTeamThemeValue, useTheme } from "./theme.js";
 import {
@@ -172,6 +173,7 @@ export const Rail = memo(function Rail({
   const activeProject = route.name === "fleet" ? route.projectId : null;
   const activeTeam = route.name === "management" ? route.teamId : null;
   const activeMemory = route.name === "memory" ? route.orgId : null;
+  const activeSkills = route.name === "skills" ? (route.orgId ?? projects[0]?.orgId ?? null) : null;
   const activeGroup = route.name === "chat" ? route.groupId : null;
   const activeCouncil = route.name === "chat" ? route.councilId : null;
   const activeGroups = route.name === "chat" && !route.groupId && !route.newGroup;
@@ -524,6 +526,18 @@ export const Rail = memo(function Rail({
                 active={activeMemory === id}
               >
                 {orgs.length > 1 ? copy.shell.orgMemory(name) : copy.shell.memory}
+              </RailItem>
+            ))}
+          {/* team skills: one "Skills" item per org, beside its memory */}
+          {identity &&
+            orgs.map(([id, name]) => (
+              <RailItem
+                key={`skills-${id}`}
+                href={skillPaths.list(id)}
+                icon={SKILL_ICON}
+                active={activeSkills === id}
+              >
+                {orgs.length > 1 ? copy.skills.orgSkills(name) : copy.skills.rail}
               </RailItem>
             ))}
           {identity && orgs.length > 0 && (

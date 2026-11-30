@@ -89,6 +89,9 @@ import {
   search,
   searchQueryOf,
 } from "./search.js";
+import { SkillWatcher, type WatchedSession } from "./skillCapture.js";
+import { type Skill, SkillRegistry } from "./skills.js";
+import { handleSkillsApi } from "./skillsApi.js";
 import {
   FileStore,
   type LiveStore,
@@ -298,6 +301,9 @@ export class HenosisServer {
   readonly tools: ToolRegistry;
   /** Each workspace's network policy and the gate its agents' tools go through (network.ts). */
   readonly network: WorkspaceNetwork;
+  /** Team skills (docs/22_skills.md): each workspace's library, and the watcher that drafts from sessions. */
+  readonly skills: SkillRegistry;
+  readonly skillWatcher: SkillWatcher;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
   private readonly pendingReplies = new Map<string, PendingReply[]>();
@@ -331,6 +337,15 @@ export class HenosisServer {
       customFetch: this.customFetch,
       // A store other processes write: what the provider says of a key is recorded on the
       // keys as the store holds them at that moment.
+      ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
+      log: opts.log,
+    });
+    this.skills = new SkillRegistry(this.store);
+    this.skillWatcher = new SkillWatcher({
+      registry: this.skills,
+      // A draft is written by a model only on the workspace's own key; otherwise it is assembled.
+      modelFor: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
+      onDrafted: (w, skill) => this.raiseSkill(w, skill),
       ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
       log: opts.log,
     });
@@ -488,6 +503,8 @@ export class HenosisServer {
       memory: this.memory(ref.orgId),
       // The workspace's firewall: every outbound call of its agents' tools goes through it.
       firewall: this.network.firewall(ref.orgId),
+      // The skills of the workspace this project is in, and of no other.
+      skills: (sessionId: string) => this.skills.accessFor(ref.orgId, projectId, sessionId),
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
@@ -551,6 +568,11 @@ export class HenosisServer {
         this.answerMentions(sessionId, e);
         this.matchSavedSearches(projectId, sessionId, st.title || sessionId, e);
         this.notifier.settle(settledTags(st, e));
+        // Team skills: a correction that ended well is drafted once the session rests.
+        this.skillWatcher.onSessionEvent(
+          { orgId: ref.orgId, projectId, sessionId, session: sh.session },
+          e,
+        );
       });
     });
     return p;
@@ -1120,6 +1142,52 @@ export class HenosisServer {
     }
   }
 
+  /**
+   * A skill was drafted from a session: it is raised once to the project's leads (the ledger's
+   * leads and admins, and the workspace's admins) in the inbox. It opens the session, where the
+   * card with Keep, Edit and Dismiss is; a lead already looking at that session is not told twice.
+   */
+  private raiseSkill(w: WatchedSession, skill: Skill): void {
+    const host = this.projects.get(w.projectId);
+    const leads = new Set<string>();
+    for (const m of Object.values(host?.state().members ?? {}))
+      if (m.role !== "member") leads.add(m.userId);
+    for (const p of this.orgs.members(w.orgId)) if (p.role === "admin") leads.add(p.id);
+    const kept = skill.status === "active";
+    const title = host?.state().sessions[w.sessionId]?.title || w.sessionId;
+    const projectName = host?.state().name || this.orgs.project(w.projectId)?.name || w.projectId;
+    for (const userId of leads) {
+      if (this.orgs.strict && !this.orgs.isMember(userId, w.orgId)) continue;
+      this.notifier.notify(userId, {
+        kind: "skill",
+        who: title,
+        verb: kept ? "taught the team a skill:" : "has a skill to keep:",
+        what: `${skill.name}.`,
+        code: skill.name,
+        body: kept
+          ? `${projectName} · kept automatically; retire it if it is wrong`
+          : `${projectName} · keep it, edit it or dismiss it`,
+        link: `henosis://p/${w.projectId}/s/${w.sessionId}`,
+        tag: `skill:${skill.id}`,
+        ref: skill.id,
+      });
+    }
+  }
+
+  /** A session of a workspace, opened, for the library's routes; null when the workspace has none of that id. */
+  private sessionInOrg(orgId: string, sessionId: string) {
+    const home = this.sessionHome(sessionId);
+    const ref = home ? this.orgs.project(home) : null;
+    if (!home || !ref || ref.orgId !== orgId) return null;
+    try {
+      const ph = this.project(home);
+      const sh = ph.hosts.get(sessionId) ?? ph.session(sessionId);
+      return { projectId: home, session: sh.session };
+    } catch {
+      return null;
+    }
+  }
+
   /** Pending debounced memory writes by org; cleared on `close()`. */
   private readonly memoryTimers = new Map<string, NodeJS.Timeout>();
   private closed = false;
@@ -1183,6 +1251,7 @@ export class HenosisServer {
         if (changed.some((n) => n === "orgs" || n === "users" || n === "agents" || n === "invites"))
           this.orgs.reload();
         if (changed.includes("keys")) this.vault.reload();
+        if (changed.includes("skills")) this.skills.reload();
       })
       .catch((err: unknown) => {
         this.opts.log?.(
@@ -1314,6 +1383,7 @@ export class HenosisServer {
     this.closed = true;
     for (const t of this.memoryTimers.values()) clearTimeout(t);
     this.memoryTimers.clear();
+    this.skillWatcher.close();
     for (const c of this.councils.values()) c.close();
     for (const p of this.projects.values()) p.close();
     for (const c of this.chats.values()) c.close();
@@ -1554,6 +1624,34 @@ export class HenosisServer {
             assertEndpoint: (raw) =>
               assertEndpoint(raw, this.endpointPolicy, this.opts.resolveHost),
             nameOf: (id) => this.names.get(id) ?? null,
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
+      // Team skills (skillsApi.ts): a workspace's library, its proposals, import and export.
+      if (
+        handleSkillsApi(
+          req,
+          res,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            registry: this.skills,
+            watcher: this.skillWatcher,
+            nameOf: (id) => this.names.get(id) ?? null,
+            ledgerLead: (orgId, userId) =>
+              [...this.projects.values()].some(
+                (p) =>
+                  this.orgs.project(p.projectId)?.orgId === orgId &&
+                  p.project.rankOf(userId) >= PROJECT_RANK.lead,
+              ),
+            sessionOf: (orgId, sessionId) => this.sessionInOrg(orgId, sessionId),
+            settled: (skill) => this.notifier.settle([`skill:${skill.id}`]),
             fresh: () => this.freshen(true),
             log: this.opts.log,
           },

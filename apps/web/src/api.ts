@@ -244,7 +244,9 @@ export interface Notification {
     | "plan"
     | "mention"
     | "joined"
-    | "search";
+    | "search"
+    /** A skill drafted from a session, raised to the project's leads (docs/22_skills.md). */
+    | "skill";
   title: string;
   body: string;
   who?: string;

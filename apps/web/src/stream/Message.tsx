@@ -29,6 +29,7 @@ import { isFresh, timeOf } from "./clock.js";
 import { EgressNotice } from "./Egress.js";
 import { PlanCard } from "./PlanCard.js";
 import { Seal } from "./Seal.js";
+import { SkillUsedLine } from "./SkillCards.js";
 import { useBlocks } from "./useBlocks.js";
 import { VirtualList, type VirtualListHandle } from "./VirtualList.js";
 
@@ -326,15 +327,20 @@ const AgentMessage = memo(function AgentMessage({
       {b.text && <div className="text">{b.text}</div>}
       {b.steps.length > 0 && (
         <div className="steps">
-          {b.steps.map((st) => (
-            <StepLine
-              key={st.id}
-              step={st}
-              state={stepState(st, s, latest && running)}
-              open={openSteps.has(st.id)}
-              onToggle={onToggle}
-            />
-          ))}
+          {b.steps.map((st) =>
+            // A skill that was read is one small line that opens it, not a tool step.
+            st.name === "skill.read" && st.ok !== null ? (
+              <SkillUsedLine key={st.id} step={st} projectId={s.projectId} />
+            ) : (
+              <StepLine
+                key={st.id}
+                step={st}
+                state={stepState(st, s, latest && running)}
+                open={openSteps.has(st.id)}
+                onToggle={onToggle}
+              />
+            ),
+          )}
         </div>
       )}
     </div>

@@ -1,0 +1,611 @@
+/*
+ * Team skills (docs/22_skills.md): the library page (views/Skills.tsx), the cards a session
+ * shows and the line a used skill leaves (stream/SkillCards.tsx), the composer's saved prompts,
+ * and the inbox row for a draft. Tokens only; both themes follow from them.
+ */
+
+/* ---- the page ---------------------------------------------------------------------------- */
+.sk-page {
+  gap: 28px;
+}
+.sk-page h2,
+.sk-editor h1,
+.sk-import h2 {
+  margin: 0;
+  font: var(--t-name);
+  color: var(--ink);
+}
+.sk-page h2 .n,
+.sk-group-head h2 .n {
+  margin-left: 8px;
+  font: var(--t-mono-sm);
+  color: var(--ink-3);
+}
+.sk-page h3 {
+  margin: 8px 0 0;
+  font: var(--t-kicker);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sk-page p {
+  margin: 0;
+}
+.sk-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sk-proposals,
+.sk-list,
+.sk-uses,
+.sk-history,
+.sk-corrections {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sk-proposals {
+  gap: 10px;
+}
+.sk-proposal,
+.sk-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+.sk-proposal {
+  padding: 14px 18px;
+  border: 1px solid var(--select-line);
+  border-radius: var(--radius);
+  background: var(--select-wash);
+}
+.sk-list[hidden] {
+  display: none;
+}
+.sk-list {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.sk-row {
+  padding: 14px 18px;
+}
+.sk-row + .sk-row {
+  border-top: 1px solid var(--line);
+}
+.sk-row.retired .name,
+.sk-row.retired .what {
+  color: var(--ink-3);
+}
+.sk-row-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.sk-row-main .name {
+  font: var(--t-mono);
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.sk-row-main .name:hover {
+  text-decoration: underline;
+}
+.sk-row-main .what,
+.sk-row-main > p {
+  flex-basis: 100%;
+}
+.sk-row-main .what {
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 0;
+}
+.sk-meta > span + span::before {
+  content: "·";
+  margin: 0 8px;
+  color: var(--ink-3);
+}
+.sk-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+.sk-actions .btn {
+  text-decoration: none;
+}
+.sk-waits {
+  align-self: center;
+}
+.sk-none {
+  padding: 20px 4px;
+}
+.sk-page .pill.st-active {
+  background: var(--ok-soft);
+  color: var(--ink);
+}
+.sk-page .pill.st-proposed {
+  background: var(--highlight-soft);
+  color: var(--ink);
+}
+.sk-page .pill.st-retired {
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+.sk-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.sk-setting label {
+  gap: 10px;
+  font: var(--t-ui);
+  color: var(--ink);
+}
+.sk-setting input:disabled + span {
+  color: var(--ink-2);
+}
+.sk-setting p {
+  max-width: 68ch;
+}
+.sk-failed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+}
+.sk-failed p {
+  margin: 0;
+}
+
+/* ---- import and the editor: plain fields ----------------------------------------------------- */
+.sk-import,
+.sk-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sk-import {
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.sk-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sk-import p,
+.sk-editor p {
+  margin: 0;
+}
+.sk-import .field,
+.sk-editor .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sk-import .field > span:first-child,
+.sk-editor .field > span:first-child,
+.sk-editor .field > label,
+.sk-tabs > label {
+  font: var(--t-ui);
+  color: var(--ink);
+}
+.sk-import textarea,
+.sk-editor textarea,
+.sk-editor .input,
+.sk-editor .select {
+  width: 100%;
+  max-width: 100%;
+}
+.sk-import textarea,
+.sk-editor textarea {
+  resize: vertical;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  line-height: 1.5;
+}
+.sk-import input[type="file"] {
+  font: var(--t-caption);
+  color: var(--ink-2);
+  max-width: 100%;
+}
+.sk-import input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--t-ui);
+  font-size: 13px;
+  cursor: pointer;
+}
+.sk-import input[type="file"]::file-selector-button:hover {
+  background: var(--surface-2);
+}
+.sk-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+.sk-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sk-bodyfield {
+  min-height: 280px;
+  font-size: 13px;
+}
+.sk-editor .row,
+.sk-import .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---- one skill, read as a document --------------------------------------------------------------- */
+.sk-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.sk-back:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.sk-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.sk-title h1 {
+  margin: 0;
+  font: 500 24px / 32px var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sk-body {
+  padding: 22px 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.sk-body.preview {
+  min-height: 280px;
+}
+.sk-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font: var(--t-body);
+  color: var(--ink);
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+}
+.sk-doc h2,
+.sk-doc h3,
+.sk-doc h4,
+.sk-doc h5 {
+  margin: 8px 0 0;
+  color: var(--ink);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.sk-doc h2 {
+  font: var(--t-name);
+}
+.sk-doc h3 {
+  font: 600 15.5px / 24px var(--font);
+}
+.sk-doc h4,
+.sk-doc h5 {
+  font: 600 14px / 20px var(--font);
+  color: var(--ink-2);
+}
+.sk-doc > :first-child {
+  margin-top: 0;
+}
+.sk-doc p,
+.sk-doc ol,
+.sk-doc ul,
+.sk-doc blockquote,
+.sk-doc pre {
+  margin: 0;
+}
+.sk-doc ol,
+.sk-doc ul {
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sk-doc code {
+  font: var(--t-mono-sm);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.sk-doc pre {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow-x: auto;
+}
+.sk-doc pre code {
+  padding: 0;
+  background: transparent;
+}
+.sk-doc blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--crease);
+  color: var(--ink-2);
+}
+.sk-doc hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+.sk-doc a {
+  color: var(--accent-ink);
+}
+.sk-doc.old {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font: var(--t-caption);
+}
+.sk-one .group {
+  gap: 10px;
+}
+.sk-directive {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border-left: 2px solid var(--crease);
+  background: var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.sk-corrections,
+.sk-uses,
+.sk-history {
+  gap: 8px;
+}
+.sk-corrections li {
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+}
+.sk-corrections q {
+  display: block;
+  color: var(--ink-2);
+}
+.sk-uses li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.sk-history summary {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.sk-history details[open] summary {
+  margin-bottom: 8px;
+}
+
+/* ---- in a session: the cards over the composer ---------------------------------------------------- */
+.sk-cards {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+  padding-bottom: 14px;
+}
+.sk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--select-line);
+  border-left: 3px solid var(--crease);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.sk-card p {
+  margin: 0;
+}
+.sk-card.quiet {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-left-width: 1px;
+  font: var(--t-caption);
+  color: var(--ink-2);
+}
+.sk-card-head .kind {
+  font: var(--t-name-sm);
+  color: var(--ink);
+}
+.sk-card-head .name {
+  font: var(--t-mono);
+  font-weight: 500;
+  color: var(--accent-ink);
+  overflow-wrap: anywhere;
+}
+.sk-card-what {
+  color: var(--ink-2);
+}
+.sk-card-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--crease);
+  background: var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sk-card .sk-actions .input {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 280px;
+}
+
+/* "Used the skill rate-limiter": one small line among the steps */
+.sk-used {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 2px;
+  color: var(--ink-2);
+}
+.sk-used a {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.sk-used.failed {
+  color: var(--ink-3);
+}
+
+/* the composer's saved prompts: a chip, and a list that opens over the card */
+.composer:has(.sk-prompts-pop) {
+  position: relative;
+}
+.sk-prompts .chev {
+  margin-left: 2px;
+  transform: rotate(-90deg);
+}
+.sk-prompts-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(360px, 50dvh);
+  padding: 12px;
+  border: 1px solid var(--overlay-edge);
+  border-radius: var(--radius);
+  background: var(--overlay);
+  box-shadow: var(--shadow-pop);
+}
+.sk-prompts-pop p {
+  margin: 0;
+}
+.sk-prompts-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sk-prompts-head .input {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.sk-prompts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+.sk-prompts-list button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sk-prompts-list button:hover,
+.sk-prompts-list button:focus-visible {
+  background: var(--surface-2);
+}
+.sk-prompts-list .name {
+  font: var(--t-mono-sm);
+  font-weight: 500;
+}
+.sk-prompts-list .what {
+  font: var(--t-caption);
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* the inbox row and the toast for a draft raised to a lead: the apricot crease, as a mention has */
+.ibrow.k-skill,
+.ntoast.k-skill {
+  --k: var(--apricot-deep);
+}
+
+@media (max-width: 720px) {
+  .sk-body {
+    padding: 16px;
+  }
+  .sk-proposal,
+  .sk-row {
+    padding: 12px 14px;
+  }
+  .sk-title h1 {
+    font-size: 20px;
+    line-height: 28px;
+  }
+}

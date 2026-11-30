@@ -19,6 +19,7 @@ import { closeHint } from "../shell.js";
 import { helpChordLabel } from "../shortcuts.js";
 import { Avatar, ICONS, Icon } from "../ui.js";
 import { BatonLane } from "./BatonLane.js";
+import { PromptPicker, type PromptSource } from "./SkillCards.js";
 
 const MODES: DirectiveMode[] = ["steer", "constrain", "pause", "resume", "cancel"];
 
@@ -33,6 +34,7 @@ export function Composer({
   planWaits = false,
   readonly = null,
   liveStep = null,
+  prompts = null,
 }: {
   s: SessionState;
   me: Actor;
@@ -49,6 +51,8 @@ export function Composer({
   readonly?: { onReturn: () => void } | null;
   /** "The agent is running tests": what you send now reaches it when the step ends. */
   liveStep?: string | null;
+  /** Team skills: the saved prompts a person can start from here; null when there are none. */
+  prompts?: PromptSource | null;
 }) {
   const [text, setText] = useState("");
   const [scope, setScope] = useState("goal");
@@ -227,6 +231,19 @@ export function Composer({
               {interrupt ? ` · ${copy.stream.interrupt}` : ""}
               <Icon d={ICONS.chevron} size={11} className="chev" />
             </button>
+          )}
+          {to === "agent" && !past && prompts && prompts.list.length > 0 && (
+            <PromptPicker
+              source={prompts}
+              onPick={(body) => {
+                setText(body);
+                setMore(false);
+                requestAnimationFrame(() => {
+                  grow();
+                  ta.current?.focus();
+                });
+              }}
+            />
           )}
           {to === "team" && (
             <span className="to serif i">

@@ -9,6 +9,11 @@
  * words come from a hash of the task and the member, so two councils on one task with the
  * same members say the same things; as chair it writes a plan with one step per member and
  * the owners dealt round-robin.
+ *
+ * Team skills (docs/22_skills.md): when the words of the directive match a skill it was told
+ * of, it reads that skill once in a turn that plans or writes, and follows it: the skill's
+ * first step joins the plan, the plan file lists the skill's steps, and the file the skill
+ * names is written. So the whole loop, capture to reuse, can be shown offline.
  */
 import type { CouncilMember, CouncilStance } from "@henosis/chat";
 import { hashValue } from "@henosis/kernel";
@@ -16,6 +21,14 @@ import type { ToolCall, Usage } from "@henosis/protocol";
 import { COUNCIL_SYNTHESIS_TOOL } from "./council.js";
 import { type GuardQuestion, listOf, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE } from "./guard.js";
 import type { CouncilContext, Model, ModelRequest, ModelResponse } from "./model.js";
+import {
+  bodyOfSkillOutput,
+  matchSkill,
+  renderSkillListing,
+  SKILL_READ_TOOL,
+  skillFile,
+  skillSteps,
+} from "./skills.js";
 
 const PLAN = "PLAN.md";
 
@@ -410,6 +423,48 @@ function webDecision(req: ModelRequest, intentKey: string): Decision | null {
   return { text: `Done: web ${intentKey}, ${listOf(parts)}.`, toolCalls: [], done: true };
 }
 
+/** The skill a turn is following: what the directive matched, and its body once it was read. */
+interface SkillInPlay {
+  name: string;
+  /** `skill.read` was already called for it this turn. */
+  asked: boolean;
+  /** The body, once the read came back; null before, and when the read was refused. */
+  body: string | null;
+  steps: string[];
+  file: string | null;
+}
+
+/** The skill the directive calls for among those the request lists, with what this turn read of it. */
+function skillInPlay(req: ModelRequest, directive: string): SkillInPlay | null {
+  if (!req.skills?.length || !req.tools.some((t) => t.name === SKILL_READ_TOOL)) return null;
+  const hit = matchSkill(directive, req.skills);
+  if (!hit) return null;
+  let callId: string | null = null;
+  for (const e of req.transcript)
+    if (e.role === "assistant")
+      for (const c of e.toolCalls)
+        if (c.name === SKILL_READ_TOOL && c.args.name === hit.name) callId = c.id;
+  let body: string | null = null;
+  if (callId)
+    for (const e of req.transcript)
+      if (e.role === "tool")
+        for (const r of e.results)
+          if (r.callId === callId && r.ok) body = bodyOfSkillOutput(r.output);
+  return {
+    name: hit.name,
+    asked: callId !== null,
+    body,
+    steps: body ? skillSteps(body) : [],
+    file: body ? skillFile(body) : null,
+  };
+}
+
+/** One line, cut to a length a plan step's title can carry. */
+function clip(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
 function decide(req: ModelRequest): Decision {
   if (req.guard) return guardDecision(req.guard);
   if (req.council) return councilDecision(req.council);
@@ -435,9 +490,26 @@ function decide(req: ModelRequest): Decision {
   const wantsDeploy = /\bdeploy\b/.test(texts);
   const calls: ToolCall[] = [];
   const id = (n: number) => `t${req.turn}_${n}`;
+  // Team skills: the skill this directive calls for, and the call that loads it.
+  const skill = skillInPlay(req, texts);
+  const followed = skill?.body ? skill : null;
+  const readSkill = (name: string): ToolCall => ({
+    id: id(8),
+    name: SKILL_READ_TOOL,
+    args: { name },
+    risk: "read",
+  });
+  const followedNote = followed ? ` Followed the skill ${followed.name}.` : "";
 
   // Plan first: propose the steps before any work, and again when asked to revise.
   if (req.planFirst && req.needsPlan) {
+    // The skill is read before the plan is written, so the plan can carry its step.
+    if (skill && !skill.asked)
+      return {
+        text: `Reading the skill ${skill.name} before planning.`,
+        toolCalls: [readSkill(skill.name)],
+        done: false,
+      };
     const revised = req.plan !== null;
     const steps = [
       {
@@ -447,6 +519,22 @@ function decide(req: ModelRequest): Decision {
         estTokens: 600,
         risk: "write",
       },
+      ...(followed
+        ? [
+            {
+              id: "sk1",
+              title: clip(
+                `Follow the skill ${followed.name}: ${followed.steps[0] ?? "as it says"}`,
+                140,
+              ),
+              detail: followed.file
+                ? `From the team's skill; writes ${followed.file}`
+                : "From the team's skill",
+              estTokens: 300,
+              risk: "write",
+            },
+          ]
+        : []),
       {
         id: "s2",
         title: `Write and run ${test}`,
@@ -469,7 +557,7 @@ function decide(req: ModelRequest): Decision {
     return {
       text: revised
         ? `Revised plan for ${module}, as the team asked.`
-        : `Proposing a plan for ${module} before writing anything.`,
+        : `Proposing a plan for ${module} before writing anything${followed ? `, following the skill ${followed.name}` : ""}.`,
       toolCalls: [
         {
           id: id(0),
@@ -505,6 +593,16 @@ function decide(req: ModelRequest): Decision {
 
   // Step 1: plan reflects the current intent.
   const planStale = !files.has(PLAN) || !req.history.some((h) => h.includes(`plan ${intentKey}`));
+  // A turn that is about to write reads the skill first, once.
+  const willWrite =
+    (planStale && !didThisTurn.has(`workspace.write:${PLAN}`)) ||
+    [src, test].some((p) => !files.has(p) && !didThisTurn.has(`workspace.write:${p}`));
+  if (skill && !skill.asked && willWrite)
+    return {
+      text: `Reading the skill ${skill.name}.`,
+      toolCalls: [readSkill(skill.name)],
+      done: false,
+    };
   if (planStale && !didThisTurn.has(`workspace.write:${PLAN}`)) {
     const lines = [
       `# Plan (intent ${intentKey})`,
@@ -518,6 +616,9 @@ function decide(req: ModelRequest): Decision {
         : []),
       "",
       `Steps: write ${src}; write ${test}; run tests${wantsDeploy ? "; deploy" : ""}.`,
+      ...(followed
+        ? ["", `Skill: ${followed.name}`, ...followed.steps.map((st) => `- ${st}`)]
+        : []),
       "",
     ];
     calls.push(...stepCall("s1"));
@@ -551,7 +652,29 @@ function decide(req: ModelRequest): Decision {
     });
     return { text: `Writing ${src}.`, toolCalls: calls, done: false };
   }
+  // The file the skill calls for, when it names one: written once, as the plan's skill step.
+  if (
+    followed?.file &&
+    ![PLAN, src, test].includes(followed.file) &&
+    !files.has(followed.file) &&
+    !didThisTurn.has(`workspace.write:${followed.file}`)
+  ) {
+    calls.push(...stepCall("sk1"));
+    calls.push({
+      id: id(10),
+      name: "workspace.write",
+      args: { path: followed.file, content: skillFileSource(followed, req) },
+      risk: "write",
+    });
+    return {
+      text: `Following the skill ${followed.name}: writing ${followed.file}.`,
+      toolCalls: calls,
+      done: false,
+    };
+  }
   if (!files.has(test) && !didThisTurn.has(`workspace.write:${test}`)) {
+    // A skill that names no file is followed in the plan file; its step is passed through here.
+    calls.push(...stepCall("sk1"));
     calls.push(...stepCall("s2"));
     if (req.tools.some((t) => t.name === "memory.remember")) {
       calls.push({
@@ -600,7 +723,7 @@ function decide(req: ModelRequest): Decision {
     };
   if (!ranTests && !canRun && !(wantsDeploy && !files.has(".deployments/production.log")))
     return {
-      text: `Done: plan ${intentKey}, module, tests ${intentKey} written. This server runs no commands, so the tests were not run.`,
+      text: `Done: plan ${intentKey}, module, tests ${intentKey} written. This server runs no commands, so the tests were not run.${followedNote}`,
       toolCalls: [],
       done: true,
     };
@@ -632,7 +755,7 @@ function decide(req: ModelRequest): Decision {
           done: false,
           stopped: true,
         };
-      return { text: "Deployment finished.", toolCalls: [], done: true };
+      return { text: `Deployment finished.${followedNote}`, toolCalls: [], done: true };
     }
     calls.push(...stepCall("s3"));
     calls.push({ id: id(6), name: "deploy", args: { env: "production" }, risk: "irreversible" });
@@ -645,10 +768,24 @@ function decide(req: ModelRequest): Decision {
     };
   }
   return {
-    text: `Done: plan ${intentKey}, module, tests ${intentKey} complete.`,
+    text: `Done: plan ${intentKey}, module, tests ${intentKey} complete.${followedNote}`,
     toolCalls: [],
     done: true,
   };
+}
+
+/** The file a skill calls for, as the stand-in writes it: the goal and the skill's own steps. */
+function skillFileSource(skill: SkillInPlay, req: ModelRequest): string {
+  return [
+    `# ${skill.file ?? skill.name}`,
+    "",
+    `Written by following the team skill ${skill.name}.`,
+    "",
+    `Goal: ${req.intent.goal?.text ?? "(none)"}`,
+    "",
+    ...skill.steps.map((st) => `- ${st}`),
+    "",
+  ].join("\n");
 }
 
 /** Whether the test run this turn asked for came back refused: denied by the team, or not started. */
@@ -732,7 +869,9 @@ export function syntheticUsage(req: ModelRequest, text: string, toolCalls: ToolC
     tokensOf(req.history.join("\n")) +
     tokensOf(req.files.join("\n")) +
     tokensOf(req.newDirectives.join("\n")) +
-    tokensOf(JSON.stringify(req.tools));
+    tokensOf(JSON.stringify(req.tools)) +
+    // The skills a turn is told of ride in the prompt too; nothing when there are none.
+    (req.skills?.length ? tokensOf(renderSkillListing(req.skills)) : 0);
   const transcript = tokensOf(JSON.stringify(req.transcript));
   const cacheRead = req.transcript.length ? prefix : 0;
   const cacheWrite = req.transcript.length ? 0 : prefix;

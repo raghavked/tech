@@ -6,6 +6,7 @@ import type { CouncilMember, CouncilRound, CouncilStance } from "@henosis/chat";
 import type { Intent } from "@henosis/kernel";
 import type { PlanStatus, RiskClass, ToolCall, ToolResult, Usage } from "@henosis/protocol";
 import type { GuardQuestion } from "./guard.js";
+import type { SkillListing } from "./skills.js";
 
 /** What a member model said in an earlier round, as the next round reads it. */
 export interface CouncilAnswer {
@@ -86,6 +87,17 @@ export interface ModelRequest {
    * ASK: with a reason.
    */
   guard?: GuardQuestion;
+  /**
+   * Team skills (docs/22_skills.md): the names and descriptions of the active skills in the
+   * session's scope, told to the model in its system prompt; a body is loaded with `skill.read`.
+   * Absent when there are none.
+   */
+  skills?: SkillListing[];
+  /**
+   * A host's own one-off question (the server drafting a skill from a session): the system
+   * prompt to answer under, in place of the session's. The question is `intentText`.
+   */
+  system?: string;
 }
 
 export interface ModelResponse {

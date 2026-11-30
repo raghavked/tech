@@ -13,6 +13,7 @@ import { browserRead, playwrightModule } from "./browser.js";
 import type { Net } from "./egress.js";
 import { type Outbound, shellOutbound } from "./guard.js";
 import type { ToolSpec } from "./model.js";
+import { SKILL_READ_TOOL, type SkillListing } from "./skills.js";
 import { webFetch, webSend } from "./web.js";
 
 /**
@@ -68,6 +69,17 @@ export interface ToolOutput {
   untrusted?: string[] | undefined;
 }
 
+/**
+ * The team's skills as one session's agent reaches them (docs/22_skills.md): the names and
+ * descriptions of the active skills in its scope, and the body of one, whose reading is
+ * recorded as a use.
+ */
+export interface SkillAccess {
+  list(): SkillListing[];
+  /** The skill's body as the model reads it; throws when no active skill in scope has that name. */
+  read(name: string, at: { branch: string; turn: number; agentId: string }): string;
+}
+
 export interface ToolContext {
   session: Session;
   branch: string;
@@ -79,6 +91,7 @@ export interface ToolContext {
    * session. Absent when the session has none, and then nothing outside is reachable.
    */
   net?: Net | undefined;
+  skills?: SkillAccess | undefined;
 }
 
 export interface ToolImpl {
@@ -341,6 +354,30 @@ export const memoryRecall: ToolImpl = {
   },
 };
 
+/** Team skills: the body of one is loaded only when it applies; the reading is recorded as a use. */
+export const skillRead: ToolImpl = {
+  spec: {
+    name: SKILL_READ_TOOL,
+    description:
+      "Load one of the team's saved skills by name: a recipe for a kind of task, kept from work that went well. The names and when each applies are listed under TEAM SKILLS. Read the one that applies before you plan or act, and follow it.",
+    risk: "read",
+    schema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  async run(args, ctx) {
+    if (!ctx.skills) return "no team skills in this session";
+    return ctx.skills.read(str(args.name, "name"), {
+      branch: ctx.branch,
+      turn: ctx.session.state(ctx.branch).turn,
+      agentId: ctx.agentId,
+    });
+  },
+};
+
 const SHELL_ALLOWLIST = new Set([
   "node",
   "ls",
@@ -568,6 +605,7 @@ function baseTools(): ToolRegistry {
     .register(fleetStatus)
     .register(memoryRemember)
     .register(memoryRecall)
+    .register(skillRead)
     .register(planPropose)
     .register(planStep)
     .register(webFetch)

@@ -108,6 +108,8 @@ export function inMyWorkspaces(route: Route, me: Pick<Me, "projects">): boolean 
       return me.projects.some((p) => p.orgId === route.orgId);
     case "search":
       return route.org === null || me.projects.some((p) => p.orgId === route.org);
+    case "skills":
+      return route.orgId === null || me.projects.some((p) => p.orgId === route.orgId);
     default:
       return true;
   }

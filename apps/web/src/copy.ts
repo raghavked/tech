@@ -3163,4 +3163,213 @@ export const copy = {
         ? `${models.slice(0, 2).join(", ")} +${models.length - 2}`
         : models.join(", "),
   },
+
+  /**
+   * Team skills (docs/22_skills.md): the library page, the cards a session shows, the line a
+   * used skill leaves in the stream, and the composer's saved prompts.
+   */
+  skills: {
+    title: "Skills",
+    /** The rail's entry; with more than one workspace it says whose. */
+    rail: "Skills",
+    orgSkills: (org: string) => `${org} skills`,
+    all: "All skills",
+    lede: (active: number, where: string) =>
+      active === 0
+        ? `No skill is in use in ${where} yet.`
+        : `${active} skill${active === 1 ? " is" : "s are"} in use in ${where}. Every agent here is told of ${active === 1 ? "it" : "them"} at the start of a turn.`,
+    ledeProposed: (n: number) =>
+      n === 0 ? "" : `${n} ${n === 1 ? "draft waits" : "drafts wait"} for a lead.`,
+    what: "A skill is a saved recipe for a kind of task: a name, when it applies, and what to do. Agents read one when it applies.",
+    loading: "Reading the skills",
+    failed: "The skills could not be read.",
+    retry: "Try again",
+    unreachable: "The server did not answer. Check the connection and try again.",
+    notYoursTitle: "These skills are not yours to read",
+    notYoursLine: "Skills belong to one workspace, and are read by its members.",
+    noWorkspaceTitle: "No workspace yet",
+    noWorkspaceLine: "Skills belong to a workspace. Make or join one first.",
+    missingTitle: "That skill is not here",
+    missingLine: "It may have been renamed, or it belongs to another workspace.",
+    // the list
+    filters: { active: "In use", prompt: "Prompts", retired: "Retired" } as Record<string, string>,
+    filter: "Which skills",
+    search: "Find a skill",
+    none: "Nothing matches.",
+    emptyTitle: "No skills yet",
+    emptyLine:
+      "A skill is drafted here when a session is corrected and then goes well. You can also write one, or bring some in.",
+    emptyPrompts:
+      "No saved prompts yet. A session offers to save one when its first try is approved with a high rating.",
+    emptyRetired: "Nothing was retired.",
+    write: "Write a skill",
+    importButton: "Import",
+    exportButton: "Export",
+    exported: (n: number) => `Exported ${n} skill${n === 1 ? "" : "s"}.`,
+    nothingToExport: "There is nothing to export yet.",
+    status: { proposed: "proposed", active: "in use", retired: "retired" } as Record<
+      string,
+      string
+    >,
+    kind: { recipe: "skill", prompt: "prompt" } as Record<string, string>,
+    scopeWorkspace: "Whole workspace",
+    scopeProject: (name: string) => `Project ${name}`,
+    uses: (n: number) => (n === 0 ? "not used yet" : `used ${n} time${n === 1 ? "" : "s"}`),
+    version: (n: number) => `v${n}`,
+    cameFrom: {
+      session: (title: string) => `from the session ${title}`,
+      prompt: (title: string) => `a prompt from ${title}`,
+      hand: (who: string) => `written by ${who}`,
+      import: (from: string) => (from ? `imported from ${from}` : "imported"),
+    },
+    // proposals
+    proposals: "Drafts waiting for a lead",
+    proposalsLine:
+      "Drafted from sessions that were corrected and then went well, or proposed by a member. Nothing here is told to an agent until it is kept.",
+    keep: "Keep",
+    edit: "Edit",
+    dismiss: "Dismiss",
+    retire: "Retire",
+    restore: "Restore",
+    download: "Download SKILL.md",
+    keepLabel: (name: string) => `Keep ${name}`,
+    editLabel: (name: string) => `Edit ${name}`,
+    dismissLabel: (name: string) => `Dismiss ${name}`,
+    memberWaits: "A lead or an admin keeps it.",
+    kept: (name: string) => `${name} is in use. Agents are told of it from their next turn.`,
+    dismissed: (name: string) => `${name} was dismissed. It is under Retired if you want it back.`,
+    retired: (name: string) => `${name} was retired. No agent is told of it any more.`,
+    restored: (name: string) => `${name} is in use again.`,
+    actionFailed: (what: string) => `Could not ${what}`,
+    // the setting
+    setting: "How drafts are kept",
+    autoKeep: "Keep drafts automatically",
+    autoKeepLine:
+      "Off, a draft waits here until a lead keeps it. On, a draft from a session is in use at once, with nobody reading it first.",
+    autoKeepAdmin: "An admin of the workspace chooses this.",
+    autoKeepOn: "Drafts are kept automatically now.",
+    autoKeepOff: "Drafts wait for a lead again.",
+    // reading one
+    whenToUse: "When to use it",
+    body: "What to do",
+    origin: "Where it came from",
+    originHand: (who: string, when: string) => `Written by ${who}${when ? ` on ${when}` : ""}.`,
+    originImport: (from: string, who: string, when: string) =>
+      `Imported${from ? ` from ${from}` : ""} by ${who}${when ? ` on ${when}` : ""}.`,
+    originSession: "Drafted from the session",
+    originPrompt: "A prompt that was approved first time in",
+    atTurn: (n: number) => `turn ${n}`,
+    openAtTurn: (title: string, n: number | null) =>
+      n ? `Open ${title} at turn ${n}` : `Open ${title}`,
+    directive: "The directive",
+    corrections: "What the team corrected",
+    noCorrections: "Nobody corrected anything.",
+    correction: {
+      "plan.revised": (who: string, about: string) => `${who} ${about || "sent the plan back"}`,
+      "plan.rated": (who: string, about: string) => `${who} ${about || "rated the plan low"}`,
+      "step.denied": (who: string, about: string) => `${who} ${about || "denied a step"}`,
+      "step.rated": (who: string, about: string) => `${who} ${about || "rated a step low"}`,
+      steered: (who: string) => `${who} steered mid-turn`,
+      asked: (who: string) => `${who} asked for a skill`,
+    } as Record<string, (who: string, about: string) => string>,
+    draftedAssembled: "The draft was assembled from the session's log, without a model.",
+    draftedModel: (model: string, tokens: number) =>
+      `The draft was written by ${model || "the workspace's model"} on the workspace's own key${tokens ? `, for ${tokens.toLocaleString("en-US")} tokens` : ""}.`,
+    ratedAt: (n: number) => `Approved with a rating of ${n}.`,
+    keptBy: (who: string, when: string) => `Kept by ${who}${when ? ` on ${when}` : ""}.`,
+    keptAuto: (when: string) => `Kept automatically${when ? ` on ${when}` : ""}.`,
+    retiredBy: (who: string, when: string) => `Retired by ${who}${when ? ` on ${when}` : ""}.`,
+    usedBy: "Sessions that used it",
+    usedNone: "No agent has read it yet.",
+    usedMore: (n: number) => `and ${n} earlier`,
+    history: "History",
+    historyNone: "It has not been edited.",
+    historyRow: (v: number, who: string, when: string) =>
+      `Version ${v}, replaced by ${who}${when ? ` on ${when}` : ""}`,
+    historyCurrent: (v: number) => `Version ${v} is the one above.`,
+    showVersion: "What it said",
+    // the editor
+    newTitle: "Write a skill",
+    editTitle: (name: string) => `Edit ${name}`,
+    name: "Name",
+    nameHint: "Lower case, digits and hyphens. Agents call it by this.",
+    description: "When to use it",
+    descriptionHint: "One paragraph. This is all an agent is told before it reads the skill.",
+    bodyField: "What to do",
+    bodyHint: "Markdown. Steps the agent follows; name a file in backticks if it should write one.",
+    scope: "Scope",
+    kindField: "Kind",
+    kindRecipe: "A skill agents follow",
+    kindPrompt: "A prompt people start from",
+    note: "What changed",
+    noteHint: "Optional. Kept with the earlier version.",
+    bodyView: "Write or preview",
+    writeTab: "Write",
+    previewTab: "Preview",
+    previewEmpty: "Nothing to preview yet.",
+    save: "Save",
+    saveNew: (leads: boolean) => (leads ? "Save and use" : "Propose"),
+    saving: "Saving",
+    cancel: "Cancel",
+    saved: (name: string, v: number) => `${name} is saved as version ${v}.`,
+    proposed: (name: string) => `${name} is proposed. A lead or an admin keeps it.`,
+    needsAll: "A skill needs a name, a description and a body.",
+    notAllowedEdit: "Only a lead or an admin of the workspace edits a skill.",
+    // import
+    importTitle: "Import skills",
+    importLine:
+      "A bundle exported from a workspace, or one SKILL.md. Pick a file or paste its text.",
+    importFile: "A bundle or a SKILL.md",
+    importPaste: "Or paste it here",
+    importDo: "Import",
+    importing: "Importing",
+    imported: (n: number, leads: boolean) =>
+      `${n} skill${n === 1 ? "" : "s"} imported${leads ? "" : " as proposals"}.`,
+    importEmpty: "Pick a file or paste some text first.",
+    close: "Close",
+    // in a session
+    used: "Used the skill",
+    usedTried: "Looked for the skill",
+    step: (name: string) => ({
+      ask: `read the skill ${name}`,
+      doing: `Reading the skill ${name}`,
+      done: `Used the skill ${name}`,
+      tried: `Look for the skill ${name}`,
+    }),
+    card: {
+      region: "Skills from this session",
+      title: "A skill from this session:",
+      drawnFrom: "Drawn from",
+      signals: {
+        "plan.revised": "a plan sent back and then approved",
+        "plan.rated": "a plan rated low and then approved",
+        "step.denied": "a step denied and then approved",
+        "step.rated": "a step rated low and then approved",
+        steered: "a steer mid-turn that ended well",
+        asked: "someone asking for it",
+      } as Record<string, string>,
+      drafting: "Drafting a skill from this session",
+      keptLine: (name: string) => `${name} is in use across the workspace.`,
+      open: "Read it",
+      promptTitle: "This prompt worked first time.",
+      promptLine: (rating: number) =>
+        `It was approved with a rating of ${rating} and nobody had to correct it. Save it so the others can start from it.`,
+      savePrompt: "Save this prompt",
+      notNow: "Not now",
+      promptName: "A name for it",
+      promptSaved: (name: string, leads: boolean) =>
+        leads
+          ? `${name} is saved. Anyone here can start from it.`
+          : `${name} is proposed. A lead or an admin keeps it.`,
+    },
+    prompts: {
+      button: "Prompts",
+      title: "Start from a saved prompt",
+      filter: "Find a prompt",
+      none: "No saved prompts match.",
+      by: (who: string) => (who ? `kept by ${who}` : ""),
+      use: (name: string) => `Start from ${name}`,
+      manage: "All prompts",
+    },
+  },
 } as const;

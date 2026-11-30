@@ -53,6 +53,7 @@ import { Composer } from "../stream/Composer.js";
 import { arrivalOf, rememberArrival } from "../stream/clock.js";
 import { Drawer, type Face } from "../stream/Drawer.js";
 import { Stream, type StreamHandle } from "../stream/Message.js";
+import { SessionSkillCards, useSessionSkills, useTurnLink } from "../stream/SkillCards.js";
 import { TokenMeter } from "../stream/TokenMeter.js";
 import { finishTour, Tour, tourPending, tourStepsFor } from "../tour.js";
 import {
@@ -290,6 +291,10 @@ export function SessionView({
   const toApproval = useCallback((id: string) => stream.current?.toApproval(id) ?? false, []);
   const view = useReplay(snap.events, s, viewSeq);
   const past = viewSeq !== null;
+  // Team skills: a link from the library opens the session at the turn a skill came from.
+  useTurnLink(view.marks, setViewSeq);
+  // The drafts drawn from this session, the prompt it may offer to save, the prompts to start from.
+  const skills = useSessionSkills(ref.orgId, identity.userId, sessionId, s);
   // presence join: whoever just came online wears the ripple for a second.
   const justJoined = useJustJoined(snap.presence.filter((p) => p.online).map((p) => p.actor.id));
   // shortcuts: the "?" sheet says what each key would do right now in this session.
@@ -673,6 +678,7 @@ export function SessionView({
               }
             />
           </div>
+          {!past && <SessionSkillCards skills={skills} orgId={ref.orgId} />}
           {touring && <Tour steps={tourStepsFor(s)} onEnd={endTour} />}
           <Composer
             s={s}
@@ -684,6 +690,9 @@ export function SessionView({
             agentName={agentName}
             planWaits={planWaits}
             liveStep={running ? liveStep : null}
+            prompts={
+              skills.data?.prompts.length ? { list: skills.data.prompts, orgId: ref.orgId } : null
+            }
             readonly={past ? { onReturn: () => setViewSeq(null) } : null}
           />
         </>

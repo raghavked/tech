@@ -18,6 +18,7 @@ export const Approvals = lazy(() =>
   import("./Approvals.js").then((m) => ({ default: m.Approvals })),
 );
 export const ChatView = lazy(() => import("./ChatView.js").then((m) => ({ default: m.ChatView })));
+export const Skills = lazy(() => import("./Skills.js").then((m) => ({ default: m.Skills })));
 export const Search = lazy(() => import("./Search.js").then((m) => ({ default: m.Search })));
 export const Join = lazy(() => import("./Join.js").then((m) => ({ default: m.Join })));
 export const GlancePanel = lazy(() =>

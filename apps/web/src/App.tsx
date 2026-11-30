@@ -39,6 +39,7 @@ import {
   Search,
   SessionView,
   Settings,
+  Skills,
   Team,
   warmViews,
 } from "./views/lazy.js";
@@ -301,6 +302,8 @@ function View({
       return <Approvals identity={identity} me={me} ctx={ctx} />;
     case "search": // search: everything the team keeps
       return <Search q={route.q} org={route.org} me={me} ctx={ctx} />;
+    case "skills": // team skills: the workspace's library
+      return <Skills route={route} identity={identity} me={me} ctx={ctx} />;
     case "join": // an invitation link to a workspace
       return <Join key={route.token} token={route.token} identity={identity} ctx={ctx} />;
     default:

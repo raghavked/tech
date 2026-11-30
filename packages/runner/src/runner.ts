@@ -25,7 +25,8 @@ import type { Actor, GuardNote, ToolCall, ToolResult } from "@henosis/protocol";
 import { EgressRefused, hostsReachedBefore, type Net } from "./egress.js";
 import { type Firewall, rulesVerdict, screenAction } from "./guard.js";
 import type { Model, ModelRequest, PlanView, TranscriptEntry } from "./model.js";
-import type { MemoryAccess, ToolImpl, ToolRegistry, WorkspaceGuard } from "./tools.js";
+import { SKILL_READ_TOOL } from "./skills.js";
+import type { MemoryAccess, SkillAccess, ToolImpl, ToolRegistry, WorkspaceGuard } from "./tools.js";
 
 export interface RunnerOptions {
   maxStepsPerTurn?: number;
@@ -43,6 +44,8 @@ export interface RunnerOptions {
    * outside the session is reachable; the guard's rules run either way.
    */
   firewall?: Firewall | undefined;
+  /** Team skills hook: what is listed to the model each turn, and the body it may load. */
+  skills?: SkillAccess | undefined;
 }
 
 export type TurnOutcome =
@@ -313,6 +316,7 @@ export class Runner {
         guard: this.opts.guard,
         memory: this.opts.memory,
         net: this.netFor(call),
+        skills: this.opts.skills,
       });
       const result = typeof out === "string" ? { output: out } : out;
       return {
@@ -495,6 +499,9 @@ export class Runner {
         }
       : null;
     const needsPlan = planNeeded(s);
+    // Team skills: the active ones in scope, by name and description; the tool that loads a
+    // body is offered only while there is one to load.
+    const skills = this.opts.skills?.list() ?? [];
     const extras = [
       this.planText(s, plan, needsPlan),
       this.opts.guard?.context() ?? "",
@@ -510,9 +517,13 @@ export class Runner {
       history: s.turns.map((x) => `turn ${x.turn}: ${x.summary}`),
       files: Object.keys(s.workspace).sort(),
       transcript,
-      tools: this.tools.specs().filter((spec) => s.policy.planFirst || !PLAN_TOOLS.has(spec.name)),
+      tools: this.tools
+        .specs()
+        .filter((spec) => s.policy.planFirst || !PLAN_TOOLS.has(spec.name))
+        .filter((spec) => skills.length > 0 || spec.name !== SKILL_READ_TOOL),
       turn: s.turn,
       newDirectives,
+      ...(skills.length > 0 ? { skills } : {}),
     };
   }
 }

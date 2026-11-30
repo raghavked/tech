@@ -95,7 +95,8 @@ export type NoticeKind =
   | "done"
   | "blocked"
   | "contention"
-  | "search";
+  | "search"
+  | "skill";
 
 /** The kinds that stop something until you act: they stay, carry `y` / `n`, and badge. */
 export const DECISION_KINDS: ReadonlySet<NoticeKind> = new Set<NoticeKind>([

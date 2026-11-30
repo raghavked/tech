@@ -31,6 +31,20 @@ export type Route =
   | { name: "search"; q: string; org: string | null }
   | { name: "memory"; orgId: string; team: string | null; project: string | null }
   | { name: "settings" }
+  /**
+   * Team skills (docs/22_skills.md): `#/skills[/:orgId[/:skill]]`. Without a workspace the page
+   * opens the person's first; `?edit=1` and `?new=1` open the editor; `?project=&skill=` is a
+   * link from a session's stream, where only the project is known.
+   */
+  | {
+      name: "skills";
+      orgId: string | null;
+      skillId: string | null;
+      edit: boolean;
+      write: boolean;
+      project: string | null;
+      skill: string | null;
+    }
   /** An invitation link to a workspace: `#/join/<token>`. */
   | { name: "join"; token: string };
 
@@ -70,6 +84,16 @@ export function parseHash(hash: string): Route {
       orgId: parts[1],
       team: params.get("team"),
       project: params.get("project"),
+    };
+  if (parts[0] === "skills")
+    return {
+      name: "skills",
+      orgId: parts[1] ?? null,
+      skillId: parts[2] ?? null,
+      edit: params.get("edit") === "1",
+      write: params.get("new") === "1",
+      project: params.get("project"),
+      skill: params.get("skill"),
     };
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "join" && parts[1]) return { name: "join", token: parts[1] };

@@ -578,7 +578,10 @@ function InboxRow({
         )}
         {!outcome &&
           !n.read &&
-          (n.kind === "contention" || n.kind === "blocked" || n.kind === "done") && (
+          (n.kind === "contention" ||
+            n.kind === "blocked" ||
+            n.kind === "done" ||
+            n.kind === "skill") && (
             <button type="button" className="btn sm" onClick={onOpen}>
               {copy.inbox.open}
             </button>

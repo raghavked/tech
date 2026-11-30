@@ -20,6 +20,7 @@ import {
   type MemoryAccess,
   type Model,
   Runner,
+  type SkillAccess,
   type ToolRegistry,
   type WorkspaceGuard,
 } from "@henosis/runner";
@@ -50,6 +51,8 @@ export interface HostOptions {
   memory?: MemoryAccess | undefined;
   /** The workspace's firewall and guard setting, supplied by a ProjectHost. */
   firewall?: Firewall | undefined;
+  /** Team skills hook supplied by a ProjectHost (docs/22_skills.md). */
+  skills?: SkillAccess | undefined;
   /** Role to give a joining human, by actor id; falls back to first-in-owns. */
   roleFor?: ((actorId: string) => Role | null) | undefined;
   /** A person asked for the handoff brief: the project ledger records the read (`session.briefed`). */
@@ -154,6 +157,7 @@ export class SessionHost {
         guard: this.opts.guard,
         memory: this.opts.memory,
         firewall: this.opts.firewall,
+        skills: this.opts.skills,
       };
       r = new Runner(
         this.session,

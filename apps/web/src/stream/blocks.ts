@@ -142,6 +142,13 @@ export function describeCall(call: ToolCall): {
       return { ...w.claim, icon: ICONS.tool, verb: "claim", object: "a resource" };
     case "fleet.release":
       return { ...w.release, icon: ICONS.tool, verb: "release", object: "a claim" };
+    case "skill.read":
+      return {
+        ...copy.skills.step(str("name")),
+        icon: ICONS.memory,
+        verb: "read the skill",
+        object: str("name"),
+      };
     case "plan.propose":
       return { ...w.propose, icon: ICONS.memory, verb: "propose", object: "a plan" };
     case "plan.step": {

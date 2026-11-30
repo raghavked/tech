@@ -12,6 +12,7 @@ import {
   toolNameOfWire,
   wireToolName,
 } from "./prompt.js";
+import { renderSkillListing } from "./skills.js";
 
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
 
@@ -118,7 +119,9 @@ export class ClaudeModel implements Model {
       description: `${t.description} (risk: ${t.risk})`,
       input_schema: t.schema as Anthropic.Tool.InputSchema,
     }));
-    const system = systemPromptFor(req);
+    const system = req.system ?? systemPromptFor(req);
+    // Team skills ride in the system prompt, after the cached part: names and descriptions only.
+    const skills = req.skills?.length ? renderSkillListing(req.skills, "skill__read") : "";
     const opening = openingFor(req);
     const messages: Anthropic.MessageParam[] = [{ role: "user", content: opening }];
     for (const entry of req.transcript) {
@@ -151,7 +154,10 @@ export class ClaudeModel implements Model {
     const response = await this.client.messages.create({
       model: this.name,
       max_tokens: 16000,
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+      system: [
+        { type: "text", text: system, cache_control: { type: "ephemeral" } },
+        ...(skills ? [{ type: "text" as const, text: skills }] : []),
+      ],
       tools,
       messages,
     });

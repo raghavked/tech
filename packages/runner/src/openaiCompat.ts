@@ -21,6 +21,7 @@ import {
   toolNameOfWire,
   wireToolName,
 } from "./prompt.js";
+import { renderSkillListing, SKILL_READ_TOOL } from "./skills.js";
 
 export const OPENAI_BASE_URL = "https://api.openai.com/v1";
 /** Google's OpenAI-compatible endpoint for Gemini. */
@@ -96,7 +97,16 @@ export interface WireRequest {
  */
 export function toChatRequest(req: ModelRequest, model: string): WireRequest {
   const messages: WireMessage[] = [
-    { role: "system", content: systemPromptFor(req) },
+    {
+      role: "system",
+      // A host's own question answers under its own prompt; team skills are listed after it.
+      content: [
+        req.system ?? systemPromptFor(req),
+        req.skills?.length ? renderSkillListing(req.skills, wireToolName(SKILL_READ_TOOL)) : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    },
     { role: "user", content: openingFor(req) },
   ];
   /** Calls the last assistant message made that no tool message has answered yet. */
