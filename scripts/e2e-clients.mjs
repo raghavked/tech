@@ -58,8 +58,14 @@ const done = await ana.until(
   (s) => s.turns.length > 0 && s.turns[s.turns.length - 1].summary.startsWith("DONE"),
 );
 if (!done.workspace["src/build_a_greeter.mjs"]) throw new Error("module not written");
-await bo.until((s) => s.seq === done.seq);
-if (JSON.stringify(bo.state) !== JSON.stringify(done)) throw new Error("replicas diverged");
+// Both clients fold the same log, so they must come to stand at the same event with the same
+// state. The log may have moved on since Ana saw the turn end (a late directive, a notice), so
+// this waits for the two to converge instead of for one exact event number.
+const converged = () =>
+  ana.state.seq === bo.state.seq && JSON.stringify(ana.state) === JSON.stringify(bo.state);
+await bo.until((s) => s.seq >= done.seq);
+while (!converged() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+if (!converged()) throw new Error("replicas diverged");
 
 ana.send({ type: "handoff.request", to: "bo" });
 const pending = await bo.until((s) =>
