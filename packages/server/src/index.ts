@@ -8,6 +8,8 @@ export * from "./host.js";
 export * from "./keys.js";
 export * from "./memoryQuery.js";
 export * from "./models.js";
+export * from "./network.js";
+export * from "./networkApi.js";
 export * from "./notify.js";
 export * from "./orgs.js";
 export * from "./projectHost.js";

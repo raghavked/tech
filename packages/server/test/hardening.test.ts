@@ -514,7 +514,12 @@ describe("the shell of a server a person runs for themselves", () => {
     const tools = defaultTools();
     expect(tools.get("shell.run")?.host).toBe(true);
     expect(tools.withoutHostTools().get("shell.run")).toBeUndefined();
-    expect(tools.withoutHostTools().specs().length).toBe(tools.specs().length - 1);
+    // The tools that start a process on the host, and no other, are dropped: the shell, and
+    // the browser where one is installed (runner/browser.ts).
+    const hosted = tools.specs().filter((t) => tools.get(t.name)?.host);
+    expect(hosted.map((t) => t.name).filter((n) => n !== "browser.read")).toEqual(["shell.run"]);
+    expect(tools.withoutHostTools().specs().length).toBe(tools.specs().length - hosted.length);
+    expect(tools.withoutHostTools().get("browser.read")).toBeUndefined();
   });
 
   it("refuses sh, and an argument that points outside, before anything runs", async () => {

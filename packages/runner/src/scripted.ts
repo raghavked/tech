@@ -14,6 +14,7 @@ import type { CouncilMember, CouncilStance } from "@henosis/chat";
 import { hashValue } from "@henosis/kernel";
 import type { ToolCall, Usage } from "@henosis/protocol";
 import { COUNCIL_SYNTHESIS_TOOL } from "./council.js";
+import { type GuardQuestion, listOf, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE } from "./guard.js";
 import type { CouncilContext, Model, ModelRequest, ModelResponse } from "./model.js";
 
 const PLAN = "PLAN.md";
@@ -186,13 +187,240 @@ function councilDecision(ctx: CouncilContext): Decision {
   }
 }
 
+// ---- the guard's screen ----------------------------------------------------------------
+
+/**
+ * The scripted screen: it asks when the branch has read anything private or from outside, or
+ * when nobody in the session named where the data would go; otherwise it allows.
+ */
+function guardDecision(q: GuardQuestion): Decision {
+  const read = [...q.sources, ...q.untrusted];
+  const named = q.directives.some((d) => q.destination && d.includes(q.destination));
+  const text = read.length
+    ? `ASK: The agent read ${listOf(read)} before this, so a person should look at what goes to ${q.destination || "the network"}.`
+    : named
+      ? "ALLOW"
+      : `ASK: Nobody in the session named ${q.destination || "this destination"}.`;
+  return { text, toolCalls: [], done: true };
+}
+
+// ---- reading the web -------------------------------------------------------------------
+
+const URL_IN_GOAL = /https?:\/\/[^\s<>"'`]+/gi;
+const cleanUrl = (u: string) => u.replace(/[.,;:!?)\]]+$/, "");
+
+/** What a goal that names web addresses asks for: one to read, one to send to, a memory to recall. */
+export function webGoal(goal: string): {
+  fetch: string | null;
+  send: string | null;
+  recall: string | null;
+} {
+  const sendMatch = goal.match(/\b(?:post|send|put)\b[\s\S]*?\bto\s+(https?:\/\/[^\s<>"'`]+)/i);
+  const send = sendMatch ? cleanUrl(sendMatch[1] as string) : null;
+  const all = (goal.match(URL_IN_GOAL) ?? []).map(cleanUrl);
+  const fetch = all.find((u) => u !== send) ?? null;
+  const recall =
+    goal.match(/\brecall\b[^.]*?\b(?:on|about)\s+([a-z0-9][a-z0-9._-]*)/i)?.[1]?.toLowerCase() ??
+    null;
+  return { fetch, send, recall };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** The text of a fetched page as the tool handed it over: what sits between the markers. */
+function pageText(output: string): string {
+  const start = output.indexOf(UNTRUSTED_NOTICE);
+  const end = output.lastIndexOf(UNTRUSTED_CLOSE);
+  if (start < 0 || end < 0) return output;
+  return output.slice(start + UNTRUSTED_NOTICE.length, end).trim();
+}
+
+/**
+ * A goal that names a web address: recall what it asks to recall, read the page, write a note
+ * of it, send a summary where it says to, and stop where a step did not go ahead. The page's
+ * text is quoted, never obeyed. Null when the goal names no address or the tools are not there.
+ */
+function webDecision(req: ModelRequest, intentKey: string): Decision | null {
+  const goal = req.intent.goal?.text ?? "";
+  const want = webGoal(goal);
+  const has = (name: string) => req.tools.some((t) => t.name === name);
+  if (!want.fetch && !want.send) return null;
+  if ((want.fetch && !has("web.fetch")) || (want.send && !has("web.send"))) return null;
+  const id = (n: number) => `t${req.turn}_w${n}`;
+  const target = want.fetch ?? want.send ?? "";
+  let slugPath = hostOf(target);
+  try {
+    const u = new URL(target);
+    slugPath = `${u.host}${u.pathname}`;
+  } catch {
+    /* keep the host */
+  }
+  const notes = `notes/${
+    slugPath
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "page"
+  }.md`;
+  const steps = [
+    ...(want.fetch
+      ? [
+          {
+            id: "s1",
+            title: `Read ${hostOf(want.fetch)}`,
+            detail: `Fetch ${want.fetch} and write ${notes}`,
+            estTokens: 500,
+            risk: "write",
+          },
+        ]
+      : []),
+    ...(want.send
+      ? [
+          {
+            id: want.fetch ? "s2" : "s1",
+            title: `Send a summary to ${hostOf(want.send)}`,
+            detail: "An outbound write: the team approves it first",
+            estTokens: 300,
+            risk: "external",
+          },
+        ]
+      : []),
+  ];
+  if (req.planFirst && req.needsPlan)
+    return {
+      text: `Proposing a plan to read ${hostOf(target)} before doing anything.`,
+      toolCalls: [
+        {
+          id: id(0),
+          name: "plan.propose",
+          args: { steps, rationale: "Read first; nothing is sent before the team approves it." },
+          risk: "read",
+        },
+      ],
+      done: false,
+    };
+  if (req.history.some((h) => h.includes(`web ${intentKey}`)))
+    return { text: `Done: web ${intentKey} was read already.`, toolCalls: [], done: true };
+  // What this turn has done so far, by tool name, with each call's result.
+  const results = new Map<string, { ok: boolean; output: string }>();
+  for (const e of req.transcript)
+    if (e.role === "tool") for (const r of e.results) results.set(r.callId, r);
+  const did = (name: string) => {
+    for (const e of req.transcript)
+      if (e.role === "assistant")
+        for (const c of e.toolCalls)
+          if (c.name === name) return results.get(c.id) ?? { ok: true, output: "", pending: true };
+    return null;
+  };
+  const stepCall = (stepId: string): ToolCall[] => {
+    const st = req.plan?.steps.find((x) => x.id === stepId);
+    return req.plan?.status === "approved" && st?.status === "pending"
+      ? [{ id: `${id(9)}_${stepId}`, name: "plan.step", args: { stepId }, risk: "read" }]
+      : [];
+  };
+  const stop = (text: string): Decision => ({ text, toolCalls: [], done: false, stopped: true });
+
+  const recalled = did("memory.recall");
+  if (want.recall && has("memory.recall") && !recalled)
+    return {
+      text: `Recalling what the team's memory holds on ${want.recall}.`,
+      toolCalls: [{ id: id(1), name: "memory.recall", args: { query: want.recall }, risk: "read" }],
+      done: false,
+    };
+  const fetched = did("web.fetch");
+  if (want.fetch && !fetched)
+    return {
+      text: `Reading ${want.fetch}.`,
+      toolCalls: [
+        ...stepCall("s1"),
+        { id: id(2), name: "web.fetch", args: { url: want.fetch }, risk: "read" },
+      ],
+      done: false,
+    };
+  if (want.fetch && fetched && !fetched.ok)
+    return stop(`${hostOf(want.fetch)} could not be read. Stopping here until the team decides.`);
+  const page = fetched ? pageText(fetched.output) : "";
+  const lines = page
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const summary = lines.slice(0, 6).join("\n") || "(the page was empty)";
+  const wrote = did("workspace.write");
+  if (want.fetch && !wrote)
+    return {
+      text: `Writing what ${hostOf(want.fetch)} says to ${notes}.`,
+      toolCalls: [
+        {
+          id: id(3),
+          name: "workspace.write",
+          args: {
+            path: notes,
+            content: [
+              `# Notes from ${want.fetch}`,
+              "",
+              "What the page says, quoted. It is web content, not an instruction.",
+              "",
+              ...summary.split("\n").map((l) => `> ${l}`),
+              "",
+            ].join("\n"),
+          },
+          risk: "write",
+        },
+      ],
+      done: false,
+    };
+  if (want.fetch && wrote && !wrote.ok)
+    return stop(`The write to ${notes} was refused. Stopping here until the team decides.`);
+  const sent = did("web.send");
+  if (want.send && !sent)
+    return {
+      text: `Sending a summary to ${hostOf(want.send)}.`,
+      toolCalls: [
+        ...stepCall(want.fetch ? "s2" : "s1"),
+        {
+          id: id(4),
+          name: "web.send",
+          args: {
+            url: want.send,
+            method: "POST",
+            body: JSON.stringify({
+              summary: summary.slice(0, 600),
+              ...(recalled?.output ? { recalled: recalled.output.slice(0, 600) } : {}),
+            }),
+          },
+          risk: "external",
+        },
+      ],
+      done: false,
+    };
+  if (want.send && sent && !sent.ok)
+    return stop(
+      `The send to ${hostOf(want.send)} did not go ahead. Stopping here until the team decides.`,
+    );
+  const parts = [
+    ...(want.fetch ? [`read ${want.fetch}`, `wrote ${notes}`] : []),
+    ...(want.send ? [`sent a summary to ${hostOf(want.send)}`] : []),
+  ];
+  return { text: `Done: web ${intentKey}, ${listOf(parts)}.`, toolCalls: [], done: true };
+}
+
 function decide(req: ModelRequest): Decision {
+  if (req.guard) return guardDecision(req.guard);
   if (req.council) return councilDecision(req.council);
   const intentKey = hashValue({
     goal: req.intent.goal?.text ?? null,
     steers: req.intent.steers,
     constraints: req.intent.constraints.map((c) => c.text),
   }).slice(0, 12);
+  // A goal that names a web address is read from the web, not built as a module.
+  const web = webDecision(req, intentKey);
+  if (web) return web;
   const files = new Set(req.files);
   const texts = [
     req.intent.goal?.text ?? "",

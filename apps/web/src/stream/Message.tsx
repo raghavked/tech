@@ -26,6 +26,7 @@ import { Avatar, ICONS, Icon, Mark } from "../ui.js";
 import { ApprovalNotice } from "./ApprovalNotice.js";
 import { type Block, estimateHeight, type Step, stepLine } from "./blocks.js";
 import { isFresh, timeOf } from "./clock.js";
+import { EgressNotice } from "./Egress.js";
 import { PlanCard } from "./PlanCard.js";
 import { Seal } from "./Seal.js";
 import { useBlocks } from "./useBlocks.js";
@@ -151,6 +152,8 @@ export function Stream({
           );
         case "plan":
           return <PlanCard s={s} planId={b.planId} me={me} client={client} />;
+        case "egress":
+          return <EgressNotice b={b} s={s} me={me} />;
         default:
           return null;
       }

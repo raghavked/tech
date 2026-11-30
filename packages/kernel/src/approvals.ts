@@ -1,7 +1,14 @@
 /**
  * Approval gating for risky tool calls. Only humans vote. A deny by any eligible voter denies.
  */
-import type { ApprovalPolicy, ApprovalRule, RiskClass, Role, ToolCall } from "@henosis/protocol";
+import type {
+  ApprovalPolicy,
+  ApprovalRule,
+  GuardNote,
+  RiskClass,
+  Role,
+  ToolCall,
+} from "@henosis/protocol";
 import { ROLE_RANK } from "@henosis/protocol";
 
 export type Vote = "approve" | "deny";
@@ -16,6 +23,8 @@ export interface VoteRecord {
 export interface ApprovalRecord {
   id: string;
   call: ToolCall;
+  /** Why the guard held the call for a person, when it was the guard that did. */
+  guard?: GuardNote;
   votes: Record<string, Vote>;
   /** The same votes with their ratings and notes; `votes` stays for older readers. */
   ballots: Record<string, VoteRecord>;
@@ -37,6 +46,19 @@ export function ruleFor(policy: ApprovalPolicy, risk: RiskClass): ApprovalRule {
 
 export function requiresApproval(policy: ApprovalPolicy, risk: RiskClass): boolean {
   return ruleFor(policy, risk) !== "none";
+}
+
+/**
+ * The risk class a call the guard raised is decided under. A call whose own class already asks
+ * keeps it. One the policy would have let through is decided as an outbound write (`external`),
+ * or as `irreversible` where the session set `external` to none. Null when the session asks
+ * nobody for either: there is then no person to ask, and the runner refuses the call.
+ */
+export function guardedRisk(policy: ApprovalPolicy, risk: RiskClass): RiskClass | null {
+  if (requiresApproval(policy, risk)) return risk;
+  if (requiresApproval(policy, "external")) return "external";
+  if (requiresApproval(policy, "irreversible")) return "irreversible";
+  return null;
 }
 
 export function minimumRank(rule: ApprovalRule): number {

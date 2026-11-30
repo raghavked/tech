@@ -16,6 +16,7 @@ import type {
 } from "@henosis/protocol";
 import { MAIN_BRANCH, type ROLE_RANK, reconnectBackoffMs } from "@henosis/protocol";
 import {
+  type Firewall,
   type MemoryAccess,
   type Model,
   Runner,
@@ -47,6 +48,8 @@ export interface HostOptions {
   guard?: WorkspaceGuard | undefined;
   /** Organisation memory hook supplied by a ProjectHost. */
   memory?: MemoryAccess | undefined;
+  /** The workspace's firewall and guard setting, supplied by a ProjectHost. */
+  firewall?: Firewall | undefined;
   /** Role to give a joining human, by actor id; falls back to first-in-owns. */
   roleFor?: ((actorId: string) => Role | null) | undefined;
   /** A person asked for the handoff brief: the project ledger records the read (`session.briefed`). */
@@ -150,6 +153,7 @@ export class SessionHost {
         ...(this.opts.log ? { log: this.opts.log } : {}),
         guard: this.opts.guard,
         memory: this.opts.memory,
+        firewall: this.opts.firewall,
       };
       r = new Runner(
         this.session,

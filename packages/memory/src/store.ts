@@ -9,6 +9,7 @@ import {
   type Attribution,
   DEFAULT_MEMORY_POLICY,
   type EntryKind,
+  isPrivateEntry,
   type MemoryEntry,
   MemoryEntry as MemoryEntrySchema,
   type MemoryEvent,
@@ -308,12 +309,15 @@ export class MemoryStore {
       for (const c of conflicts) {
         for (const id of c.entryIds) {
           const e = this.current.entries[id];
-          if (e && e.status === "active")
+          if (e && e.status === "active" && !isPrivateEntry(e))
             push(`  ! [${c.key}] ${e.content.split("\n")[0]} (${who(e)})`, e.id);
         }
       }
     }
-    const entries = this.entriesFor(at).filter((e) => !this.inOpenConflict(e.id));
+    // A person's private entry is read by asking for it, never handed to every agent.
+    const entries = this.entriesFor(at).filter(
+      (e) => !this.inOpenConflict(e.id) && !isPrivateEntry(e),
+    );
     if (entries.length) push("TEAM MEMORY (attributed; narrower scope wins on the same key):");
     const seenKeys = new Set<string>();
     for (const e of entries) {

@@ -428,8 +428,44 @@ export const ToolResult = z.object({
   callId: z.string(),
   ok: z.boolean(),
   output: z.string(),
+  /**
+   * The guard's taint (docs/21_network_and_guard.md). `private`: the result holds data that
+   * belongs to a person, named as a person would name the source ("Ana's private memory").
+   * `untrusted`: the result holds text from outside the team (a web page), named by where it
+   * came from. A tool declares both; the kernel keeps them per branch.
+   */
+  private: z.array(z.string().max(200)).max(20).optional(),
+  untrusted: z.array(z.string().max(200)).max(20).optional(),
 });
 export type ToolResult = z.infer<typeof ToolResult>;
+
+/**
+ * Why the guard held a call for a person (docs/21_network_and_guard.md): the sentence that
+ * names both ends, whether the always-on rules or the workspace's model screen raised it, and
+ * the two ends themselves. `screen` is the model's one line when the screen also asked.
+ */
+export const GuardNote = z.object({
+  reason: z.string().max(400),
+  by: z.enum(["rules", "model"]),
+  sources: z.array(z.string().max(200)).max(20).default([]),
+  destination: z.string().max(200).default(""),
+  screen: z.string().max(400).optional(),
+});
+export type GuardNote = z.infer<typeof GuardNote>;
+
+/** Why the workspace firewall refused an outbound call (packages/runner/src/egress.ts). */
+export const EgressRefusalCode = z.enum([
+  "not_allowed",
+  "address",
+  "scheme",
+  "credentials",
+  "port",
+  "url",
+  "redirects",
+  // The guard held a call and the session asks nobody: there was no person to hold it for.
+  "guard",
+]);
+export type EgressRefusalCode = z.infer<typeof EgressRefusalCode>;
 
 // ---------------------------------------------------------------------------------------
 // Events: the only way state changes
@@ -499,6 +535,8 @@ export const EventBody = z.discriminatedUnion("kind", [
       /** Plan first: the plan step the call belongs to, so a gate notice names the step it waits at. */
       planId: z.string().optional(),
       stepIndex: z.number().int().min(0).optional(),
+      /** Set when the guard raised the call to a person: the notice says why. */
+      guard: GuardNote.optional(),
     }),
   ),
   base(
@@ -618,6 +656,20 @@ export const EventBody = z.discriminatedUnion("kind", [
     "workspace.blocked",
     z.object({ path: z.string(), holderSessionId: z.string(), claimId: z.string() }),
   ),
+  // ---- the workspace firewall: what the agent's tools reached and were refused -----------
+  base(
+    "egress.refused",
+    z.object({
+      /** The tool call that asked; the stream words its step as refused. */
+      callId: z.string(),
+      host: z.string().max(260),
+      code: EgressRefusalCode,
+      /** The sentence a person can act on. */
+      reason: z.string().max(400),
+    }),
+  ),
+  /** The first time a branch reaches a host; the Details drawer lists them. */
+  base("egress.reached", z.object({ host: z.string().max(260) })),
   base(
     "fleet.contention.mirrored",
     z.object({

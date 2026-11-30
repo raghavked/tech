@@ -20,6 +20,18 @@ export const Scope = z.object({
 });
 export type Scope = z.infer<typeof Scope>;
 
+/**
+ * A person's private entry carries this tag: it belongs to the person it is attributed to.
+ * It is not injected into any agent's standing context, only that person's own sessions can
+ * recall it, and reading it marks the session for the guard (docs/21_network_and_guard.md).
+ */
+export const PRIVATE_TAG = "private";
+
+/** Whether an entry is a person's private one. */
+export function isPrivateEntry(e: { tags: readonly string[] }): boolean {
+  return e.tags.includes(PRIVATE_TAG);
+}
+
 export const EntryKind = z.enum([
   "fact",
   "decision",

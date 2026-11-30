@@ -122,8 +122,23 @@ export function describeCall(call: ToolCall): { what: string; code: string } {
       return { what: "claim a resource", code: "" };
     case "fleet.release":
       return { what: "release a claim", code: "" };
+    case "web.fetch":
+    case "browser.read":
+      return { what: `read ${webTarget(str("url"))}`, code: webTarget(str("url")) };
+    case "web.send":
+      return { what: `send data to ${webTarget(str("url"))}`, code: webTarget(str("url")) };
     default:
       return { what: `call ${call.name}`, code: call.name };
+  }
+}
+
+/** A web address as a notice names it: the host, and the path when it is short. */
+function webTarget(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.pathname.length > 1 && u.pathname.length <= 40 ? `${u.host}${u.pathname}` : u.host;
+  } catch {
+    return url.slice(0, 60);
   }
 }
 
@@ -319,9 +334,12 @@ export class Notifier {
             verb: "wants to",
             what: `${call.what}.`,
             ...(call.code ? { code: call.code } : {}),
-            body: ratings
-              ? `${where} · a release gate: rate it, then approve`
-              : `${where} · You can approve, ${p.name}`,
+            // A call the guard held says why before anything else.
+            body: e.payload.guard
+              ? `${where} · ${e.payload.guard.reason}`
+              : ratings
+                ? `${where} · a release gate: rate it, then approve`
+                : `${where} · You can approve, ${p.name}`,
             link,
             tag: `approval:${e.payload.approvalId}`,
             ref: e.payload.approvalId,

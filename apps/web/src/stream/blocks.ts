@@ -14,6 +14,7 @@
 import { PLAN_NOT_APPROVED, type SessionState } from "@henosis/kernel";
 import type { SessionEvent, ToolCall } from "@henosis/protocol";
 import { copy } from "../copy.js";
+import { webTarget } from "../network.js";
 import { ICONS } from "../ui.js";
 
 /**
@@ -82,6 +83,16 @@ export type Block =
   /** Someone joined the circle: the serif line with the mark closing once. */
   | { kind: "join"; id: string; who: string; role: string; agent: boolean; turn: number }
   | { kind: "approval"; id: string; approvalId: string; turn: number }
+  /** The workspace firewall (or the guard) refused a step: the sentence, and a way to ask for the host. */
+  | {
+      kind: "egress";
+      id: string;
+      callId: string;
+      host: string;
+      code: string;
+      reason: string;
+      turn: number;
+    }
   /** Plan first: the card renders from `state.plans[planId]`, live. */
   | { kind: "plan"; id: string; planId: string; turn: number };
 
@@ -137,6 +148,25 @@ export function describeCall(call: ToolCall): {
       const id = str("stepId");
       return { ...w.planStep(id), icon: ICONS.check, verb: "start", object: `step ${id}` };
     }
+    case "web.fetch":
+    case "browser.read": {
+      const target = webTarget(str("url"));
+      return {
+        ...copy.network.steps.fetch(target),
+        icon: ICONS.watch,
+        verb: "read",
+        object: target,
+      };
+    }
+    case "web.send": {
+      const target = webTarget(str("url"));
+      return {
+        ...copy.network.steps.send(target),
+        icon: ICONS.handoff,
+        verb: "send data to",
+        object: target,
+      };
+    }
     default: {
       const args = JSON.stringify(call.args).slice(0, 60);
       return { ...w.other(call.name, args), icon: ICONS.tool, verb: call.name, object: args };
@@ -164,6 +194,11 @@ export function resultOf(step: Pick<Step, "name" | "ok" | "output" | "why">): st
       return r.deployed;
     case "memory.remember":
       return r.kept;
+    case "web.fetch":
+    case "browser.read":
+      return copy.network.steps.fetched;
+    case "web.send":
+      return copy.network.steps.sent;
     default:
       return r.done;
   }
@@ -189,6 +224,8 @@ export class BlockFolder {
   private planK: number | null = null;
   /** A write was refused by another session's claim since the last tool call was requested. */
   private blocked = false;
+  /** The calls the workspace firewall or the guard refused. */
+  private readonly walled = new Set<string>();
 
   reset(): void {
     this.blocks = [];
@@ -200,6 +237,7 @@ export class BlockFolder {
     this.planSteps = [];
     this.planK = null;
     this.blocked = false;
+    this.walled.clear();
     this.version += 1;
   }
 
@@ -439,6 +477,19 @@ export class BlockFolder {
           e.payload.conflicts.length > 0 ? undefined : "united",
         );
         break;
+      case "egress.refused":
+        this.walled.add(e.payload.callId);
+        out.push({
+          kind: "egress",
+          id: e.id,
+          callId: e.payload.callId,
+          host: e.payload.host,
+          code: e.payload.code,
+          reason: e.payload.reason,
+          turn,
+        });
+        touched();
+        break;
       case "workspace.blocked":
         this.blocked = true;
         divider(copy.stream.writeRefused(e.payload.path, e.payload.holderSessionId), true);
@@ -469,6 +520,8 @@ export class BlockFolder {
       (a) => a.call.id === step.id && a.status === "denied",
     );
     if (denied) return "denied";
+    // The firewall or the guard turned it away: refused, not failed.
+    if (this.walled.has(step.id)) return "refused";
     return this.blocked || output === PLAN_NOT_APPROVED ? "refused" : "failed";
   }
 
@@ -501,6 +554,8 @@ export function estimateHeight(b: Block): number {
       return 32;
     case "approval":
       return 160;
+    case "egress":
+      return 110;
     case "plan":
       return 320;
   }

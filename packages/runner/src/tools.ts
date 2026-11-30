@@ -9,7 +9,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { activePlan, type PlanStepInput, type Session } from "@henosis/kernel";
 import type { ToolCall } from "@henosis/protocol";
+import { browserRead, playwrightModule } from "./browser.js";
+import type { Net } from "./egress.js";
+import { type Outbound, shellOutbound } from "./guard.js";
 import type { ToolSpec } from "./model.js";
+import { webFetch, webSend } from "./web.js";
 
 /**
  * The fleet layer's hook into a session's tools. When present, writes to paths another
@@ -44,9 +48,24 @@ export interface MemoryAccess {
     evidence?: string[];
     path?: string;
   }): string;
-  recall(query: string): string;
+  /**
+   * What the memory holds on a query. A plain string, or with `private` the people whose
+   * private entries the answer holds ("Ana's private memory"), which the guard then tracks.
+   */
+  recall(query: string): string | ToolOutput;
   /** Rendered team memory for this session's scope chain; injected into the model context. */
   context(): string;
+}
+
+/**
+ * What a tool hands back when its result is more than text (guard.ts). `private` names the
+ * personal sources the output holds, as a person would name them; `untrusted` names where
+ * text from outside the team came from.
+ */
+export interface ToolOutput {
+  output: string;
+  private?: string[] | undefined;
+  untrusted?: string[] | undefined;
 }
 
 export interface ToolContext {
@@ -55,6 +74,11 @@ export interface ToolContext {
   agentId: string;
   guard?: WorkspaceGuard | undefined;
   memory?: MemoryAccess | undefined;
+  /**
+   * The workspace firewall (egress.ts): the only way a tool reaches anything outside the
+   * session. Absent when the session has none, and then nothing outside is reachable.
+   */
+  net?: Net | undefined;
 }
 
 export interface ToolImpl {
@@ -65,7 +89,13 @@ export interface ToolImpl {
    * (`withoutHostTools`), since the process would run beside every workspace's data.
    */
   host?: boolean;
-  run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
+  /**
+   * What a call says of itself when it leaves the session: where to, and whether it sends data
+   * out (`write`) or only asks (`read`). The guard (guard.ts) holds an outbound write for a
+   * person once the branch has read private or untrusted data. Null for a call that stays in.
+   */
+  outbound?(args: Record<string, unknown>): Outbound | null;
+  run(args: Record<string, unknown>, ctx: ToolContext): Promise<string | ToolOutput>;
 }
 
 export class ToolRegistry {
@@ -353,6 +383,12 @@ export function escapesWorkspace(arg: string): boolean {
 
 export const shellRun: ToolImpl = {
   host: true,
+  // A command that names a URL or a program that opens a connection is an outbound write.
+  outbound: (args) =>
+    shellOutbound(
+      typeof args.command === "string" ? args.command : "",
+      Array.isArray(args.args) ? args.args.map(String) : [],
+    ),
   spec: {
     name: "shell.run",
     description:
@@ -511,6 +547,15 @@ export const planStep: ToolImpl = {
 };
 
 export function defaultTools(): ToolRegistry {
+  const tools = baseTools();
+  // A browser only where there is one to start: Playwright installed on this machine. It is
+  // a host tool, so a server of workspaces drops it with the shell.
+  const playwright = playwrightModule();
+  if (playwright) tools.register(browserRead({ module: playwright }));
+  return tools;
+}
+
+function baseTools(): ToolRegistry {
   return new ToolRegistry()
     .register(workspaceList)
     .register(workspaceRead)
@@ -524,5 +569,7 @@ export function defaultTools(): ToolRegistry {
     .register(memoryRemember)
     .register(memoryRecall)
     .register(planPropose)
-    .register(planStep);
+    .register(planStep)
+    .register(webFetch)
+    .register(webSend);
 }

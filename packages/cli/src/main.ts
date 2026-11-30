@@ -9,7 +9,9 @@ import {
   ClaudeModel,
   claudeAvailable,
   defaultTools,
+  type EgressPolicy,
   type Model,
+  parseHostEntry,
   ScriptedModel,
 } from "@henosis/runner";
 import {
@@ -41,6 +43,8 @@ const USAGE = `henosis <command> [options]
   serve    [--port 7700] [--host 127.0.0.1] [--dir ./store] [--token T]         run the session server
            [--model scripted|claude]                                            (--host: the address to listen on)
            [--store file|postgres] [--database-url URL]                         (postgres: the Team edition's store)
+           [--allow host,host] [--egress allowlist|open]                        (what agents may reach on the network until an
+                                                                                admin sets it in Settings: nothing by default)
   migrate  --from <dir>|postgres --to <dir>|postgres [--database-url URL]      copy every log and document, verify head hashes
   demo     [--dir ./store-demo]                                                 offline multiplayer scenario
   join     <session> --as <name> [--url ws://127.0.0.1:7700/ws] [--token T] [--branch main]
@@ -180,6 +184,27 @@ function logUnhandled(): void {
   });
 }
 
+/** `--allow host,host` and `--egress open`: the network policy an organisation starts with. */
+function egressDefaults(flags: Record<string, string | true>): EgressPolicy | null {
+  const allow = typeof flags.allow === "string" ? flags.allow : "";
+  const mode = flags.egress === "open" ? "open" : "allowlist";
+  if (typeof flags.egress === "string" && flags.egress !== "open" && flags.egress !== "allowlist") {
+    process.stderr.write("--egress is allowlist or open\n");
+    process.exit(2);
+  }
+  if (!allow && mode === "allowlist") return null;
+  const hosts: string[] = [];
+  for (const raw of allow.split(",").filter((h) => h.trim())) {
+    const parsed = parseHostEntry(raw);
+    if (!parsed.ok) {
+      process.stderr.write(`--allow ${raw.trim()}: ${parsed.error}\n`);
+      process.exit(2);
+    }
+    hosts.push(parsed.entry);
+  }
+  return { mode, hosts };
+}
+
 function pickModel(name: string): Model {
   if (name === "claude") {
     if (!claudeAvailable()) {
@@ -208,6 +233,10 @@ async function main(): Promise<number> {
       const auth = authConfigFromEnv(process.env, token);
       const { kind, store } = await pickStore(flags, root);
       const tenancy = tenancyFromEnv(process.env);
+      // What the organisation's agents may reach until an admin sets it in Settings, Workspace:
+      // nothing, unless the person starting the server names hosts or opens it. A server of
+      // workspaces ignores both: there every workspace starts with an empty list.
+      const egress = egressDefaults(flags);
       const server = new HenosisServer({
         root,
         store,
@@ -216,6 +245,7 @@ async function main(): Promise<number> {
         token,
         auth,
         tenancy,
+        ...(egress ? { egress: { defaults: egress } } : {}),
         // A workspace can connect its own model key in Settings; a folder store keeps the
         // secret that seals them beside itself when HENOSIS_KEYS_SECRET is not set.
         keysSecret: keysSecretFrom(process.env, kind === "file" ? root : null),

@@ -12,6 +12,7 @@
 import {
   activePlan,
   gateForCall,
+  guardedRisk,
   planForGoal,
   planNeeded,
   planWaiting,
@@ -20,9 +21,11 @@ import {
   type SessionState,
   totalTokens,
 } from "@henosis/kernel";
-import type { Actor, ToolCall, ToolResult } from "@henosis/protocol";
+import type { Actor, GuardNote, ToolCall, ToolResult } from "@henosis/protocol";
+import { EgressRefused, hostsReachedBefore, type Net } from "./egress.js";
+import { type Firewall, rulesVerdict, screenAction } from "./guard.js";
 import type { Model, ModelRequest, PlanView, TranscriptEntry } from "./model.js";
-import type { MemoryAccess, ToolRegistry, WorkspaceGuard } from "./tools.js";
+import type { MemoryAccess, ToolImpl, ToolRegistry, WorkspaceGuard } from "./tools.js";
 
 export interface RunnerOptions {
   maxStepsPerTurn?: number;
@@ -35,6 +38,11 @@ export interface RunnerOptions {
   guard?: WorkspaceGuard | undefined;
   /** Organisation memory hook: attributed writes and scoped context. */
   memory?: MemoryAccess | undefined;
+  /**
+   * The workspace firewall and its guard setting (egress.ts, guard.ts). Without one nothing
+   * outside the session is reachable; the guard's rules run either way.
+   */
+  firewall?: Firewall | undefined;
 }
 
 export type TurnOutcome =
@@ -50,6 +58,16 @@ type YieldReason = Exclude<TurnOutcome, "done" | "error" | "idle">;
 interface YieldPoint {
   reason: YieldReason;
   summary: string;
+}
+
+/** A call in a few words for the guard's screen: its name, where it goes, how much it carries. */
+function describeAction(call: ToolCall): string {
+  const a = call.args;
+  const size = (v: unknown) => (typeof v === "string" ? `${v.length} characters` : "no body");
+  if (call.name === "web.send")
+    return `${a.method === "PUT" ? "PUT" : "POST"} to ${String(a.url ?? "").slice(0, 300)} with a body of ${size(a.body)}`;
+  if (call.name === "web.fetch") return `GET ${String(a.url ?? "").slice(0, 300)}`;
+  return `${call.name} ${JSON.stringify(a).slice(0, 300)}`;
 }
 
 /** The turn summary while a proposed plan waits for the team. */
@@ -260,7 +278,26 @@ export class Runner {
     // Plan first: nothing above a read runs until the plan is approved.
     const gate = gateForCall(this.state(), call);
     if (!gate.ok) return { callId: call.id, ok: false, output: gate.reason };
-    const approvalId = session.requestApproval(branch, agent.id, call);
+    // The guard: an outbound write after private or untrusted data was read is held for a
+    // person whatever the policy says, and the notice says why.
+    const held = await this.guardNote(call, tool);
+    let asked = call;
+    if (held) {
+      const risk = guardedRisk(this.state().policy.approvals, call.risk);
+      if (!risk) {
+        // The session asks nobody for anything: there is no person to hold the call for.
+        const reason = `${held.reason} This session asks nobody for approval, so the guard refused it.`;
+        session.recordEgressRefused(branch, agent.id, {
+          callId: call.id,
+          host: held.destination,
+          code: "guard",
+          reason,
+        });
+        return { callId: call.id, ok: false, output: reason };
+      }
+      asked = { ...call, risk };
+    }
+    const approvalId = session.requestApproval(branch, agent.id, asked, held ?? undefined);
     if (approvalId) {
       const verdict = await this.awaitApproval(approvalId);
       if (verdict !== "granted") {
@@ -268,14 +305,22 @@ export class Runner {
       }
     }
     try {
-      const output = await tool.run(call.args, {
+      const out = await tool.run(call.args, {
         session,
         branch,
         agentId: agent.id,
         guard: this.opts.guard,
         memory: this.opts.memory,
+        net: this.netFor(call),
       });
-      return { callId: call.id, ok: true, output };
+      const result = typeof out === "string" ? { output: out } : out;
+      return {
+        callId: call.id,
+        ok: true,
+        output: result.output,
+        ...(result.private?.length ? { private: result.private.slice(0, 20) } : {}),
+        ...(result.untrusted?.length ? { untrusted: result.untrusted.slice(0, 20) } : {}),
+      };
     } catch (err) {
       return {
         callId: call.id,
@@ -283,6 +328,80 @@ export class Runner {
         output: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * The firewall as one tool call sees it: the same gate, with what it reached and what it
+   * refused written into the session as it happens.
+   */
+  private netFor(call: ToolCall): Net | undefined {
+    const inner = this.opts.firewall?.net;
+    if (!inner) return undefined;
+    const { session, branch, agent } = this;
+    const reached = (hosts: readonly string[]) => {
+      for (const h of hosts) session.recordEgressReached(branch, agent.id, h);
+    };
+    const failed = (err: unknown): never => {
+      reached(hostsReachedBefore(err));
+      if (err instanceof EgressRefused)
+        session.recordEgressRefused(branch, agent.id, {
+          callId: call.id,
+          host: err.host,
+          code: err.code,
+          reason: err.message,
+        });
+      throw err;
+    };
+    return {
+      request: (req) =>
+        inner.request(req).then((res) => {
+          reached(res.hosts);
+          return res;
+        }, failed),
+      check: (url, opts) =>
+        inner.check(url).then(
+          (checked) => {
+            reached([checked.host]);
+            return checked;
+          },
+          opts?.quiet
+            ? (err: unknown) => {
+                throw err;
+              }
+            : failed,
+        ),
+    };
+  }
+
+  /** Why the guard holds this call for a person, or null when it does not (guard.ts). */
+  private async guardNote(call: ToolCall, tool: ToolImpl): Promise<GuardNote | null> {
+    let out: ReturnType<NonNullable<ToolImpl["outbound"]>> = null;
+    try {
+      out = tool.outbound?.(call.args) ?? null;
+    } catch {
+      out = null;
+    }
+    if (!out) return null;
+    const s = this.state();
+    const rules = rulesVerdict(s.taint, out);
+    // A read is the guard's business only when the rules read it as a write.
+    if (out.kind === "read" && !rules) return null;
+    const firewall = this.opts.firewall;
+    if (firewall?.guard() !== "model") return rules;
+    const asked = Object.values(s.directives)
+      .filter((d) => d.status === "active" || d.status === "consumed")
+      .map((d) => `${s.participants[d.author]?.actor.name ?? d.author}: ${d.input.text}`)
+      .slice(-12);
+    const screen = await screenAction(firewall.screenModel(), {
+      directives: asked,
+      action: describeAction(call),
+      destination: out.destination,
+      sources: s.taint.private.map((t) => t.label),
+      untrusted: s.taint.untrusted.map((t) => t.label),
+    });
+    if (!screen.ask) return rules;
+    if (rules) return { ...rules, screen: screen.reason };
+    return { reason: screen.reason, by: "model", sources: [], destination: out.destination };
   }
 
   private awaitApproval(approvalId: string): Promise<"granted" | "denied" | "timeout"> {

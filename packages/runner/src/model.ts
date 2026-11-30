@@ -5,6 +5,7 @@
 import type { CouncilMember, CouncilRound, CouncilStance } from "@henosis/chat";
 import type { Intent } from "@henosis/kernel";
 import type { PlanStatus, RiskClass, ToolCall, ToolResult, Usage } from "@henosis/protocol";
+import type { GuardQuestion } from "./guard.js";
 
 /** What a member model said in an earlier round, as the next round reads it. */
 export interface CouncilAnswer {
@@ -79,6 +80,12 @@ export interface ModelRequest {
   newDirectives: string[];
   /** Set when the model speaks in a council round instead of working in a session. */
   council?: CouncilContext;
+  /**
+   * Set when the model is asked the guard's one question about an outbound write (guard.ts)
+   * instead of working: `intentText` is the question, and the answer is one line, ALLOW or
+   * ASK: with a reason.
+   */
+  guard?: GuardQuestion;
 }
 
 export interface ModelResponse {

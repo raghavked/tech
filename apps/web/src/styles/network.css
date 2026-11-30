@@ -1,0 +1,243 @@
+/*
+ * The workspace firewall and the guard (docs/21_network_and_guard.md): the Network card in
+ * Settings → Workspace, the refusal under a step in the stream, the guard's reason inside an
+ * approval, and the hosts a session reached, in Details. Tokens only; both themes follow.
+ */
+
+/* ---- Settings → Workspace → Network ---- */
+.net-card h4 {
+  margin: 6px 0 0;
+  font: var(--t-kicker);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.net-card .net-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.net-card .net-row:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+.net-card .net-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.net-card .net-value {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.net-card .net-wide {
+  grid-column: 1 / -1;
+}
+.net-card .net-warn {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.net-card fieldset.seg {
+  flex-wrap: wrap;
+  justify-self: end;
+  min-inline-size: 0;
+}
+.net-card .seg button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+.net-card .net-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.net-card .net-ask .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.net-hosts,
+.net-refused {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.net-hosts li,
+.net-refused li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 42px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.net-hosts li:last-child,
+.net-refused li:last-child {
+  border-bottom: 0;
+}
+.net-hosts .mono,
+.net-refused .mono {
+  font-size: 13.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.net-refused li {
+  flex-wrap: wrap;
+}
+.net-refused .what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.net-refused .what .s {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.net-card .net-refused .row {
+  flex: none;
+  gap: 6px;
+}
+.net-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.net-add .field {
+  min-width: 0;
+}
+.net-add .input {
+  width: 100%;
+}
+.net-card .net-loading,
+.net-card .net-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.net-card .net-empty {
+  padding: 4px 0;
+}
+.net-card button[aria-disabled="true"]:not(.primary) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ---- a refused step in the stream ---- */
+.notice.egress {
+  gap: 8px;
+}
+.notice.egress::before {
+  background: var(--warn);
+}
+.notice.egress.quiet::before {
+  background: var(--surface-3);
+}
+.kind.net-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.notice.egress .ask {
+  margin: 0;
+  font-size: 14.5px;
+  overflow-wrap: anywhere;
+}
+.notice.egress .actions .note {
+  margin: 0;
+}
+.notice.egress .actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+}
+
+/* ---- the guard's reason inside the approval it raised ---- */
+.guard-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+}
+.guard-reason .kind.net-kind {
+  color: var(--warn-ink);
+}
+.guard-reason p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.guard-reason .screen {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.guard-reason .screen b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---- Details: what the session reached ---- */
+.net-reached .chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.net-reached .chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  line-height: 28px;
+}
+.net-reached .taint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+}
+.net-reached .taint svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+@media (max-width: 560px) {
+  .net-card .net-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .net-card fieldset.seg {
+    justify-self: start;
+  }
+  .net-add {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .net-add .btn {
+    justify-self: start;
+  }
+}

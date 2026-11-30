@@ -12,7 +12,12 @@
  * Conflicts are kept when any of their entries survives the filter; compactions are kept
  * when their scope key matches the team/project asked for.
  */
-import type { EntryRecord, MemoryConflict, MemoryState } from "@henosis/memory";
+import {
+  type EntryRecord,
+  isPrivateEntry,
+  type MemoryConflict,
+  type MemoryState,
+} from "@henosis/memory";
 
 export type MemoryLevel = "org" | "team" | "project";
 
@@ -135,8 +140,20 @@ export function memoryStats(
   };
 }
 
-export function memoryFeed(st: MemoryState, q: MemoryQuery = {}, now = Date.now()): MemoryFeed {
-  const entries = Object.values(st.entries).filter((e) => entryMatches(e, q));
+/**
+ * The feed. `reader` is the person it is answered to: an entry a person marked private
+ * (memory/events.ts `PRIVATE_TAG`) is in it only for that person, and for nobody when no
+ * reader is named (search, a caller that is not a person).
+ */
+export function memoryFeed(
+  st: MemoryState,
+  q: MemoryQuery = {},
+  now = Date.now(),
+  reader: string | null = null,
+): MemoryFeed {
+  const entries = Object.values(st.entries).filter(
+    (e) => entryMatches(e, q) && (!isPrivateEntry(e) || e.attribution.userId === reader),
+  );
   const kept = new Set(entries.map((e) => e.id));
   const conflicts = Object.values(st.conflicts).filter((c) =>
     c.entryIds.some((id) => kept.has(id)),

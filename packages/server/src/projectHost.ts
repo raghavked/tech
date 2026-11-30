@@ -30,7 +30,7 @@ import {
   type SerializedLog,
   type SessionState,
 } from "@henosis/kernel";
-import type { MemoryStore } from "@henosis/memory";
+import { isPrivateEntry, type MemoryStore } from "@henosis/memory";
 import {
   type Actor,
   MAIN_BRANCH,
@@ -38,7 +38,7 @@ import {
   SessionPolicy,
   type SessionPolicyPatch,
 } from "@henosis/protocol";
-import type { MemoryAccess, Model, ToolRegistry, WorkspaceGuard } from "@henosis/runner";
+import type { Firewall, MemoryAccess, Model, ToolRegistry, WorkspaceGuard } from "@henosis/runner";
 import { SessionHost } from "./host.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
@@ -88,6 +88,8 @@ export interface ProjectHostOptions {
   log?: (line: string) => void;
   /** The organisation's shared memory (one store per org, shared across its projects). */
   memory?: MemoryStore | undefined;
+  /** The workspace's firewall and guard setting (network.ts); without one nothing outside is reachable. */
+  firewall?: Firewall | undefined;
 }
 
 export class ProjectHost {
@@ -165,6 +167,7 @@ export class ProjectHost {
       tools: this.opts.tools,
       guard: this.guardFor(sessionId),
       memory: this.memoryFor(sessionId),
+      firewall: this.opts.firewall,
       onBriefed: (actorId: string, atSeq: number, markdown: string) => {
         if (this.project.state().sessions[sessionId])
           this.project.briefed(sessionId, actorId, "handoff", atSeq, markdown);
@@ -448,14 +451,28 @@ export class ProjectHost {
           : `remembered ${r.entry.id}${r.superseded.length ? ` (supersedes ${r.superseded.join(", ")})` : ""} as ${attribution().userName ?? attribution().userId}`;
       },
       recall: (query) => {
-        const hits = store.recall(scope, query);
+        // A person's private entries answer only in that person's own sessions.
+        const owner = attribution().userId;
+        const hits = store
+          .recall(scope, query, 50)
+          .filter((e) => !isPrivateEntry(e) || e.attribution.userId === owner)
+          .slice(0, 10);
         if (!hits.length) return `nothing in team memory matches "${query}"`;
-        return hits
+        const output = hits
           .map(
             (e) =>
-              `- ${e.key ? `[${e.key}] ` : ""}${e.content.split("\n")[0]} (${e.attribution.userName ?? e.attribution.userId}${e.attribution.sessionId ? `, session ${e.attribution.sessionId}` : ""}${e.attribution.commitSha ? `, commit ${e.attribution.commitSha.slice(0, 7)}` : ""})`,
+              `- ${e.key ? `[${e.key}] ` : ""}${e.content.split("\n")[0]} (${e.attribution.userName ?? e.attribution.userId}${isPrivateEntry(e) ? ", private" : ""}${e.attribution.sessionId ? `, session ${e.attribution.sessionId}` : ""}${e.attribution.commitSha ? `, commit ${e.attribution.commitSha.slice(0, 7)}` : ""})`,
           )
           .join("\n");
+        // The guard is told whose private data the answer holds (runner/guard.ts).
+        const sources = [
+          ...new Set(
+            hits
+              .filter(isPrivateEntry)
+              .map((e) => `${e.attribution.userName ?? e.attribution.userId}'s private memory`),
+          ),
+        ];
+        return sources.length ? { output, private: sources } : output;
       },
       context: () => store.contextFor(scope, sessionId),
     };

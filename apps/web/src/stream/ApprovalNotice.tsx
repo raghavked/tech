@@ -27,6 +27,7 @@ import { isTyping } from "../shortcuts.js";
 import { Avatar, ICONS, Icon, ratingLevel } from "../ui.js";
 import { describeCall } from "./blocks.js";
 import { arrivalOf, clockText, FRESH_MS, isFresh } from "./clock.js";
+import { GuardReason } from "./Egress.js";
 import { Dial, type DialGate, MiniDial } from "./RatingDial.js";
 import { landedAt, Seal } from "./Seal.js";
 
@@ -148,6 +149,7 @@ function ApprovalNoticeRow({
         {"; "}
         {copy.approval.needs(describeRule(rule))}.
       </div>
+      {a.guard && <GuardReason guard={a.guard} />}
       {gate ? (
         <>
           <div className="gate-face">

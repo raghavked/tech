@@ -2916,4 +2916,125 @@ export const copy = {
     agentRule:
       "Same manners, same gate. It plans first and waits for ratings; irreversible steps wait at the release gate. Its owner answers for it; it never votes.",
   },
+
+  /**
+   * The workspace firewall and the guard (docs/21_network_and_guard.md): Settings, Workspace,
+   * Network; a refused step in the stream; the guard's reason on an approval; the hosts a
+   * session reached, in Details.
+   */
+  network: {
+    title: "Network",
+    pill: { allowlist: "Allowed hosts only", open: "Any public host" },
+    intro: (strict: boolean) =>
+      strict
+        ? "What this workspace's agents can reach on the web. Nothing is reachable until a host is on the list."
+        : "What the organisation's agents can reach on the web.",
+    reading: "Reading the network settings",
+    loadError: "The network settings could not be read.",
+    retry: "Try again",
+    memberLine: "An admin of the workspace sets this.",
+    inherited:
+      "This is what the server was started with. A change here becomes the organisation's own setting.",
+    modeLabel: "Reach",
+    mode: { allowlist: "Allowed hosts only", open: "Any public host" },
+    modeLine: {
+      allowlist: "Agents reach the hosts on the list and nothing else.",
+      open: "Agents reach any public host on ports 80 and 443.",
+    },
+    openAsk: "Let agents reach any public host?",
+    openAskLine:
+      "An agent that was tricked could then send what it has read to a site nobody chose. The guard still holds outbound writes for a person.",
+    openYes: "Open it",
+    cancel: "Cancel",
+    hostsTitle: "Allowed hosts",
+    hostsEmpty: "No host is allowed yet. Agents cannot read the web.",
+    hostsEmptyOpen: "No host is named.",
+    addLabel: "Allow a host",
+    addHint: "example.com or *.example.com",
+    addEmpty: "Type a host, like example.com.",
+    add: "Allow",
+    adding: "Allowing",
+    allowed: (host: string) => `${host} is allowed.`,
+    remove: "Remove",
+    removeLabel: (host: string) => `Remove ${host}`,
+    removed: (host: string) => `${host} is off the list.`,
+    forms:
+      "*.example.com allows every subdomain, not example.com itself. A port other than 80 and 443 is named with the host: example.com:8443.",
+    never: (strict: boolean) =>
+      strict
+        ? "Always refused, whatever the list says: loopback, private, link-local, carrier NAT and cloud metadata addresses, a redirect to one included."
+        : "Cloud metadata addresses are always refused. An address inside your own network is reachable only when its host is named here.",
+    guardLabel: "Guard",
+    guard: { rules: "Rules", model: "Rules and model screen" },
+    guardLine: {
+      rules:
+        "Once an agent has read private data or a web page, whatever it sends out waits for a person.",
+      model:
+        "The same rules, and before each outbound write the workspace's model is asked whether it follows from what people asked. It can hold a call. It cannot release one.",
+    },
+    screenMissing:
+      "The screen runs on the workspace's own model key. Until one is connected, every outbound write waits for a person.",
+    refusedTitle: "Refused attempts",
+    refusedEmpty: "Nothing was refused.",
+    /** "Bo's agent · Pricing notes · 6 min ago" */
+    refusedBy: (who: string | null) => (who ? `${who}'s agent` : "An agent"),
+    times: (n: number) => `${n} times`,
+    allow: "Allow",
+    allowLabel: (host: string) => `Allow ${host}`,
+    dismiss: "Dismiss",
+    dismissLabel: (host: string) => `Dismiss ${host}`,
+    neverReachable: "never reachable",
+    askedBy: (who: string) => `${who} asked for it`,
+    saved: { allowlist: "Agents reach allowed hosts only.", open: "Agents reach any public host." },
+    guardSaved: { rules: "The guard runs its rules.", model: "The guard also asks the model." },
+
+    /** A refused step in the stream. */
+    notice: {
+      label: "Network refusal",
+      kicker: "Network",
+      guardKicker: "Guard",
+      ask: (host: string) => `Ask an admin to allow ${host}`,
+      asking: "Asking",
+      asked: (workspace: string) => `Asked. ${workspace}'s admins have a notification.`,
+      askedNobody:
+        "Nobody is an admin here. Whoever runs the server allows hosts when starting it.",
+      allow: (host: string) => `Allow ${host}`,
+      allowedNow: (host: string) =>
+        `${host} is allowed now. Say what you want again and the agent tries once more.`,
+    },
+    /** The guard's reason on an approval. */
+    held: {
+      label: "Why the guard held this",
+      kicker: { rules: "Held by the guard", model: "Held by the model screen" },
+      screen: "Model screen",
+    },
+    /** Details: what the session reached. */
+    drawer: {
+      title: "Network",
+      none: "nothing reached",
+      reached: (n: number) => `${n} host${n === 1 ? "" : "s"} reached`,
+      empty: "This session has reached nothing outside.",
+      refused: (n: number) => `${n} refused`,
+      read: "The agent has read web content here. What it sends out waits for a person.",
+      private: (sources: string) =>
+        `The agent has read ${sources}. What it sends out waits for a person.`,
+    },
+    /** The step lines of the web tools. */
+    steps: {
+      fetch: (target: string) => ({
+        ask: `read ${target}`,
+        doing: `Reading ${target}`,
+        done: `Read ${target}`,
+        tried: `Read ${target}`,
+      }),
+      send: (target: string) => ({
+        ask: `send data to ${target}`,
+        doing: `Sending to ${target}`,
+        done: `Sent to ${target}`,
+        tried: `Send to ${target}`,
+      }),
+      fetched: "read",
+      sent: "sent",
+    },
+  },
 } as const;

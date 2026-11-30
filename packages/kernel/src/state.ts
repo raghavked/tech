@@ -5,6 +5,7 @@
  */
 import type {
   Actor,
+  EgressRefusalCode,
   Role,
   SessionEvent,
   SessionPolicy,
@@ -137,7 +138,30 @@ export interface SessionState {
   fleetContentions: Record<string, FleetContentionMirror>;
   /** Tokens used on this branch so far (inherited history included), per `agent.model.completed`. */
   usage: Usage;
+  /**
+   * The guard's taint on this branch (docs/21_network_and_guard.md): the private sources and
+   * the untrusted ones (web pages) its tool results declared, with the turn each was first
+   * read in. It never clears: what was read can sit in a file or a summary for good.
+   */
+  taint: { private: TaintSource[]; untrusted: TaintSource[] };
+  /** The workspace firewall on this branch: hosts reached, and the calls it refused. */
+  egress: { reached: string[]; refused: EgressRefusal[] };
   status: SessionStatus;
+}
+
+export interface TaintSource {
+  label: string;
+  turn: number;
+  seq: number;
+}
+
+export interface EgressRefusal {
+  callId: string;
+  host: string;
+  code: EgressRefusalCode;
+  reason: string;
+  turn: number;
+  seq: number;
 }
 
 export function initialState(branch: string = MAIN_BRANCH): SessionState {
@@ -180,6 +204,8 @@ export function initialState(branch: string = MAIN_BRANCH): SessionState {
     blockedWrites: [],
     fleetContentions: {},
     usage: { ...ZERO_USAGE },
+    taint: { private: [], untrusted: [] },
+    egress: { reached: [], refused: [] },
     status: "idle",
   };
 }
@@ -351,6 +377,10 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
 
     case "agent.tool.completed": {
       s.currentTurn?.toolResults.push(e.payload.result);
+      for (const kind of ["private", "untrusted"] as const)
+        for (const label of e.payload.result[kind] ?? [])
+          if (!s.taint[kind].some((t) => t.label === label))
+            s.taint[kind].push({ label, turn: s.turn, seq: e.seq });
       break;
     }
 
@@ -381,6 +411,7 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
         turn: s.turn,
         planId,
         stepIndex,
+        ...(e.payload.guard ? { guard: e.payload.guard } : {}),
       };
       break;
     }
@@ -588,6 +619,16 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
 
     case "workspace.blocked":
       s.blockedWrites.push({ ...e.payload, seq: e.seq });
+      break;
+
+    case "egress.refused":
+      s.egress.refused.push({ ...e.payload, turn: s.turn, seq: e.seq });
+      // The log keeps every refusal; the state keeps the recent ones.
+      if (s.egress.refused.length > 50) s.egress.refused.splice(0, s.egress.refused.length - 50);
+      break;
+
+    case "egress.reached":
+      if (!s.egress.reached.includes(e.payload.host)) s.egress.reached.push(e.payload.host);
       break;
 
     case "fleet.contention.mirrored":

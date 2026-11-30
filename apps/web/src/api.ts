@@ -349,7 +349,7 @@ async function putJson<T>(url: string, body: unknown, token?: string): Promise<T
 }
 
 /** A write (POST, PUT, DELETE) that answers JSON; the server's `error` sentence is the thrown message. */
-async function sendJson<T>(
+export async function sendJson<T>(
   method: "POST" | "PUT" | "DELETE",
   url: string,
   body?: unknown,

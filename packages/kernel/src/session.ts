@@ -6,7 +6,9 @@
 import type {
   Actor,
   DirectiveInput,
+  EgressRefusalCode,
   EventBody,
+  GuardNote,
   RiskClass,
   Role,
   SessionEvent,
@@ -543,8 +545,17 @@ export class Session {
     });
   }
 
-  /** Returns the approval id if the call needs approval, else null. */
-  requestApproval(branch: string, agentId: string, call: ToolCall): string | null {
+  /**
+   * Returns the approval id if the call needs approval, else null. With `guard` (the guard held
+   * the call, runner/guard.ts) the notice carries the guard's reason; the caller has already
+   * set the call's risk to a class that asks (`guardedRisk`).
+   */
+  requestApproval(
+    branch: string,
+    agentId: string,
+    call: ToolCall,
+    guard?: GuardNote,
+  ): string | null {
     const s = this.state(branch);
     if (!requiresApproval(s.policy.approvals, call.risk)) return null;
     const approvalId = shortId("apr", branch, s.seq + 1, call);
@@ -556,9 +567,38 @@ export class Session {
         approvalId,
         call,
         ...(step ? { planId: step.planId, stepIndex: step.index } : {}),
+        ...(guard ? { guard } : {}),
       },
     });
     return approvalId;
+  }
+
+  // ---- the workspace firewall (written by the runner for the agent's tools) -------------
+
+  /** The firewall refused an outbound call of a tool; the stream words the step as refused. */
+  recordEgressRefused(
+    branch: string,
+    agentId: string,
+    refusal: { callId: string; host: string; code: EgressRefusalCode; reason: string },
+  ): SessionEvent {
+    return this.emit(branch, agentId, {
+      kind: "egress.refused",
+      payload: {
+        callId: refusal.callId,
+        host: refusal.host.slice(0, 260),
+        code: refusal.code,
+        reason: refusal.reason.slice(0, 400),
+      },
+    });
+  }
+
+  /** A tool reached a host; recorded once per branch. Null when the branch already has it. */
+  recordEgressReached(branch: string, agentId: string, host: string): SessionEvent | null {
+    if (this.state(branch).egress.reached.includes(host)) return null;
+    return this.emit(branch, agentId, {
+      kind: "egress.reached",
+      payload: { host: host.slice(0, 260) },
+    });
   }
 
   // ---- fleet-facing (written by a project host, never by a participant) ---------------

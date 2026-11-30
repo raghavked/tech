@@ -43,6 +43,8 @@ import {
 } from "@henosis/protocol";
 import {
   checkClaudeKey,
+  type EgressOptions,
+  type EgressPolicy,
   type KeyCheck,
   listClaudeModels,
   type Model,
@@ -71,6 +73,8 @@ import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./
 import { KeyVault } from "./keys.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
 import { ModelFactory, offlineFromEnv } from "./models.js";
+import { WorkspaceNetwork } from "./network.js";
+import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
@@ -139,6 +143,19 @@ export interface ServerOptions {
   buildKeyed?: ((apiKey: string, modelId: string) => Model) | undefined;
   checkKey?: ((key: string, model?: string) => Promise<KeyCheck>) | undefined;
   listModels?: ((key: string) => Promise<{ id: string; name: string }[]>) | undefined;
+  /**
+   * The workspace firewall (network.ts). `defaults` is the policy of an organisation that has
+   * set none, on a one-organisation server (`henosis serve --allow`, `--egress open`); a
+   * server of workspaces always starts a workspace with an empty allowed list. `resolve` and
+   * `dial` are the gate's test seams.
+   */
+  egress?:
+    | {
+        defaults?: EgressPolicy | undefined;
+        resolve?: EgressOptions["resolve"];
+        dial?: EgressOptions["dial"];
+      }
+    | undefined;
 }
 
 /** How `attach` mounts the server on an http server it did not create (docs/20_hosting.md). */
@@ -270,6 +287,8 @@ export class HenosisServer {
   readonly models: ModelFactory;
   /** The tools an agent may call here: every one given, less those a server of workspaces must not run. */
   readonly tools: ToolRegistry;
+  /** Each workspace's network policy and the gate its agents' tools go through (network.ts). */
+  readonly network: WorkspaceNetwork;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
   private readonly pendingReplies = new Map<string, PendingReply[]>();
@@ -309,6 +328,15 @@ export class HenosisServer {
     // process here (the shell) would run with this process's files and environment, which hold
     // every workspace's logs and the secret their keys are sealed with.
     this.tools = this.orgs.strict ? opts.tools.withoutHostTools() : opts.tools;
+    this.network = new WorkspaceNetwork({
+      store: this.store,
+      strict: () => this.orgs.strict,
+      nameOf: (orgId) => this.orgs.orgs.orgs.find((o) => o.id === orgId)?.name ?? orgId,
+      defaults: opts.egress?.defaults,
+      screenModel: (orgId) => this.screenModel(orgId),
+      resolve: opts.egress?.resolve,
+      dial: opts.egress?.dial,
+    });
     // supabase mode on a one-org server: a verified stranger is placed by the auto-join rules
     // (orgs.ts). On a server of workspaces nobody is placed: people make or join a workspace.
     this.orgs.autoJoin =
@@ -335,6 +363,19 @@ export class HenosisServer {
       // Whether workspaces can connect their own model key here (the vault has a secret).
       keys: this.vault.configured,
     };
+  }
+
+  /**
+   * The model the guard's screen asks for a workspace (runner/guard.ts): the workspace's own
+   * key, or on a one-organisation server the model its owner started it with. Never the
+   * scripted stand-in and, on a server of workspaces, never anyone's key but the workspace's:
+   * null then, and the screen asks a person instead.
+   */
+  private screenModel(orgId: string): Model | null {
+    const source = this.models.source(orgId);
+    if (source === "workspace" || (source === "server" && !this.orgs.strict))
+      return this.models.sessionModel(orgId);
+    return null;
   }
 
   /**
@@ -413,6 +454,8 @@ export class HenosisServer {
       tools: this.tools,
       sessionPolicy: this.opts.defaultPolicy ?? DEFAULT_POLICY,
       memory: this.memory(ref.orgId),
+      // The workspace's firewall: every outbound call of its agents' tools goes through it.
+      firewall: this.network.firewall(ref.orgId),
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
@@ -456,6 +499,21 @@ export class HenosisServer {
         });
         if (e.kind === "agent.model.completed" && e.payload.usage)
           this.usageDays.record(st.ownerId ?? "unknown", e.payload.usage);
+        // A refused outbound call is kept for the workspace's admins (Settings, Network).
+        if (e.kind === "egress.refused")
+          this.network.noteRefused(
+            ref.orgId,
+            {
+              projectId,
+              sessionId,
+              sessionTitle: st.title || sessionId,
+              who: st.ownerId,
+              whoName: st.ownerId
+                ? (this.orgs.user(st.ownerId)?.name ?? this.names.get(st.ownerId) ?? null)
+                : null,
+            },
+            e.payload,
+          );
         if (e.kind === "participant.joined" && e.payload.actor.kind === "human")
           this.names.set(e.payload.actor.id, e.payload.actor.name);
         this.answerMentions(sessionId, e);
@@ -1381,6 +1439,34 @@ export class HenosisServer {
           tenancy: this.orgs.tenancy,
         });
       }
+      // A workspace's network policy, its refused attempts and the requests to allow a host (networkApi.ts).
+      if (
+        handleNetworkApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            network: this.network,
+            notify: (userId, input) => void this.notifier.notify(userId, input),
+            settle: (tags) => this.notifier.settle(tags),
+            screenAvailable: (orgId) => this.screenModel(orgId) !== null,
+            sessionOf: (sessionId) => {
+              const projectId = this.sessionHome(sessionId);
+              const ref = projectId ? this.orgs.project(projectId) : null;
+              if (!projectId || !ref) return null;
+              const title = this.projects.get(projectId)?.state().sessions[sessionId]?.title;
+              return { orgId: ref.orgId, projectId, title: title || sessionId };
+            },
+            nameOf: (id) => this.names.get(id) ?? null,
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
       // Workspaces, members, invitations and the model key a workspace brings (workspaceApi.ts).
       if (
         handleWorkspaceApi(
@@ -1679,7 +1765,10 @@ export class HenosisServer {
                   parsed.reason ?? "",
                 );
               }
-              return json(200, memoryFeed(store.state(), memoryQueryOf(url.searchParams)));
+              return json(
+                200,
+                memoryFeed(store.state(), memoryQueryOf(url.searchParams), Date.now(), user.id),
+              );
             } catch (err) {
               return json(400, { error: err instanceof Error ? err.message : String(err) });
             }
@@ -1699,8 +1788,17 @@ export class HenosisServer {
             context: store.contextFor(scope, url.searchParams.get("user") ?? "api"),
           });
         }
-        // memory-browser: optional ?level|team|project|status|q filters (memoryQuery.ts).
-        return json(200, memoryFeed(store.state(), memoryQueryOf(url.searchParams)));
+        // memory-browser: optional ?level|team|project|status|q filters (memoryQuery.ts). A
+        // person's private entries are answered to that person only.
+        return json(
+          200,
+          memoryFeed(
+            store.state(),
+            memoryQueryOf(url.searchParams),
+            Date.now(),
+            url.searchParams.get("user"),
+          ),
+        );
       }
       // The council (docs/19_council.md): one council with what its session says of the vote.
       const cc = url.pathname.match(/^\/api\/chat\/([^/]+)\/councils(?:\/([^/]+))?$/);

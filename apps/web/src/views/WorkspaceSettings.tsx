@@ -17,6 +17,7 @@ import type { Identity } from "../identity.js";
 import { paths } from "../router.js";
 import { copyText, ICONS, Icon, Loader, toast } from "../ui.js";
 import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from "../workspaces.js";
+import { NetworkCard } from "./NetworkCard.js";
 import { useAuthInfo } from "./SignIn.js";
 
 const c = copy.workspace;
@@ -123,6 +124,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
         <NameRow workspace={workspace} identity={identity} admin={admin} />
       </div>
       <ModelKey workspace={workspace} identity={identity} />
+      <NetworkCard workspace={workspace} identity={identity} />
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
       {workspace.role && <Projects workspace={workspace} identity={identity} admin={admin} />}
     </section>
