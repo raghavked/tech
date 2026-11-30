@@ -1,0 +1,375 @@
+/**
+ * Governance over HTTP (docs/26_governance.md): the audit trail, spend limits, the workspace
+ * export and retention, all of one workspace.
+ *
+ *   GET  /api/governance/:org                    what the caller may do here
+ *   GET  /api/governance/:org/audit              a page of the trail (filters, `limit`, `offset`)
+ *   GET  /api/governance/:org/audit.csv          the whole query as CSV
+ *   GET  /api/governance/:org/audit.json         the whole query as JSON
+ *   GET  /api/governance/:org/verify?session=    recompute one session's hash chain
+ *   GET  /api/governance/:org/verify?all=1       the same for every session in the query
+ *   GET  /api/governance/:org/spend              the limits and this period's use
+ *   PUT  /api/governance/:org/spend              set the limits (admin)
+ *   GET  /api/governance/:org/retention          the retention setting and the next sweep
+ *   PUT  /api/governance/:org/retention { days } set it (admin)
+ *   GET  /api/governance/:org/export.zip         everything the workspace created (admin)
+ *   POST /api/governance/:org/sessions/:id/delete { confirm }   delete one session now (admin)
+ *
+ * Filters of the trail: `from`, `to` (ISO or ms), `person`, `agent` (a kind of run or an
+ * agent's name), `project`, `session`, `action`, `dest`, `changed=1`.
+ *
+ * Who reads the trail: a workspace admin reads the workspace; a lead reads the projects they
+ * lead; nobody else (403). Outside the workspace every route is 404, so a workspace's
+ * existence is not disclosed. The export and every change are the admins'. A person reads
+ * their own spend against their own limit, and the retention setting, as a member.
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  AUDIT_ACTIONS,
+  AUDIT_CSV_COLUMNS,
+  AUDIT_KINDS,
+  type AuditRow,
+  auditCsvLine,
+  auditQueryOf,
+} from "./audit.js";
+import type { Auth, Principal } from "./auth.js";
+import { type Governance, GovernanceError, SpendLimitError } from "./governance.js";
+import { bearerOf, RequestError, readJson } from "./http.js";
+import type { OrgRegistry } from "./orgs.js";
+import type { HenosisServer } from "./server.js";
+import { writeWorkspaceArchive } from "./workspaceExport.js";
+import { ZipWriter } from "./zip.js";
+
+export const GOVERNANCE_PATH =
+  /^\/api\/governance\/([^/]+)(?:\/(audit|audit\.csv|audit\.json|verify|spend|retention|export\.zip|sessions)(?:\/([^/]+)\/(delete))?)?$/;
+
+export interface AuditApiContext {
+  orgs: OrgRegistry;
+  auth: Auth;
+  governance: Governance;
+  /** The server, for the workspace export (workspaceExport.ts reads its stores). */
+  server: HenosisServer;
+  root: string;
+  /** Whether a person leads a project: an org admin, a team lead or manager, a project lead. */
+  leadsProject: (userId: string, projectId: string) => boolean;
+  nameOf: (userId: string) => string;
+  /** Read the shared documents again right before a change is written (workspaceApi.ts). */
+  fresh?: (() => Promise<void>) | undefined;
+  log?: ((line: string) => void) | undefined;
+}
+
+type Json = (code: number, body: unknown) => boolean;
+
+const NO_WORKSPACE = "That workspace does not exist.";
+const STATUS = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 } as const;
+export const AUDIT_PAGE = 50;
+export const AUDIT_PAGE_MAX = 200;
+
+/** What a person may read of a workspace's trail: all of it, the projects they lead, or nothing. */
+export function auditStanding(
+  ctx: Pick<AuditApiContext, "orgs" | "leadsProject">,
+  userId: string,
+  orgId: string,
+): "admin" | "lead" | null {
+  const org = ctx.orgs.orgs.orgs.find((o) => o.id === orgId);
+  if (!org || !ctx.orgs.canSee(userId, orgId)) return null;
+  if (ctx.orgs.isOrgAdmin(userId, orgId)) return "admin";
+  // A one-organisation server nobody gave a users.json: whoever runs it is its admin, as the
+  // first person in owns a session there.
+  if (!ctx.orgs.strict && ctx.orgs.users.size === 0) return "admin";
+  const leads = org.teams.some((t) => t.projects.some((p) => ctx.leadsProject(userId, p.id)));
+  return leads ? "lead" : null;
+}
+
+const download = (name: string, type: string) => ({
+  "content-type": type,
+  "content-disposition": `attachment; filename="${name}"`,
+  "cache-control": "no-store",
+  "access-control-allow-origin": "*",
+});
+
+/** Write a chunk and wait for the socket when it is full; a reader who left ends the work. */
+async function send(res: ServerResponse, chunk: Buffer | string): Promise<void> {
+  if (res.destroyed || res.writableEnded) throw new Error("the reader went away");
+  if (res.write(chunk)) return;
+  await new Promise<void>((resolve, reject) => {
+    const done = () => {
+      res.off("drain", done);
+      res.off("close", gone);
+      resolve();
+    };
+    const gone = () => {
+      res.off("drain", done);
+      reject(new Error("the reader went away"));
+    };
+    res.once("drain", done);
+    res.once("close", gone);
+  });
+}
+
+/** Handle the governance routes; false when the URL is not one of them. */
+export function handleAuditApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  who: Principal | null,
+  ctx: AuditApiContext,
+  json: Json,
+): boolean {
+  const m = url.pathname.match(GOVERNANCE_PATH);
+  if (!m) return false;
+  const method = req.method ?? "GET";
+  const userId = who?.userId ?? url.searchParams.get("user");
+  if (!userId) return json(401, { error: "unauthorized: sign in first" });
+  // A one-org server in dev mode: where its owner set a shared token, every route here asks for it.
+  if (!ctx.auth.acceptsSharedToken(bearerOf(req, url))) return json(401, { error: "unauthorized" });
+  const orgId = decodeURIComponent(m[1] as string);
+  const part = m[2] ?? null;
+  const item = m[3] ? decodeURIComponent(m[3]) : null;
+  const exists = () => ctx.orgs.orgs.orgs.some((o) => o.id === orgId);
+  // Outside the workspace it does not exist, as far as the answer says.
+  if (!exists() || !ctx.orgs.canSee(userId, orgId)) return json(404, { error: NO_WORKSPACE });
+  const g = ctx.governance;
+  const standing = () => auditStanding(ctx, userId, orgId);
+  const fail = (err: unknown): boolean => {
+    if (res.headersSent) {
+      // A download that fails part way is cut off, never ended as if it were whole.
+      res.destroy();
+      return true;
+    }
+    if (err instanceof GovernanceError) return json(STATUS[err.code], { error: err.message });
+    if (err instanceof SpendLimitError) return json(429, { error: err.message });
+    if (err instanceof RequestError) return json(err.status, { error: err.message });
+    return json(500, { error: err instanceof Error ? err.message : String(err) });
+  };
+  const run = (work: () => Promise<boolean> | boolean): boolean => {
+    try {
+      const out = work();
+      if (out instanceof Promise) void out.catch(fail);
+      return true;
+    } catch (err) {
+      return fail(err);
+    }
+  };
+  const needAdmin = (what: string) => {
+    if (standing() !== "admin")
+      throw new GovernanceError("forbidden", `Only an admin of the workspace can ${what}.`);
+  };
+  /** The body, then the documents as they are now, then the caller's standing again. */
+  const bodyAsAdmin = async (what: string): Promise<Record<string, unknown>> => {
+    needAdmin(what);
+    const body = await readJson(req);
+    await ctx.fresh?.();
+    if (who?.verified) ctx.orgs.resolve(who);
+    if (!exists() || !ctx.orgs.canSee(userId, orgId))
+      throw new GovernanceError("not_found", NO_WORKSPACE);
+    needAdmin(what);
+    return body;
+  };
+  const reader = () => {
+    const s = standing();
+    if (!s)
+      throw new GovernanceError(
+        "forbidden",
+        "The audit trail is read by the workspace's admins, and by leads for their own projects.",
+      );
+    return {
+      userId,
+      admin: s === "admin",
+      leads: (projectId: string) => ctx.leadsProject(userId, projectId),
+    };
+  };
+
+  return run(async () => {
+    if (!part) {
+      if (method !== "GET") return json(405, { error: "GET" });
+      const s = standing();
+      return json(200, { standing: s, canAudit: s !== null, canManage: s === "admin" });
+    }
+
+    if (part === "audit" || part === "audit.csv" || part === "audit.json") {
+      if (method !== "GET") return json(405, { error: "GET" });
+      const r = reader();
+      const rows = g.query(orgId, r, auditQueryOf(url.searchParams));
+      if (part === "audit.csv") {
+        res.writeHead(200, download(`audit-${orgId}.csv`, "text/csv; charset=utf-8"));
+        await send(res, `${AUDIT_CSV_COLUMNS.join(",")}\r\n`);
+        for (let i = 0; i < rows.length; i += 500)
+          await send(
+            res,
+            `${rows
+              .slice(i, i + 500)
+              .map(auditCsvLine)
+              .join("\r\n")}\r\n`,
+          );
+        res.end();
+        return true;
+      }
+      if (part === "audit.json") {
+        res.writeHead(200, download(`audit-${orgId}.json`, "application/json; charset=utf-8"));
+        await send(res, '{"rows":[');
+        for (let i = 0; i < rows.length; i += 500)
+          await send(
+            res,
+            (i ? "," : "") +
+              rows
+                .slice(i, i + 500)
+                .map((row) => JSON.stringify(row))
+                .join(","),
+          );
+        res.end("]}\n");
+        return true;
+      }
+      const num = (k: string, fallback: number, max: number) => {
+        const raw = url.searchParams.get(k);
+        const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+        return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+      };
+      const limit = Math.max(1, num("limit", AUDIT_PAGE, AUDIT_PAGE_MAX));
+      const offset = num("offset", 0, Number.MAX_SAFE_INTEGER);
+      const page = rows.slice(offset, offset + limit);
+      // What the filters offer: the people, agents and projects of the rows this reader may read.
+      const all = g.query(orgId, r);
+      const people = new Map<string, string>();
+      const projects = new Set<string>();
+      for (const row of all) {
+        for (const p of row.askedBy) people.set(p.id, p.name);
+        if (row.projectId) projects.add(row.projectId);
+      }
+      return json(200, {
+        rows: page,
+        total: rows.length,
+        offset,
+        next: offset + limit < rows.length ? offset + limit : null,
+        standing: r.admin ? "admin" : "lead",
+        facets: {
+          people: [...people]
+            .map(([id, name]) => ({ id, name }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+          projects: [...projects].sort().map((id) => ({
+            id,
+            name: ctx.orgs.project(id)?.name ?? id,
+          })),
+          kinds: AUDIT_KINDS,
+          actions: AUDIT_ACTIONS,
+        },
+      });
+    }
+
+    if (part === "verify") {
+      if (method !== "GET") return json(405, { error: "GET" });
+      const r = reader();
+      const one = url.searchParams.get("session");
+      const single = Boolean(one) && url.searchParams.get("all") !== "1";
+      // One session is checked whatever the filters say; "all" checks the sessions of the query.
+      const rows = g.query(orgId, r, single ? {} : auditQueryOf(url.searchParams));
+      const allowed = new Set<string>();
+      for (const row of rows) if (row.sessionId && !row.deleted) allowed.add(row.sessionId);
+      if (one && single) {
+        const result = allowed.has(one) ? g.verify(orgId, one) : null;
+        if (!result) return json(404, { error: "That session does not exist." });
+        return json(200, { result });
+      }
+      const results = [...allowed].sort().flatMap((id) => {
+        const v = g.verify(orgId, id);
+        return v ? [v] : [];
+      });
+      return json(200, {
+        checked: results.length,
+        intact: results.filter((v) => v.ok).length,
+        events: results.reduce((n, v) => n + v.events, 0),
+        broken: results.filter((v) => !v.ok),
+      });
+    }
+
+    if (part === "spend") {
+      if (method === "PUT") {
+        const body = await bodyAsAdmin("set spend limits");
+        g.setSpend(orgId, body);
+        g.record(orgId, {
+          kind: "policy",
+          askedBy: [{ id: userId, name: ctx.nameOf(userId) }],
+          outcome: "spend limits set",
+          note: "Spend limits changed",
+        });
+        ctx.log?.(`spend: ${userId} set the limits of ${orgId}`);
+      } else if (method !== "GET") return json(405, { error: "GET or PUT" });
+      return json(200, { spend: g.spendView(orgId, userId, standing() === "admin") });
+    }
+
+    if (part === "retention") {
+      if (method === "PUT") {
+        const body = await bodyAsAdmin("set retention");
+        const before = g.retention(orgId).days;
+        const next = g.setRetention(orgId, body);
+        if (before !== next.days)
+          g.record(orgId, {
+            kind: "policy",
+            askedBy: [{ id: userId, name: ctx.nameOf(userId) }],
+            outcome: "retention set",
+            note:
+              next.days === null
+                ? "Retention turned off: sessions are kept"
+                : `Retention set: sessions are deleted ${next.days} days after their last event`,
+          });
+        ctx.log?.(`retention: ${userId} set ${orgId} to ${next.days ?? "keep everything"}`);
+      } else if (method !== "GET") return json(405, { error: "GET or PUT" });
+      return json(200, { retention: g.retentionView(orgId, standing() === "admin") });
+    }
+
+    if (part === "export.zip") {
+      if (method !== "GET") return json(405, { error: "GET" });
+      needAdmin("export the workspace");
+      const at = g.now();
+      res.writeHead(
+        200,
+        download(
+          `henosis-${orgId}-${new Date(at).toISOString().slice(0, 10)}.zip`,
+          "application/zip",
+        ),
+      );
+      const zip = new ZipWriter((chunk) => send(res, chunk));
+      const summary = await writeWorkspaceArchive(zip, {
+        server: ctx.server,
+        governance: g,
+        root: ctx.root,
+        orgId,
+        userId,
+        userName: ctx.nameOf(userId),
+        at,
+      });
+      await zip.end();
+      res.end();
+      // The export is itself in the trail.
+      g.record(orgId, {
+        kind: "export",
+        at,
+        askedBy: [{ id: userId, name: ctx.nameOf(userId) }],
+        outcome: "exported",
+        note: `Exported the workspace: ${summary.sessions} sessions${
+          summary.withheld ? `, ${summary.withheld} private left out` : ""
+        }`,
+      });
+      ctx.log?.(`export: ${userId} exported workspace ${orgId} (${summary.entries} entries)`);
+      return true;
+    }
+
+    // part === "sessions": POST /sessions/:id/delete
+    if (method !== "POST" || !item || m[4] !== "delete")
+      return json(405, { error: "POST /sessions/:id/delete" });
+    const body = await bodyAsAdmin("delete a session");
+    if (body.confirm !== item)
+      throw new GovernanceError("invalid", "Type the session's id to delete it.");
+    g.deleteSession(orgId, item, { by: userId, reason: "admin" });
+    return json(200, { deleted: item });
+  });
+}
+
+/** The rows of a page as the web reads them. */
+export interface AuditPage {
+  rows: AuditRow[];
+  total: number;
+  offset: number;
+  next: number | null;
+  standing: "admin" | "lead";
+}

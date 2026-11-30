@@ -255,7 +255,7 @@ export interface DeskDeps {
   /** A search source for one workspace, cut to what the readers of the answer may read. */
   searchSource: (orgId: string, viewer: string | null, view: DeskView) => SearchSource;
   /** The workspace's own model, or null when it has no key (the answer is then assembled). */
-  model: (orgId: string) => Model | null;
+  model: (orgId: string, asker?: string) => Model | null;
   people: (orgId: string) => { id: string; name: string }[];
   nameOf: (userId: string) => string;
   /** The leads of a project (or of the workspace, with null), most senior first. */
@@ -266,6 +266,8 @@ export interface DeskDeps {
   orgIds: () => string[];
   /** What a model call of the desk cost, counted for the person who asked. */
   onUsage?: ((userId: string, usage: Usage) => void) | undefined;
+  /** Every answer the desk gave, for the audit trail (governance.ts). */
+  onAnswer?: ((orgId: string, askerId: string, answer: DeskAnswer) => void) | undefined;
   log?: ((line: string) => void) | undefined;
   now?: (() => number) | undefined;
 }
@@ -612,6 +614,18 @@ export class Desk {
     rawQuestion: string,
     origin: QuestionOrigin,
   ): Promise<DeskAnswer> {
+    const answer = await this.respond(orgId, asker, rawQuestion, origin);
+    // The audit trail records that the desk answered, for whom, and from how much of the record.
+    this.deps.onAnswer?.(orgId, asker.userId, answer);
+    return answer;
+  }
+
+  private async respond(
+    orgId: string,
+    asker: { userId: string; name: string },
+    rawQuestion: string,
+    origin: QuestionOrigin,
+  ): Promise<DeskAnswer> {
     const question = rawQuestion.replace(/\s+/g, " ").trim().slice(0, MAX_QUESTION_CHARS);
     if (!question) throw new DeskError(400, "Ask the desk a question.");
     // An answer said in a group is read by the whole group: it holds only what all of it may read.
@@ -630,7 +644,7 @@ export class Desk {
         "This is what the record says.",
         ...sources.map((s) => `${clip(s.snippet, 220)} [${s.n}]`),
       ].join("\n");
-      const model = this.deps.model(orgId);
+      const model = this.deps.model(orgId, asker.userId);
       if (model) {
         try {
           const res = await model.complete(deskRequest(question, sources));

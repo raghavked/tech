@@ -572,7 +572,7 @@ export interface SkillWatcherDeps {
    * The workspace's own model when the workspace runs on its own key, else null: a draft is
    * written by a model only on the workspace's key, and assembled from the log otherwise.
    */
-  modelFor: (orgId: string) => Model | null;
+  modelFor: (orgId: string, from?: WatchedSession) => Model | null;
   /** A draft was saved: raise it to the project's leads, once. */
   onDrafted?: ((w: WatchedSession, skill: Skill) => void) | undefined;
   /** Read the shared documents again before the library is written; absent on a store one process owns. */
@@ -654,7 +654,7 @@ export class SkillWatcher {
       let draft: { name: string; description: string; body: string } | null = null;
       let model = "";
       let tokens = 0;
-      const writer = this.deps.modelFor(w.orgId);
+      const writer = this.deps.modelFor(w.orgId, w);
       if (writer) {
         this.drafting.set(w.sessionId, (this.drafting.get(w.sessionId) ?? 0) + 1);
         try {

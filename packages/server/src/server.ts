@@ -54,6 +54,7 @@ import {
 import { type RawData, type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
+import { handleAuditApi } from "./auditApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
@@ -74,11 +75,18 @@ import {
   type GlanceVoteSource,
   UsageDays,
 } from "./glance.js";
+import { Governance } from "./governance.js";
 import type { ClientLink, SessionHost } from "./host.js";
 import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
 import { KeyVault } from "./keys.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
-import { type KeyedEndpoint, ModelFactory, offlineFromEnv } from "./models.js";
+import {
+  type KeyedEndpoint,
+  ModelFactory,
+  type ModelUse,
+  meteredModel,
+  offlineFromEnv,
+} from "./models.js";
 import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
@@ -113,6 +121,8 @@ import { handleWorkspaceApi } from "./workspaceApi.js";
 export interface ServerOptions {
   /** The store root: the file store's folder, and where blobs live in every edition. */
   root: string;
+  /** The clock of the audit trail, the spend limits' periods and retention; tests inject one. */
+  now?: (() => number) | undefined;
   /** The store every log and document is read from and flushed to; a `FileStore` on `root` when absent. */
   store?: LiveStore | undefined;
   model: Model;
@@ -251,6 +261,8 @@ export const USER_HEADER = "x-henosis-user";
 const NO_LONGER_IN = "unauthorized: you are no longer in this workspace";
 /** What a socket is told when the session it was reading was made private without it. */
 const NOW_PRIVATE = "This session is private now, and you are not on its list.";
+/** What a socket still in a session reads when the session is deleted (governance.ts). */
+const SESSION_DELETED = "This session was deleted.";
 /** The token ceiling of a council in a workspace on its own key, when the convener named none. */
 export const DEFAULT_KEYED_COUNCIL_BUDGET = 400_000;
 /** How many councils one person may have open at once in a workspace of the hosted service. */
@@ -262,7 +274,7 @@ interface Connection {
   /** Drop everything the socket holds of an organisation and say why. */
   dropOrg(orgId: string, why: string): void;
   /** A session's list changed: a socket whose person is no longer on it lets go of the session. */
-  dropSession(sessionId: string): void;
+  dropSession(sessionId: string, gone?: string): void;
 }
 
 type AnyClientMessage = ClientMessage | ProjectClientMessage | ChatClientMessage;
@@ -322,6 +334,8 @@ export class HenosisServer {
   readonly privacy: SessionPrivacy;
   /** The desk: the workspace's own agent, its questions and its follow-ups (desk.ts). */
   readonly desk: Desk;
+  /** The audit trail, spend limits and retention of every workspace (governance.ts). */
+  readonly governance: Governance;
   private deskTimer: NodeJS.Timeout | null = null;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
@@ -354,6 +368,11 @@ export class HenosisServer {
       ...(opts.buildKeyed ? { buildKeyed: opts.buildKeyed } : {}),
       ...(opts.providerBaseUrls ? { baseUrls: opts.providerBaseUrls } : {}),
       customFetch: this.customFetch,
+      // The workspace's spend limits: asked before every model call, told after (governance.ts).
+      meter: {
+        before: (...a) => this.governance.meter.before(...a),
+        after: (...a) => this.governance.meter.after(...a),
+      },
       // A store other processes write: what the provider says of a key is recorded on the
       // keys as the store holds them at that moment.
       ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
@@ -363,8 +382,25 @@ export class HenosisServer {
     this.skillWatcher = new SkillWatcher({
       registry: this.skills,
       // A draft is written by a model only on the workspace's own key; otherwise it is assembled.
-      modelFor: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
-      onDrafted: (w, skill) => this.raiseSkill(w, skill),
+      modelFor: (orgId, from) =>
+        this.models.keyed(orgId)
+          ? this.models.sessionModel(orgId, undefined, () => ({
+              purpose: "skill-draft",
+              who: from?.session.state().ownerId ?? null,
+              projectId: from?.projectId,
+              sessionId: from?.sessionId,
+            }))
+          : null,
+      onDrafted: (w, skill) => {
+        this.raiseSkill(w, skill);
+        this.governance.enrich(w.orgId, "skill-draft", w.session.state().ownerId ?? null, {
+          agent: "Skill writer",
+          projectId: w.projectId,
+          sessionId: w.sessionId,
+          outcome: "drafted",
+          note: `Drafted the skill ${skill.name}`,
+        });
+      },
       ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
       log: opts.log,
     });
@@ -385,7 +421,25 @@ export class HenosisServer {
       skills: (orgId) => this.skills.list(orgId),
       searchSource: (orgId, viewer, view) => this.searchSource(orgId, viewer, view),
       // The answer is written by a model only on the workspace's own key; otherwise assembled.
-      model: (orgId) => (this.models.keyed(orgId) ? this.models.sessionModel(orgId) : null),
+      model: (orgId, asker) =>
+        this.models.keyed(orgId)
+          ? this.models.sessionModel(orgId, undefined, () => ({
+              purpose: "desk",
+              who: asker ?? null,
+            }))
+          : null,
+      onAnswer: (orgId, askerId, answer) =>
+        this.governance.enrich(orgId, "desk", askerId, {
+          agent: "Desk",
+          outcome: answer.asked
+            ? "asked a person"
+            : answer.by === "model"
+              ? "answered by the model"
+              : answer.found
+                ? "answered from the record"
+                : "no answer",
+          note: `Read ${answer.sources.length} ${answer.sources.length === 1 ? "source" : "sources"} of the record`,
+        }),
       people: (orgId) => this.peopleOf(orgId),
       nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
       leadsOf: (orgId, projectId) => this.leadsOf(orgId, projectId),
@@ -397,6 +451,21 @@ export class HenosisServer {
       settle: (tags) => this.notifier.settle(tags),
       orgIds: () => this.orgs.orgs.orgs.map((o) => o.id),
       onUsage: (userId, usage) => this.usageDays.record(userId, usage),
+      log: opts.log,
+    });
+    this.governance = new Governance({
+      store: this.store,
+      root: opts.root,
+      orgs: this.orgs,
+      projects: this.projects,
+      chats: this.chats,
+      privacy: this.privacy,
+      nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+      notify: (userId, input) => {
+        if (!NOT_A_PERSON.test(userId)) this.notifier.notify(userId, input);
+      },
+      removeSession: (projectId, sessionId) => this.removeSession(projectId, sessionId),
+      now: opts.now,
       log: opts.log,
     });
     this.orgs.tenancy = opts.tenancy ?? "shared";
@@ -473,8 +542,26 @@ export class HenosisServer {
   private screenModel(orgId: string): Model | null {
     const source = this.models.source(orgId);
     if (source === "workspace" || (source === "server" && !this.orgs.strict))
-      return this.models.sessionModel(orgId);
+      return this.models.sessionModel(orgId, undefined, () => ({ purpose: "guard", who: null }));
     return null;
+  }
+
+  /**
+   * A session was deleted (governance.ts): every socket lets go of it, its host closes, the
+   * project's ledger marks it closed, and nothing that points at it stays in an inbox.
+   */
+  private removeSession(projectId: string, sessionId: string): void {
+    for (const c of this.connections) c.dropSession(sessionId, SESSION_DELETED);
+    const host =
+      this.projects.get(projectId) ??
+      (this.orgs.project(projectId) ? this.project(projectId) : null);
+    host?.closeSession(sessionId);
+    if (host?.state().sessions[sessionId]?.open) host.project.closeSession(sessionId);
+    const link = `henosis://p/${projectId}/s/${sessionId}`;
+    const orgId = this.orgs.project(projectId)?.orgId;
+    for (const p of orgId ? this.orgs.members(orgId) : [])
+      this.notifier.drop(p.id, (n) => n.link === link);
+    host?.resend();
   }
 
   // ---- private sessions and the desk -------------------------------------------------------
@@ -687,14 +774,19 @@ export class HenosisServer {
       // The workspace's own key when it connected one, else the server's model (models.ts).
       model: this.models.sessionModel(ref.orgId),
       // A session's agent runs on the workspace default unless its owner's profile says otherwise.
-      modelFor: (sessionId: string) =>
-        this.models.sessionModel(ref.orgId, () => {
-          const ownerId = this.projects
-            .get(projectId)
-            ?.hosts.get(sessionId)
-            ?.session.state().ownerId;
-          return ownerId ? this.orgs.personalAgent(ownerId) : null;
-        }),
+      modelFor: (sessionId: string) => {
+        const ownerOf = () =>
+          this.projects.get(projectId)?.hosts.get(sessionId)?.session.state().ownerId ?? null;
+        return this.models.sessionModel(
+          ref.orgId,
+          () => {
+            const ownerId = ownerOf();
+            return ownerId ? this.orgs.personalAgent(ownerId) : null;
+          },
+          // A session's tokens are its owner's, as the usage report counts them.
+          () => ({ purpose: "session", who: ownerOf(), projectId, sessionId }),
+        );
+      },
       tools: this.tools,
       sessionPolicy: this.opts.defaultPolicy ?? DEFAULT_POLICY,
       memory: this.memory(ref.orgId),
@@ -721,6 +813,8 @@ export class HenosisServer {
     });
     host.onSessionAttached((sessionId, sh) => {
       sh.session.onEvent((raw) => {
+        // The audit trail clocks every turn: a log's own clock is logical (governance.ts).
+        this.governance.onSessionEvent(ref.orgId, sessionId, raw);
         // What is told outside the session (a notification, a group, a kept search) is the
         // event as nobody in particular may read it: nothing of a personal connector.
         const e = sh.publicEvent(raw);
@@ -835,13 +929,19 @@ export class HenosisServer {
     this.chats.set(orgId, c);
     const host = c;
     host.chat.onEvent((e) => this.onChatEvent(host, e));
+    host.chat.onEvent((e) => this.governance.onChatEvent(orgId, e));
     // The council host (docs/19_council.md) runs what the chat log convenes, now and after a restart.
     const council = new CouncilHost({
       orgId,
       chat: host.chat,
       projectFor: (group) => this.projectForGroup(orgId, group),
       profile: (profileId) => this.orgs.agentProfile(profileId, orgId),
-      modelFor: (profile) => this.memberModel(orgId, profile),
+      // A member's tokens are its owner's; a shared team agent's, the convener's.
+      modelFor: (profile, member, convener) =>
+        this.memberModel(orgId, profile, () => ({
+          purpose: "council",
+          who: member.userId ?? convener ?? null,
+        })),
       personName: (userId) => this.orgs.user(userId)?.name ?? this.names.get(userId) ?? userId,
       onUsage: (userId, usage) => this.usageDays.record(userId, usage),
       log: this.opts.log,
@@ -907,10 +1007,11 @@ export class HenosisServer {
    * key when it connected one; else what the server offers (models.ts), the server's model
    * being the offline fallback.
    */
-  private memberModel(orgId: string, profile: AgentProfile | null): Model {
-    if (!profile) return this.models.sessionModel(orgId);
-    if (this.opts.modelFor && !this.models.keyed(orgId)) return this.opts.modelFor(profile);
-    return this.models.modelFor(profile, orgId);
+  private memberModel(orgId: string, profile: AgentProfile | null, use: () => ModelUse): Model {
+    if (!profile) return this.models.sessionModel(orgId, undefined, use);
+    if (this.opts.modelFor && !this.models.keyed(orgId))
+      return meteredModel(this.opts.modelFor(profile), orgId, this.models.meter, use);
+    return this.models.modelFor(profile, orgId, use);
   }
 
   /** A profile as a workspace's people read it: on its own keys, the model id it resolves to there. */
@@ -1510,6 +1611,7 @@ export class HenosisServer {
         if (changed.includes("skills")) this.skills.reload();
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
+        if (changed.includes("audit")) this.governance.reload();
       })
       .catch((err: unknown) => {
         this.opts.log?.(
@@ -1572,6 +1674,7 @@ export class HenosisServer {
       part(/^\/api\/agents\/([^/]+)$/) ??
       part(/^\/api\/memory\/([^/]+)/) ??
       part(/^\/api\/desk\/([^/]+)/) ??
+      part(/^\/api\/governance\/([^/]+)/) ??
       part(/^\/api\/chat\/([^/]+)/);
     if (org) return org;
     const project = part(/^\/api\/projects\/([^/]+)/);
@@ -1652,6 +1755,14 @@ export class HenosisServer {
     } catch (err) {
       this.opts.log?.(`desk: sweep failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    // Retention rides the same watcher: each workspace is looked at once per interval at most.
+    try {
+      this.governance.sweep();
+    } catch (err) {
+      this.opts.log?.(
+        `retention: sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   async close(): Promise<void> {
@@ -1665,6 +1776,7 @@ export class HenosisServer {
     for (const p of this.projects.values()) p.close();
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
+    this.governance.flush();
     for (const [org, m] of this.memories) this.memoryWriters.get(org)?.flush(m.ledger.serialize());
     // Closing the websocket server does not close the sockets it holds, and the http server
     // does not finish closing while one is open: end them, so every client sees the server go
@@ -1884,6 +1996,28 @@ export class HenosisServer {
             sessionView: (projectId, sessionId) =>
               this.projects.get(projectId)?.hosts.get(sessionId)?.connectorsView() ?? null,
             nameOf: (id) => this.names.get(id) ?? null,
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
+      // The audit trail, spend limits, the workspace export and retention (auditApi.ts).
+      if (
+        handleAuditApi(
+          req,
+          res,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            governance: this.governance,
+            server: this,
+            root: this.opts.root,
+            leadsProject: (userId, projectId) => this.leadsProject(userId, projectId),
+            nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
             fresh: () => this.freshen(true),
             log: this.opts.log,
           },
@@ -2497,13 +2631,15 @@ export class HenosisServer {
         }
         if (dropped) send({ type: "error", message: why });
       },
-      dropSession: (sessionId) => {
-        if (!host || host.sessionId !== sessionId || this.privacy.reads(userId, sessionId)) return;
-        if (link) host.leave(link);
+      dropSession: (sessionId, gone) => {
+        if (!host || host.sessionId !== sessionId) return;
+        // A session that was deleted lets go of everyone; one that went private, of those off its list.
+        if (!gone && this.privacy.reads(userId, sessionId)) return;
+        if (link && !gone) host.leave(link);
         host = null;
         link = null;
         hostProject = null;
-        send({ type: "error", message: NOW_PRIVATE });
+        send({ type: "error", message: gone ?? NOW_PRIVATE });
       },
     };
     this.connections.add(conn);

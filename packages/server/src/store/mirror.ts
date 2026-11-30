@@ -130,6 +130,15 @@ export class MirrorStore implements LiveStore {
       .sort();
   }
 
+  deleteLog(kind: LogKind, id: string): void {
+    this.logs.delete(`${kind}/${id}`);
+    this.enqueue(() =>
+      this.inner.deleteLog
+        ? this.inner.deleteLog(kind, id)
+        : this.inner.writeLog(kind, id, emptyLog()),
+    );
+  }
+
   readDoc(name: string): unknown {
     return this.docs.get(name) ?? null;
   }

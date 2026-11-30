@@ -17,6 +17,7 @@ import "./styles/baton-handoff.css";
 import "./styles/connectors.css";
 import "./styles/council-table.css";
 import "./styles/desk.css";
+import "./styles/governance.css";
 import "./styles/network.css";
 import "./styles/providers.css";
 import "./styles/skills.css";

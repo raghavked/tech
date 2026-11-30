@@ -42,6 +42,11 @@ export interface Store {
   appendEvents(kind: LogKind, id: string, events: ChainEvent[], branches?: BranchMeta[]): Soon<void>;
   /** Ids of every log of a kind, sorted. */
   listLogs(kind: LogKind): Soon<string[]>;
+  /**
+   * Remove a log and every event of it (retention, an admin's delete); nothing when absent. A
+   * store without it is given an empty log in its place.
+   */
+  deleteLog?(kind: LogKind, id: string): Soon<void>;
   /** A document (orgs, users, push), or null when absent. */
   readDoc(name: string): Soon<unknown>;
   writeDoc(name: string, json: unknown): Soon<void>;
@@ -57,6 +62,8 @@ export interface LiveStore {
   writeLog(kind: LogKind, id: string, log: AnyLog): void;
   appendEvents(kind: LogKind, id: string, events: ChainEvent[], branches?: BranchMeta[]): void;
   listLogs(kind: LogKind): string[];
+  /** Remove a log and every event of it; nothing when the store holds none of that kind and id. */
+  deleteLog(kind: LogKind, id: string): void;
   readDoc(name: string): unknown;
   writeDoc(name: string, json: unknown): void;
   listDocs(): string[];

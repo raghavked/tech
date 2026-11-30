@@ -29,6 +29,7 @@ import { budgetedSpend } from "../SpendRing.js";
 import { Avatar, Loader, resourceWord, Status, toast } from "../ui.js";
 import { Area, type BarRow, Bars, StatTile } from "../viz.js";
 import { StaleList } from "./Desk.js";
+import { SpendWatch } from "./GovernanceCards.js";
 import { ProviderSpend } from "./ProviderSpend.js";
 
 interface ProjectData {
@@ -567,6 +568,7 @@ export function Team({
             <ProviderSpend usage={usage} />
             <Area title={copy.team.tokensOverTurns} points={overTurns} />
           </div>
+          <SpendWatch orgId={first?.orgId ?? null} userId={identity.userId} />
         </section>
 
         {crews.size > 0 && (

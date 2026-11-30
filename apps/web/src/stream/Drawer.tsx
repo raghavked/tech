@@ -29,6 +29,7 @@ import type { TurnMark } from "../replay.js";
 import { paths } from "../router.js";
 import { SpendRing } from "../SpendRing.js";
 import { AgentCard, Avatar, ErrorLine, ICONS, Icon } from "../ui.js";
+import { DeleteSession } from "../views/GovernanceCards.js";
 import { ReplayToggle } from "../views/ReplayScrubber.js";
 import { mayTakeBaton, takeBaton } from "./BatonLane.js";
 import { describeCall } from "./blocks.js";
@@ -861,6 +862,8 @@ function DetailsFace({
           return t ? compactTokens(t.usage.input + t.usage.output) : "";
         }}
       />
+      {/* Governance: the session's rows of the audit trail, and an admin's delete. */}
+      <DeleteSession orgId={orgId} projectId={projectId} sessionId={s.sessionId} userId={me.id} />
     </>
   );
 }

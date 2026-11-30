@@ -254,6 +254,14 @@ export class PostgresStore implements Store {
     return r.rows.map((x) => x.log_id as string);
   }
 
+  async deleteLog(kind: LogKind, id: string): Promise<void> {
+    checkId(kind, id);
+    await this.transaction(async (c) => {
+      await c.query("delete from events where kind = $1 and log_id = $2", [kind, id]);
+      await c.query("delete from branches where kind = $1 and log_id = $2", [kind, id]);
+    });
+  }
+
   async readDoc(name: string): Promise<unknown> {
     const r = await this.pool.query("select json from docs where name = $1", [
       checkId("doc", name),

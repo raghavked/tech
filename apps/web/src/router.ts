@@ -59,7 +59,9 @@ export type Route =
       skill: string | null;
     }
   /** An invitation link to a workspace: `#/join/<token>`. */
-  | { name: "join"; token: string };
+  | { name: "join"; token: string }
+  /** The audit trail (docs/26_governance.md): `#/audit[/:orgId][?session=<id>]`. */
+  | { name: "audit"; orgId: string | null; session: string | null };
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#/, "") || "/";
@@ -112,6 +114,8 @@ export function parseHash(hash: string): Route {
       skill: params.get("skill"),
     };
   if (parts[0] === "settings") return { name: "settings" };
+  if (parts[0] === "audit")
+    return { name: "audit", orgId: parts[1] ?? null, session: params.get("session") };
   if (parts[0] === "join" && parts[1]) return { name: "join", token: parts[1] };
   if (parts[0] === "approvals") return { name: "approvals" };
   if (parts[0] === "glance") return { name: "glance" };

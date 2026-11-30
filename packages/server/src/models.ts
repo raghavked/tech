@@ -23,6 +23,7 @@
  * `Model` holds no per-member state: the persona rides on every request.
  */
 import { type AgentProfile, type AgentProvider, MODEL_ID_PATTERN } from "@henosis/fleet";
+import type { Usage } from "@henosis/protocol";
 import {
   ClaudeModel,
   claudeAvailable,
@@ -42,6 +43,7 @@ import {
   type ToolSpec,
 } from "@henosis/runner";
 import { KEY_PROVIDERS, type KeyProvider, type KeyVault } from "./keys.js";
+import { providerOfCall } from "./usageApi.js";
 
 export { offlineFromEnv };
 
@@ -78,7 +80,64 @@ export interface KeyedEndpoint {
   label: string;
 }
 
+/** What a model call is for and whose it is, so its tokens count against the right limits. */
+export interface ModelUse {
+  purpose: "session" | "council" | "desk" | "skill-draft" | "guard";
+  /** The person the work is attributed to (a session's owner, the asker); null for the workspace alone. */
+  who: string | null;
+  projectId?: string | null | undefined;
+  sessionId?: string | null | undefined;
+}
+
+/**
+ * The workspace's spend limits (governance.ts), at the one place every model call of a
+ * workspace passes. `before` throws to refuse a call; the turn then ends with its sentence.
+ */
+export interface ModelMeter {
+  before(orgId: string, use: ModelUse, provider: string): void;
+  after(
+    orgId: string,
+    use: ModelUse,
+    provider: string,
+    model: string,
+    usage: Usage | undefined,
+  ): void;
+}
+
+const WORKSPACE_USE: ModelUse = { purpose: "session", who: null };
+
+/**
+ * A model that is not a workspace's own (a server's stand-in handed to a council) held to the
+ * same limits: asked before the call, told after.
+ */
+export function meteredModel(
+  model: Model,
+  orgId: string,
+  meter: ModelMeter | null,
+  use: () => ModelUse,
+): Model {
+  if (!meter) return model;
+  return {
+    get name() {
+      return model.name;
+    },
+    get provider() {
+      return model.provider;
+    },
+    async complete(req: ModelRequest): Promise<ModelResponse> {
+      const u = use();
+      const via = providerOfCall(model.provider, model.name);
+      meter.before(orgId, u, via);
+      const res = await model.complete(req);
+      meter.after(orgId, u, via, model.name, res.usage);
+      return res;
+    },
+  };
+}
+
 export interface ModelFactoryOptions {
+  /** Spend limits: asked before every model call of a workspace, told after. */
+  meter?: ModelMeter | undefined;
   /**
    * Whether the server's own environment key may be called for a `claude` profile;
    * `claudeAvailable()` (the key and HENOSIS_OFFLINE) by default. A hosted server passes
@@ -171,9 +230,12 @@ export class ModelFactory {
   private readonly fallback: Model | null;
   private readonly fresh: (() => Promise<void>) | null;
   private readonly baseUrls: Partial<Record<"openai" | "google", string>>;
+  /** The workspace's spend limits; null on a factory nobody gave one. */
+  readonly meter: ModelMeter | null;
 
   constructor(opts: ModelFactoryOptions = {}) {
     this.fresh = opts.fresh ?? null;
+    this.meter = opts.meter ?? null;
     this.isClaude = opts.claude ?? claudeAvailable;
     this.buildClaude = opts.buildClaude ?? ((id) => new ClaudeModel(id));
     const customFetch = opts.customFetch;
@@ -228,13 +290,17 @@ export class ModelFactory {
    * connected provider or a model id runs the session on it, anything else on the workspace
    * default.
    */
-  sessionModel(orgId: string, owner?: (() => ProfileRef | null) | undefined): Model {
-    return new WorkspaceModel(this, orgId, owner ?? null, true);
+  sessionModel(
+    orgId: string,
+    owner?: (() => ProfileRef | null) | undefined,
+    use?: (() => ModelUse) | undefined,
+  ): Model {
+    return new WorkspaceModel(this, orgId, owner ?? null, true, use ?? null);
   }
 
   /** The model that speaks for a profile: in a workspace when one is named, else on the server's own. */
-  modelFor(p: ProfileRef, orgId?: string | null): Model {
-    if (orgId) return new WorkspaceModel(this, orgId, () => p, false);
+  modelFor(p: ProfileRef, orgId?: string | null, use?: (() => ModelUse) | undefined): Model {
+    if (orgId) return new WorkspaceModel(this, orgId, () => p, false, use ?? null);
     return this.resolve(null, p);
   }
 
@@ -427,6 +493,8 @@ class WorkspaceModel implements Model {
     private readonly orgId: string,
     private readonly profile: (() => ProfileRef | null) | null,
     private readonly session: boolean,
+    /** What the calls are for and whose they are; the workspace alone when nobody said. */
+    private readonly use: (() => ModelUse) | null = null,
   ) {}
 
   private pick(): Picked {
@@ -445,9 +513,15 @@ class WorkspaceModel implements Model {
 
   async complete(req: ModelRequest): Promise<ModelResponse> {
     const { model, provider } = this.pick();
+    const meter = this.factory.meter;
+    const use = this.use?.() ?? WORKSPACE_USE;
+    const via = providerOfCall(provider ?? model.provider, model.name);
+    // Over a limit the call is not made: the error's sentence ends the turn (governance.ts).
+    meter?.before(this.orgId, use, via);
     try {
       const res = await model.complete(req);
       if (provider) this.factory.noteKey(this.orgId, "ok", provider);
+      meter?.after(this.orgId, use, via, model.name, res.usage);
       return res;
     } catch (err) {
       if (provider && this.factory.refused(err)) {

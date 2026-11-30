@@ -79,7 +79,7 @@ export interface CouncilHostOptions {
   /** A member model's profile, or null when the directory does not know it. */
   profile: (profileId: string) => AgentProfile | null;
   /** The model a member speaks through; the profile decides the provider. */
-  modelFor: (profile: AgentProfile | null, member: CouncilMember) => Model;
+  modelFor: (profile: AgentProfile | null, member: CouncilMember, convener?: string) => Model;
   /** A person's display name. */
   personName: (userId: string) => string;
   /** Every model call's usage, attributed to the member's owner (the convener for a shared agent). */
@@ -325,6 +325,8 @@ export class CouncilHost {
   private async answer(c: Council, ref: CouncilRoundRef): Promise<boolean> {
     const context = this.context(c);
     const owed = owedIn(c, ref);
+    // A member the workspace's spend limits refused (governance.ts): when nobody answers, that is why.
+    let limit: Error | null = null;
     const results = await Promise.all(
       owed.map(async (member) => {
         const profile = this.opts.profile(member.profileId);
@@ -337,7 +339,7 @@ export class CouncilHost {
           });
           // Each member speaks through its own profile's model: one round can hold answers
           // from different providers, and the log says which answered.
-          const model = this.opts.modelFor(profile, member);
+          const model = this.opts.modelFor(profile, member, c.by);
           const res = await model.complete(req);
           this.carryMissed(c.id, member, pending);
           const said = parseSaid(res, ctx);
@@ -349,6 +351,7 @@ export class CouncilHost {
           };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          if (err instanceof Error && err.name === "SpendLimitError") limit ??= err;
           this.opts.log?.(`council ${c.id}: ${member.name} did not answer: ${message}`);
           return {
             member,
@@ -359,7 +362,10 @@ export class CouncilHost {
       }),
     );
     if (this.closed || this.chat.council(c.id).status === "concluded") return true;
-    if (!results.some((r) => r.ok)) return false;
+    if (!results.some((r) => r.ok)) {
+      if (limit) throw limit;
+      return false;
+    }
     for (const r of results) {
       this.chat.said(c.id, ref, r.member, r.said);
       if (r.ok) this.opts.onUsage?.(r.member.userId ?? c.by, r.said.usage);
@@ -378,7 +384,7 @@ export class CouncilHost {
       persona: profile?.persona ?? "",
       context: this.context(c),
     });
-    const model = this.opts.modelFor(profile, chair);
+    const model = this.opts.modelFor(profile, chair, c.by);
     const res = await model.complete(req);
     if (this.closed || this.chat.council(c.id).status === "concluded") return;
     this.carryMissed(c.id, chair, pending);

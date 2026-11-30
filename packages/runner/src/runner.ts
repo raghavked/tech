@@ -122,6 +122,9 @@ export class Runner {
     );
     const last = s.turns[s.turns.length - 1];
     const finished = last?.reason === "done" && last.summary.startsWith("DONE");
+    // A turn that ended in an error (the model could not be called: a refused key, a spend
+    // limit) is not tried again by itself, whatever the plan still holds: it waits for a person.
+    if (last?.reason === "error" && !fresh) return false;
     if (s.policy.planFirst) {
       const plan = planForGoal(s);
       // The team is rating: nothing to do until they decide.

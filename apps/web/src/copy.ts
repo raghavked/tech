@@ -3787,4 +3787,254 @@ export const copy = {
     failed: "That did not save. Try again.",
     gone: "This session is private, and you are not on its list.",
   },
+  /** Governance (docs/26_governance.md): the audit trail, spend limits, export and retention. */
+  governance: {
+    auditTitle: "Audit trail",
+    auditIntro:
+      "One row for every time an agent ran: which agent, who asked, what it touched, what it changed, and where in the log it is.",
+    ruleAdmin:
+      "Admins read the whole workspace. Of a private session you are not on the list of, you see that a run happened, who asked, the model, the tokens and where it went, never a file name, a command or a step.",
+    ruleLead:
+      "You read the projects you lead. Of a private session you are not on the list of, you see that a run happened, who asked, the model, the tokens and where it went, never a file name, a command or a step.",
+    openAudit: "Open the audit trail",
+    workspaceLabel: "Workspace",
+    reading: "Reading the audit trail",
+    loadError: "The audit trail could not be read.",
+    retry: "Try again",
+    notAllowed:
+      "The audit trail is read by the workspace's admins, and by leads for their own projects.",
+    notFound: "That workspace does not exist.",
+    noWorkspace: "You are in no workspace yet, so there is no trail to read.",
+    back: "Back to Settings",
+    empty: "No agent has run in this workspace yet.",
+    emptyFiltered: "Nothing matches these filters.",
+    clear: "Clear filters",
+    filters: "Filters",
+    apply: "Apply",
+    notAllowedTitle: "For admins and leads",
+    filtersCount: (n: number) => (n ? `Filters (${n})` : "Filters"),
+    from: "From",
+    to: "To",
+    person: "Asked by",
+    anyone: "Anyone",
+    agent: "Agent",
+    anyAgent: "Any agent",
+    project: "Project",
+    anyProject: "Any project",
+    session: "Session",
+    sessionHint: "A session's id",
+    action: "Action",
+    anyAction: "Any action",
+    destination: "Destination",
+    destinationHint: "A host or a connector",
+    changedOnly: "Changed something",
+    kinds: {
+      turn: "Session agent",
+      council: "Council member",
+      desk: "Desk",
+      "skill-draft": "Skill draft",
+      guard: "Guard screen",
+      export: "Workspace export",
+      delete: "Deletion",
+      policy: "Setting changed",
+    } as Record<string, string>,
+    actions: {
+      read: "Read files",
+      write: "Wrote files",
+      command: "Ran commands",
+      web: "Read the web",
+      send: "Sent something out",
+      connector: "Used a connector",
+      memory: "Used memory",
+      skill: "Read a skill",
+      plan: "Did plan steps",
+      approval: "Asked for approval",
+    } as Record<string, string>,
+    colWhen: "When",
+    colAgent: "Agent",
+    colAsked: "Asked by",
+    colWhere: "Where",
+    colTouched: "Touched",
+    colChanged: "Changed",
+    colTokens: "Tokens",
+    noTime: "Before times were kept",
+    noTimeHint: "This run is from before the server kept the time of each turn.",
+    nobody: "Nobody named",
+    turnOf: (turn: number, branch: string | null) =>
+      branch && branch !== "main" ? `turn ${turn} on ${branch}` : `turn ${turn}`,
+    touched: (n: number) => (n === 0 ? "nothing" : `${n} ${n === 1 ? "thing" : "things"}`),
+    rowLabel: (agent: string, when: string) =>
+      `${agent}, ${when}. Show what it touched and changed.`,
+    showing: (from: number, to: number, total: number) =>
+      `${from.toLocaleString("en-US")} to ${to.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`,
+    rows: (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "run" : "runs"}`,
+    newer: "Newer",
+    older: "Older",
+    exportCsv: "Export CSV",
+    exportJson: "Export JSON",
+    exporting: "Exporting",
+    exported: (name: string) => `${name} is in your downloads.`,
+    exportFailed: "The export did not arrive. Try again.",
+    verifyAll: "Verify all",
+    verifying: "Verifying",
+    verifyOne: "Verify this log",
+    verifiedAll: (intact: number, checked: number, events: number) =>
+      checked === 0
+        ? "No session log is in this query."
+        : intact === checked
+          ? `${checked.toLocaleString("en-US")} of ${checked.toLocaleString("en-US")} logs are intact. ${events.toLocaleString("en-US")} events were hashed again and every chain holds.`
+          : `${intact.toLocaleString("en-US")} of ${checked.toLocaleString("en-US")} logs are intact.`,
+    brokenLine: (id: string, branch: string, seq: number, reason: string) =>
+      `${id} does not verify: branch ${branch}, event ${seq}, ${reason}.`,
+    verifiedOne: (events: number, branches: number) =>
+      `The log is intact: ${events.toLocaleString("en-US")} events on ${branches} ${branches === 1 ? "branch" : "branches"} hash to the ids they carry.`,
+    brokenOne: (branch: string, seq: number, reason: string) =>
+      `The log does not verify: branch ${branch}, event ${seq}, ${reason}.`,
+    verifyFailed: "The log could not be checked. Try again.",
+    detailTitle: (agent: string) => `What ${agent} did`,
+    close: "Close",
+    which: "Which agent",
+    on: "Ran on",
+    asked: "Who asked",
+    spender: "Tokens count as",
+    outcome: "Ended",
+    touchedTitle: "What it touched",
+    changedTitle: "What it changed",
+    filesRead: "Files read",
+    memoryRead: (n: number) => `Looked in memory ${n === 1 ? "once" : `${n} times`}`,
+    hosts: "Web hosts reached",
+    connectors: "Connectors read",
+    skills: "Skills read",
+    filesChanged: "Files written",
+    lines: (added: number | null, removed: number | null) =>
+      added === null ? "" : `+${added} -${removed ?? 0}`,
+    fileDeleted: "deleted",
+    commands: "Commands run",
+    sends: "Sent out",
+    sendTo: (tool: string, destination: string) => `${tool} to ${destination}`,
+    memoryWritten: "Memory written",
+    planSteps: "Plan steps done",
+    refused: "Refused by the firewall",
+    approvals: "Approvals",
+    approvalLine: (call: string, decision: string, names: string) =>
+      `${call || "A call"} ${decision}${names ? ` by ${names}` : ""}`,
+    decision: { approved: "approved", denied: "denied", pending: "still waiting" } as Record<
+      string,
+      string
+    >,
+    tools: "Tools called",
+    toolTimes: (name: string, n: number) => (n > 1 ? `${name} × ${n}` : name),
+    utc: (clock: string) => `${clock} UTC`,
+    nothingTouched: "Nothing was read.",
+    nothingChanged: "Nothing was changed.",
+    tokens: "Tokens",
+    tokensLine: (total: string, input: string, output: string) =>
+      `${total} (in ${input}, out ${output})`,
+    proof: "Log position",
+    proofLine: (branch: string, first: number, last: number) =>
+      `branch ${branch}, events ${first} to ${last}`,
+    proofFirst: "First event",
+    proofLast: "Last event",
+    openSession: "Open the session at this turn",
+    withheld:
+      "This session is private and you are not on its list. Names are withheld. The counts are what is left.",
+    counts: (what: string, n: number) => `${what}: ${n}`,
+    deletedLine: (reason: "retention" | "admin", day: string, by: string | null) =>
+      reason === "retention"
+        ? `Deleted under retention on ${day}. The names are gone and the row stays.`
+        : `Deleted by ${by ?? "an admin"} on ${day}. The names are gone and the row stays.`,
+    deletedPill: "Deleted",
+    privatePill: "Private",
+
+    spendTitle: "Spend limits",
+    spendIntro:
+      "Limits are in tokens, input and output together, counted per day and per month in UTC. At a limit, model calls stop until the period ends or an admin raises it. The person and the admins are told once at 80% and once at the limit.",
+    spendReading: "Reading the spend limits",
+    spendLoadError: "The spend limits could not be read.",
+    scopeWorkspace: "Workspace",
+    scopePerson: "Each person",
+    scopePersonHint: "Unless a person has a limit of their own below.",
+    perDay: "Per day",
+    perMonth: "Per month",
+    noLimit: "No limit",
+    defaultLimit: "Default",
+    limitHint: "2M",
+    limitLabel: (who: string, period: "day" | "month") => `${who}, tokens per ${period}`,
+    limitInvalid: "A limit is a number of tokens, like 2M or 150k, or empty for none.",
+    people: "People",
+    peopleEmpty: "Nobody has used tokens this month.",
+    ownLimit: "own limit",
+    usesDefault: "default limit",
+    providers: "By provider",
+    save: "Save limits",
+    saving: "Saving",
+    saved: "Limits saved.",
+    usedOf: (used: string, limit: string | null, period: "day" | "month") =>
+      limit === null
+        ? `${used} ${period === "day" ? "today" : "this month"} · no limit`
+        : `${used} of ${limit} ${period === "day" ? "today" : "this month"}`,
+    meterWhat: (who: string, period: "day" | "month") =>
+      `${who}, ${period === "day" ? "today" : "this month"}`,
+    near: "Near the limit",
+    over: "At the limit",
+    yourSpend: "Your spend",
+    yourLine: "An admin of the workspace sets the limits.",
+    today: "Today",
+    thisMonth: "This month",
+    periodLine: (day: string, month: string) =>
+      `Today is ${day} and the month is ${month}, in UTC.`,
+    watchTitle: "Spend limits",
+    watchLine: (name: string, tone: "near" | "over", period: "day" | "month") =>
+      `${name} is ${tone === "over" ? "at" : "near"} ${period === "day" ? "today's" : "this month's"} limit`,
+    watchNone: "Nobody is near a spend limit.",
+    watchManage: "Limits are set in Settings, Workspace.",
+
+    dataTitle: "Data",
+    dataIntro: "What the workspace created is yours to take out, and yours to delete.",
+    exportTitle: "Export",
+    exportWorkspace: "Export workspace",
+    exportLine:
+      "One zip of everything the workspace created: every session's log and its readable export, the files, chats and councils, team memory, skills, benchmarks, connectors without their tokens, the policy, people and roles, and the audit trail. No model key, connector token or invitation link is in it. A private session you are not on the list of is named, not included.",
+    exportMember:
+      "You can export your own sessions from each session. An admin exports the workspace.",
+    exportDone: "The workspace export is in your downloads.",
+    retentionTitle: "Retention",
+    retentionLabel: "Delete sessions after",
+    retentionUnit: "days without an event",
+    retentionHint: "Empty keeps everything",
+    retentionInvalid:
+      "Retention is a whole number of days, 1 or more, or empty to keep everything.",
+    retentionOff: "Sessions are kept until somebody deletes them.",
+    retentionOn: (days: number) =>
+      `A session is deleted ${days} ${days === 1 ? "day" : "days"} after its last event: its log, its branches and its files.`,
+    retentionDue: (due: number, when: string) =>
+      due === 0
+        ? `No session is past that now. The next sweep is around ${when}.`
+        : `${due} ${due === 1 ? "session is" : "sessions are"} past that now and will be deleted at the next sweep, around ${when}.`,
+    retentionExempt: (n: number) =>
+      n === 0
+        ? "A session with an approval or a plan still open is kept until that is decided."
+        : `${n} ${n === 1 ? "session is" : "sessions are"} kept past that because an approval or a plan in ${n === 1 ? "it" : "them"} is still open.`,
+    retentionKeeps:
+      "The audit trail keeps a row for every run, without names. Chats and team memory are not deleted by retention.",
+    retentionSave: "Save",
+    retentionSaved: (days: number | null) =>
+      days === null
+        ? "Sessions are kept."
+        : `Sessions are deleted after ${days} ${days === 1 ? "day" : "days"}.`,
+    retentionMember: "An admin of the workspace sets this.",
+    dataReading: "Reading the data settings",
+    dataLoadError: "The data settings could not be read.",
+
+    deleteTitle: "Delete session",
+    deleteOpen: "Delete this session",
+    deleteLine:
+      "Deletes the log, the branches and the files, for everyone. The audit trail keeps a row for each run, without names. This cannot be undone.",
+    deleteLabel: "Type the session's id to confirm:",
+    deleteField: "The session's id",
+    deleteYes: "Delete session",
+    deleting: "Deleting",
+    deleteNo: "Cancel",
+    deleted: "The session was deleted.",
+  },
 } as const;

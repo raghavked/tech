@@ -30,6 +30,7 @@ import { Home } from "./views/Home.js";
 // Perf: the other views are separate chunks, loaded on first use and warmed once idle (views/lazy.ts).
 import {
   Approvals,
+  Audit,
   ChatView,
   GlancePanel,
   Inbox,
@@ -306,6 +307,10 @@ function View({
       return <Skills route={route} identity={identity} me={me} ctx={ctx} />;
     case "join": // an invitation link to a workspace
       return <Join key={route.token} token={route.token} identity={identity} ctx={ctx} />;
+    case "audit": // governance: the audit trail of a workspace
+      return (
+        <Audit orgId={route.orgId} session={route.session} identity={identity} me={me} ctx={ctx} />
+      );
     default:
       return null;
   }

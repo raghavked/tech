@@ -11,7 +11,7 @@
  * It is a `Store` and a `LiveStore` at once: every method answers synchronously. An append
  * rewrites the file from a copy of the log kept in memory, so a flush never re-reads the disk.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { BranchMeta, ChainEvent } from "@henosis/kernel";
 import { atomicWrite, listSessions, sessionDir } from "../storage.js";
@@ -109,6 +109,13 @@ export class FileStore implements Store, LiveStore {
           .sort();
       }
     }
+  }
+
+  /** The file goes; a session's folder (its blobs) is left for whoever deletes the session. */
+  deleteLog(kind: LogKind, id: string): void {
+    const path = this.logPath(kind, id);
+    this.logs.delete(`${kind}/${id}`);
+    rmSync(path, { force: true });
   }
 
   readDoc(name: string): unknown {

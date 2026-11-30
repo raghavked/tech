@@ -1,0 +1,567 @@
+/*
+ * Governance (docs/26_governance.md): the audit trail page, and in Settings, Workspace the
+ * Spend limits and Data cards; the team page's line of who is near a limit; the delete in a
+ * session's Details. Tokens only; both themes follow.
+ */
+
+/* ---- the audit trail ---- */
+.column.page.audit {
+  gap: 16px;
+}
+.audit-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audit-head h1,
+.audit-head p {
+  margin: 0;
+}
+.audit-rule {
+  margin: 0;
+  max-width: 78ch;
+}
+.audit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.audit-bar .grow {
+  flex: 1 1 0;
+}
+.audit-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.audit-filters .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.audit-filters .field > label {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.audit-filters .input {
+  width: 100%;
+  min-width: 0;
+}
+.audit-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+.audit-filter-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  grid-column: span 3;
+}
+/* Wide: the filters are always there, and the toggle is not needed. */
+.audit-filters-toggle {
+  display: none;
+}
+.audit-verdict {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+.audit-verdict p {
+  margin: 0;
+}
+.audit-verdict.bad {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+.audit-error {
+  gap: 12px;
+}
+
+.audit-table {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.audit-table[data-loading] .audit-rows {
+  opacity: 0.6;
+}
+.audit-cols,
+.audit-row {
+  display: grid;
+  grid-template-columns:
+    minmax(168px, 1fr) minmax(170px, 1.5fr) minmax(80px, 0.7fr) minmax(150px, 1.5fr)
+    64px 64px 64px;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+}
+.audit-cols {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--line);
+}
+.audit-cols .ac-num,
+.audit-row .ac-num {
+  text-align: right;
+}
+.audit-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.audit-item + .audit-item {
+  border-top: 1px solid var(--line);
+}
+.audit-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.audit-row:hover,
+.audit-item.open > .audit-row {
+  background: var(--select-wash);
+}
+.audit-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.audit-row .cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audit-row .ac-when {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.audit-row .ac-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.audit-row .ac-agent .run-agent {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-row .ac-agent .run-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-row .ac-where {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.audit-row .ac-where .ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-row .ac-where .pill {
+  flex: none;
+}
+.audit-row .ac-num {
+  font: var(--t-num-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.audit-detail p,
+.audit-detail dl,
+.audit-detail ul {
+  margin: 0;
+}
+.audit-detail ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.audit-detail h3 {
+  margin: 0 0 6px;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.audit-note {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--highlight-soft);
+}
+.audit-facts,
+.audit-two dl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.audit-kv {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 4px 12px;
+  font-size: 13.5px;
+}
+.audit-kv dt {
+  color: var(--ink-2);
+}
+.audit-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.audit-two .audit-kv {
+  grid-template-columns: 120px minmax(0, 1fr);
+}
+.audit-counts li {
+  overflow-wrap: anywhere;
+}
+.audit-detail .lines {
+  white-space: nowrap;
+}
+.audit-hash {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-top: 2px;
+}
+.audit-hash code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.audit-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.audit-pages {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.audit-pages .grow {
+  flex: 1 1 0;
+}
+.audit :is(.btn, .audit-row)[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (max-width: 1099px) {
+  .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .audit-filter-actions {
+    grid-column: span 1;
+  }
+  .audit-cols,
+  .audit-row {
+    grid-template-columns:
+      minmax(128px, 1fr) minmax(120px, 1.2fr) minmax(80px, 0.7fr) minmax(120px, 1.4fr)
+      56px 56px 60px;
+    gap: 10px;
+  }
+}
+
+/* A phone: each run is a stacked row with its labels, and the filters fold behind a button. */
+@media (max-width: 719px) {
+  .audit-filters-toggle {
+    display: inline-flex;
+  }
+  .audit-filters {
+    display: none;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .audit-filters[data-open] {
+    display: grid;
+  }
+  .audit-filter-actions {
+    justify-content: flex-start;
+  }
+  .audit-bar .grow {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .audit-cols {
+    display: none;
+  }
+  .audit-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 12px 14px;
+  }
+  .audit-row .cell {
+    white-space: normal;
+  }
+  .audit-row .ac-agent {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+  .audit-row .ac-when,
+  .audit-row .ac-asked,
+  .audit-row .ac-where {
+    grid-column: 1 / -1;
+  }
+  .audit-row :is(.ac-asked, .ac-num)::before {
+    content: attr(data-label);
+    display: block;
+    font: var(--t-kicker);
+    color: var(--ink-3);
+  }
+  .audit-row .ac-num {
+    text-align: left;
+  }
+  .audit-kv,
+  .audit-two .audit-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+  .audit-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .audit-detail {
+    padding: 12px 14px 14px;
+  }
+}
+
+/* ---- Settings, Workspace: Spend limits and Data ---- */
+.gov-card h4 {
+  margin: 6px 0 0;
+  font: var(--t-kicker);
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+.gov-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gov-spend {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gov-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 120px;
+  gap: 10px 12px;
+  align-items: center;
+}
+.gov-colhead {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.gov-who {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.gov-who .name {
+  font-weight: 500;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gov-use {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.gov-limit {
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.gov-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.gov-meter .figures {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gov-meter .state {
+  white-space: nowrap;
+  font-weight: 500;
+}
+.gov-meter[data-tone="near"] :is(.figures, .state) {
+  color: var(--warn-ink);
+}
+.gov-meter[data-tone="over"] :is(.figures, .state) {
+  color: var(--danger-ink);
+}
+.gov-actions {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+.gov-mine {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.gov-mine dt {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.gov-mine dd {
+  margin: 4px 0 0;
+}
+.gov-mine .gov-meter {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.gov-retention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.gov-days {
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.gov-sentence {
+  color: var(--ink);
+}
+.gov-card .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ---- the team page: who is near a limit ---- */
+.gov-watch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.gov-watch h3,
+.gov-watch p {
+  margin: 0;
+}
+.gov-watch h3 {
+  font: var(--t-name-sm);
+}
+.gov-watch-ws {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.gov-watch ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gov-watch li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.gov-watch li .grow {
+  flex: 1 1 160px;
+}
+
+/* ---- a session's Details: the trail and the delete ---- */
+.gov-delete .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gov-delete .btn.danger {
+  color: var(--danger-ink);
+}
+.gov-delete-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+}
+.gov-delete-form p {
+  margin: 0;
+}
+.gov-delete-form .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.gov-delete-form .field code {
+  overflow-wrap: anywhere;
+}
+.gov-delete-form .input {
+  width: 100%;
+}
+.gov-delete-form .btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (max-width: 719px) {
+  .gov-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .gov-grid > .gov-who {
+    grid-column: 1 / -1;
+  }
+  .gov-grid > .gov-colhead:first-child {
+    display: none;
+  }
+  .gov-mine {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
