@@ -173,3 +173,103 @@ PW_CHROMIUM=/path/to/chrome node scripts/perf.mjs --runs 9 --json perf.json
 
 The script is read-only against `apps/web/dist`, serves it on an ephemeral port, and needs no
 Henosis server: the stub websocket inside it plays the long session.
+
+## The server at size
+
+What the server costs to start and to answer a first page when the store is large, and what
+changed so that it no longer loads everything. The web client's numbers are above; these are
+the server's.
+
+### What changed
+
+- **A project opens from its own ledger.** The ledger names the project's sessions. Opening a
+  project used to read every session log in the store, for every project, to find its own.
+- **A session is hosted when it is needed.** Opening a project hosts only its live sessions
+  (working, or waiting on a person). A session at rest is hosted when someone reads or writes
+  it and its host is closed again after ten minutes at rest with nobody attached
+  (`sessionIdleMs`). Before, every session ever made stayed in memory.
+- **The glance and the lists read summaries.** Each project has a small summary (how many
+  sessions, how many open, how many live, and a card for each live session), kept current as
+  events arrive and stored one document per workspace (`rail.<org>`). `GET /api/glance` and
+  `GET /api/rail` read only those, so the first page opens no project. Before, the first
+  glance opened every project of the person.
+- **After a start the live sessions come back by themselves.** A few seconds after the
+  first request the server begins to open, one project a second, the projects whose summary
+  lists a live session: first those where an agent was in the middle of a turn, then those
+  where a session waits on a person. A turn resumed this way does not ask again for the
+  approval it was already waiting on.
+- **A list row is small.** A row of `GET /api/projects/:id/sessions` no longer carries the
+  briefs the session was given (4 kB each); they are read with the one row
+  (`.../sessions/:s/row`). `?limit=` and `?before=` read the list by page.
+- **Fan-out is written once.** An event that goes to many sockets is serialised once. A join
+  is told in one presence message, not two, and a client that asks for it
+  (`join` with `presence: "delta"`) is sent who changed instead of the whole list.
+- **A blocked turn waits** and a finished session holds no files: see
+  `13_fleet_collaboration.md`.
+
+### Numbers
+
+One workspace of 1,000 people, 200 projects and 10,000 finished sessions on the folder store
+(265 MB; the customer-profile run's seed), `henosis serve` with `HENOSIS_TENANCY=workspaces`,
+4 cores, a quiet machine. "Before" is the build this pass started from.
+
+| | Before | After |
+| --- | --- | --- |
+| Start to first answer | 4.4 s | 4.8 s |
+| Memory after start | 121 MB | 121 MB |
+| First glance after a start | not answered in 300 s; the work behind it took 498 s | 0.35 s |
+| Projects and sessions opened by the first glance | 200 and 10,000 | 0 and 0 |
+| Memory after the first glance | 1,790 MB | 199 MB |
+| Glance, warm (median) | 34 ms | 1.3 ms |
+| `GET /api/rail` for 200 projects | no such route | 6 ms, 326 kB |
+| Sessions list of the busiest project (240 sessions) | 450 kB | 188 kB; a page of 50 is 39 kB |
+| Every project's sessions list, 200 requests | 18.8 MB | 7.9 MB |
+| Memory with every project open | 2,110 MB | 290 to 410 MB |
+
+What these do not show:
+
+- **Opening a project still folds its ledger**, and the first project opened folds the team
+  memory. On this store that is 3 s for the busiest ledger and 11 s for the memory. Asking for
+  every project's list right after a start, as the web rail still does, took 81 s the first
+  time (it was part of the 498 s before). That cost is the ledger and memory reducers', which
+  copy their state on every event; it is not touched here.
+- **Start time is the chat fold**, for the same reason, and is unchanged.
+- **Reads that walk every session got slower**: `GET /api/usage` went from 0.28 s to 1.2 s
+  on this store, because a session at rest is now read from the store instead of from memory.
+  Search, the audit trail and the export read the store the same way.
+- **A store from before summaries were kept** is summarised on its first glance by one pass
+  over each ledger (0.35 s for the 200 here), and its left-over claims are released a few
+  hundred at a look.
+
+The same build on three working days of a 250-person company (150 projects, 1,598
+sessions, 191 approvals waiting; the customer-profile run's folder store), on a busy machine:
+start to first answer 129 s, which is the chat fold; then `/api/me` 7 ms, the first glance
+0.35 s with no project opened, `GET /api/rail` 4 ms and 219 kB. In the customer-profile run
+the first glance on that store came 268 to 544 s after the server was stopped. The first
+project opened afterwards still waited more than 300 s, on the team memory fold.
+
+A blocked plan-first turn, with the scripted model (goal "Build a billing page and deploy it.
+Read https://example.com/spec first", plan rated 5, the read refused):
+
+| | Before | After |
+| --- | --- | --- |
+| Turns | 200 | 1 |
+| Model calls | 401 | 3 |
+| Tokens | 1,429,067 | 5,336 |
+| Events written | 1,212 | 18 |
+
+Presence in one session of 22 people: an arrival used to send every client the whole list
+twice (2.5 kB each time; 34 kB each time with 300 people). It now sends the list once, and a
+client that asked for changes is sent 0.16 kB whatever the size of the room.
+
+### What is not done
+
+- The chat, the memory and the ledger are still folded whole and sent whole on a plain
+  subscribe. A windowed ledger subscription exists (`project.subscribe` with `tail`), and the
+  memory feed takes `?limit=`; the chat snapshot and `GET /api/usage` are not paged.
+- The chat directory (`GET /api/chat/:org/directory`) still opens every project of the
+  workspace to list its agents.
+- The benchmark watcher still looks at every session of the workspace; a session at rest is
+  read from the store once per start for it.
+- The idle times are options of `HenosisServer` (`sessionIdleMs`, `claimIdleMs`); `henosis
+  serve` has no flag for them yet.

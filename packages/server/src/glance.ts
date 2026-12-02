@@ -7,9 +7,11 @@
  *
  * The phone's Approvals tab, the manager's sentence, the widgets, the menu-bar panel and the
  * push badge all read this one figure (mobile-rail, widgets): approvals the person can still
- * vote on plus handoffs offered to them, never mentions. Everything comes from the live
- * session states in the person's projects; the day's tokens come from `UsageDays`, which
- * counts model calls as they land because the logs keep only a logical clock.
+ * vote on plus handoffs offered to them, never mentions. Everything comes from the summaries
+ * of the person's projects (summaries.ts): a count of their sessions and one card per live
+ * session, kept current as events arrive, so the glance opens no project and reads no log.
+ * The day's tokens come from `UsageDays`, which counts model calls as they land because the
+ * logs keep only a logical clock.
  */
 import {
   type ApprovalRecord,
@@ -37,9 +39,9 @@ import {
 } from "@henosis/protocol";
 import type { SessionHost } from "./host.js";
 import { describeCall } from "./notify.js";
-import type { ProjectHost } from "./projectHost.js";
 import { legacyDoc } from "./storage.js";
 import { FileStore, type LiveStore } from "./store/index.js";
+import type { ProjectSummary } from "./summaries.js";
 
 export const GLANCE_PATH = "/api/glance";
 /** Approve or Deny from a widget: the App Intent's server half (`castGlanceVote`). */
@@ -131,8 +133,11 @@ export class UsageDays {
 }
 
 export interface GlanceSource {
-  /** The project hosts the person belongs to, loaded. */
-  projects: Iterable<ProjectHost>;
+  /**
+   * The summaries of the projects the person belongs to, as they stand when the glance is
+   * computed (asked for again after a vote, so the answer counts it).
+   */
+  projects: () => Iterable<ProjectSummary>;
   user: { id: string; name: string } | null;
   /**
    * The role identity gives the person in a session they have not joined, or null when
@@ -151,16 +156,19 @@ export function computeGlance(src: GlanceSource, userId: string): GlanceReport {
   let approvals = 0;
   let handoffs = 0;
   const gates: { gate: GlanceGate; rank: number; seq: number }[] = [];
-  const agents = { open: 0, running: 0, awaitingApproval: 0, blocked: 0 };
-  for (const host of src.projects) {
-    const pst = host.state();
-    const name = (id: string | null) => (id ? (pst.members[id]?.name ?? id) : "someone");
-    for (const [sessionId, sh] of host.hosts) {
-      if (pst.sessions[sessionId] && !pst.sessions[sessionId]?.open) continue;
-      // A private session the person is not on the list of is not theirs to count or to vote in.
-      if (src.reads && !src.reads(sessionId)) continue;
-      const st = sh.session.state();
-      agents.open += 1;
+  const agents = { open: 0, live: 0, running: 0, awaitingApproval: 0, blocked: 0 };
+  for (const project of src.projects()) {
+    // A private session the person is not on the list of is not theirs to count or to vote in.
+    const reads = (sessionId: string) => !src.reads || src.reads(sessionId);
+    agents.open += project.open - project.privateOpen.filter((id) => !reads(id)).length;
+    for (const card of Object.values(project.cards)) {
+      const sessionId = card.sessionId;
+      if (!reads(sessionId)) continue;
+      // The card holds the part of the session's state that is read here, and no more.
+      const st = card.state as SessionState;
+      const host = { projectId: project.projectId };
+      const name = (id: string | null) => (id ? (card.ownerName ?? id) : "someone");
+      agents.live += 1;
       if (st.status === "running") agents.running += 1;
       if (st.status === "awaiting_approval") agents.awaitingApproval += 1;
       if (st.status === "blocked") agents.blocked += 1;

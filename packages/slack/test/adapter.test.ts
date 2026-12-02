@@ -174,6 +174,8 @@ describe("slack adapter", () => {
 
     // Fleet contention: Bo's session claims what Ana's holds; management gets both sides as
     // fields and "X wins" buttons, none primary; Dee resolves from Slack and the message edits.
+    // Ana's session finished and let go of what it wrote: she keeps the plan by hand.
+    host.claimFor("ana", "s-ana", { type: "path", pattern: "PLAN.md" }, "exclusive", "mine");
     const b = host.session("s-bo", { title: "Tax lines", ownerId: "bo" });
     b.session.join("main", { id: "bo", kind: "human", name: "Bo" }, "owner");
     const verdict = host.project.claim(

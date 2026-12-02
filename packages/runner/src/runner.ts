@@ -125,6 +125,11 @@ export class Runner {
     // A turn that ended in an error (the model could not be called: a refused key, a spend
     // limit) is not tried again by itself, whatever the plan still holds: it waits for a person.
     if (last?.reason === "error" && !fresh) return false;
+    // A turn that ended blocked waits for the thing it is blocked on: a word from a person
+    // (a fresh directive, which is also how an answer arrives), the plan's rating or decision,
+    // or the file another session held. Until one of those changes, no model call is made.
+    const woken = last?.reason === "blocked" ? this.unblocked(s) : null;
+    if (last?.reason === "blocked" && !fresh && !woken) return false;
     if (s.policy.planFirst) {
       const plan = planForGoal(s);
       // The team is rating: nothing to do until they decide.
@@ -136,11 +141,39 @@ export class Runner {
     const continuing = last
       ? last.reason === "interrupted" || (last.reason === "done" && !finished)
       : true;
-    return fresh || continuing;
+    // A file that was let go is the one thing that wakes a blocked turn without a plan to follow.
+    return fresh || continuing || woken === "released";
+  }
+
+  /**
+   * What changed since the last turn ended blocked, if anything it was waiting on did:
+   * `released` when every write it was refused is no longer held by another session,
+   * `decided` when the plan was rated or decided after the turn ended. Null: keep waiting.
+   */
+  private unblocked(s: SessionState): "released" | "decided" | null {
+    const last = s.turns[s.turns.length - 1];
+    if (!last || last.endedSeq === null) return null;
+    const refused = s.blockedWrites.filter(
+      (b) => b.seq > last.startedSeq && b.seq <= (last.endedSeq as number),
+    );
+    const holds = this.opts.guard?.holds;
+    if (refused.length > 0 && holds && refused.every((b) => !holds(b.claimId))) return "released";
+    const events = this.session.events(this.branch);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (!e || e.seq <= last.endedSeq) break;
+      if (e.kind === "plan.rated" || e.kind === "plan.decided") return "decided";
+    }
+    return null;
   }
 
   stop(): void {
     this.stopped = true;
+  }
+
+  /** Whether a drive is under way (a turn running, or waiting on an approval inside one). */
+  get busy(): boolean {
+    return this.driving;
   }
 
   /** Run turns until there is nothing to do. Safe to call concurrently; extra calls coalesce. */
@@ -324,7 +357,13 @@ export class Runner {
       }
       asked = { ...call, risk };
     }
-    const approvalId = session.requestApproval(branch, agent.id, asked, held ?? undefined);
+    // A turn resumed after a restart comes back to the call it was waiting on: the approval
+    // it asked for then is still the one people are voting on, so it is not asked for again.
+    const waiting = Object.values(this.state().approvals).find(
+      (a) => a.status === "pending" && a.call.id === call.id && a.call.name === call.name,
+    );
+    const approvalId =
+      waiting?.id ?? session.requestApproval(branch, agent.id, asked, held ?? undefined);
     if (approvalId) {
       const verdict = await this.awaitApproval(approvalId);
       if (verdict !== "granted") {

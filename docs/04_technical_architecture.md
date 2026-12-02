@@ -207,7 +207,16 @@ See `07_security_and_compliance.md`, "Identity".
 
 ## Fleet and memory hosts
 
-A `ProjectHost` owns every `SessionHost` in a project plus the project ledger. It hands each
+A `ProjectHost` owns the project ledger and the `SessionHost`s of the project. Sessions are
+hosted when they are needed: opening a project reads its ledger, which names its sessions,
+and hosts only the live ones (a turn that was cut short resumes; a session that waits on a
+person is there for the people it waits on). A session at rest is hosted when someone reads
+or writes it, and its host is closed again after ten minutes at rest with nobody attached
+and nothing touching it (`sessionIdleMs`). Its log is in the store the whole time, so
+nothing is lost and a client is sent the same events either way. The glance, the rail and
+a list of projects read a small summary per project (`summaries.ts`, kept in the store one
+document per workspace, `rail.<org>`), so none of them opens a project. The numbers are in
+`17_performance.md`, "The server at size". It hands each
 runner a guard (claims, refused writes, status reports) and a memory access (attributed
 writes, scoped context), propagates lead directives into every branch of every session,
 detects cross-session contentions after status reports and merges, mirrors them into the

@@ -544,6 +544,10 @@ export class Notifier {
   }
 
   onProjectEvent(projectId: string, e: ProjectEvent, leads: string[], projectName?: string): void {
+    // A contention that was resolved, by a lead or because nothing was left to decide, no
+    // longer waits for anyone: its notice goes read.
+    if (e.kind === "fleet.contention.resolved")
+      this.settle([`contention:${e.payload.contentionId}`]);
     if (e.kind !== "fleet.contention.opened") return;
     for (const lead of leads)
       this.notify(lead, {

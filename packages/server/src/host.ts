@@ -3,6 +3,7 @@
  * through here, every event is persisted and fanned out, and one runner per branch drives
  * the agent. This is the shape a Durable Object or a single-partition actor would have.
  */
+import { phaseOf } from "@henosis/fleet";
 import {
   handoffBrief,
   KernelError,
@@ -40,6 +41,16 @@ export interface ClientLink {
   branch: string;
   status: string;
   send(msg: ServerMessage): void;
+  /**
+   * The same message, already written out. A host that tells many clients one thing writes it
+   * once and hands every client the same text; a link without it is sent the message itself.
+   */
+  sendRaw?: ((text: string) => void) | undefined;
+  /**
+   * The client asked for presence as changes (`join` with `presence: "delta"`): it is sent the
+   * whole list once, as it joins, and after that only who changed and who left.
+   */
+  deltas?: boolean | undefined;
 }
 
 export interface HostOptions {
@@ -87,6 +98,17 @@ export class SessionHost {
   private readonly connectors: SessionConnectors | null;
   /** The server's tools and, after them, this session's connector tools as they stand right now. */
   private readonly tools: ToolRegistry;
+  /** Presence as it was last told, by person: what a change is measured against. */
+  private told = new Map<string, string>();
+  /** Above zero while one act (a join, a leave) is under way that ends in one presence message. */
+  private holdPresence = 0;
+  /** Set by `close()`: this host no longer speaks for the session unless it is taken up again. */
+  private shut = false;
+  /**
+   * Set by whoever listens to this host's session for longer than one call (a council watching
+   * its members): a pinned host is not closed as idle, so the listener keeps hearing it.
+   */
+  pinned = false;
 
   constructor(private readonly opts: HostOptions) {
     this.connectors = opts.connectors ?? null;
@@ -130,8 +152,16 @@ export class SessionHost {
     // A reader is sent what is theirs to read: a personal connector's content goes only to the
     // people that connector is shared with (connectors.ts `viewEvents`).
     const viewOf = this.connectors?.viewer(e) ?? null;
-    for (const c of this.clients)
-      if (c.branch === e.branch) c.send({ type: "event", event: viewOf ? viewOf(c.actor.id) : e });
+    // One event, written out once: every client that reads it whole is handed the same text.
+    let text: string | null = null;
+    for (const c of this.clients) {
+      if (c.branch !== e.branch) continue;
+      if (viewOf) c.send({ type: "event", event: viewOf(c.actor.id) });
+      else if (c.sendRaw) {
+        text ??= JSON.stringify({ type: "event", event: e });
+        c.sendRaw(text);
+      } else c.send({ type: "event", event: e });
+    }
     this.scheduleFlush();
     if (
       e.kind === "participant.joined" ||
@@ -141,6 +171,45 @@ export class SessionHost {
     ) {
       this.broadcastPresence();
     }
+  }
+
+  /** How many sockets are attached right now. */
+  get clientCount(): number {
+    return this.clients.size;
+  }
+
+  /** Whether anything is under way here: a socket attached, or the agent in the middle of a drive. */
+  get busy(): boolean {
+    if (this.clients.size > 0) return true;
+    for (const r of this.runners.values()) if (r.busy) return true;
+    return false;
+  }
+
+  /**
+   * Whether the session is at rest on every branch: nothing running, nothing waiting on a
+   * person, and no turn the agent would start by itself. True at the end of a last turn, while
+   * the drive that ran it is still returning. A session at rest holds no files.
+   */
+  resting(): boolean {
+    for (const branch of this.session.branches())
+      if (phaseOf(this.session.state(branch)) !== "rested") return false;
+    for (const r of this.runners.values()) if (r.shouldTurn()) return false;
+    return true;
+  }
+
+  /** At rest with nothing under way: the host may be closed until someone comes back to it. */
+  atRest(): boolean {
+    return !this.busy && this.resting();
+  }
+
+  /** Whether this host was closed (and not taken up again). */
+  get closed(): boolean {
+    return this.shut;
+  }
+
+  /** A closed host that is spoken through again (a reference kept across its closing) serves on. */
+  revive(): void {
+    this.shut = false;
   }
 
   private scheduleFlush(): void {
@@ -159,8 +228,12 @@ export class SessionHost {
 
   close(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
     for (const r of this.runners.values()) r.stop();
+    // A stopped runner never drives again: one that is asked for later is made anew.
+    this.runners.clear();
     this.flush();
+    this.shut = true;
   }
 
   /**
@@ -216,9 +289,46 @@ export class SessionHost {
     return [...seen.values()].sort((a, b) => a.actor.id.localeCompare(b.actor.id));
   }
 
-  private broadcastPresence(): void {
+  /**
+   * Tell everyone who is here. A client that asked for changes is sent only who changed and
+   * who left since the last telling (and nothing when nothing did); every other client is sent
+   * the whole list, as before. `whole` is a client that has just joined: it is sent the whole
+   * list whatever it asked for. Each message is written out once for all who get it.
+   */
+  private broadcastPresence(whole?: ClientLink): void {
+    if (this.holdPresence > 0) return;
     const entries = this.presence();
-    for (const c of this.clients) c.send({ type: "presence", entries });
+    const now = new Map(entries.map((e) => [e.actor.id, JSON.stringify(e)]));
+    const upsert = entries.filter((e) => this.told.get(e.actor.id) !== now.get(e.actor.id));
+    const remove = [...this.told.keys()].filter((id) => !now.has(id));
+    this.told = now;
+    const full: ServerMessage = { type: "presence", entries };
+    const delta: ServerMessage = { type: "presence.delta", upsert, remove };
+    let fullText: string | null = null;
+    let deltaText: string | null = null;
+    for (const c of this.clients) {
+      if (c.deltas && c !== whole) {
+        if (upsert.length === 0 && remove.length === 0) continue;
+        if (c.sendRaw) {
+          deltaText ??= JSON.stringify(delta);
+          c.sendRaw(deltaText);
+        } else c.send(delta);
+      } else if (c.sendRaw) {
+        fullText ??= JSON.stringify(full);
+        c.sendRaw(fullText);
+      } else c.send(full);
+    }
+  }
+
+  /** Do one act that changes who is here, and tell it once at the end. */
+  private oncePresence(fn: () => void, whole?: ClientLink): void {
+    this.holdPresence += 1;
+    try {
+      fn();
+    } finally {
+      this.holdPresence -= 1;
+    }
+    this.broadcastPresence(whole);
   }
 
   /** Attach a client. The first human to join a fresh session becomes its owner. */
@@ -247,21 +357,23 @@ export class SessionHost {
       existing?.present === true &&
       existing.role === role &&
       existing.actor.name === link.actor.name;
-    if (!here) this.session.join(branch, link.actor, role);
-    // Who is here decides which personal connectors the agent may use: said once, before the
-    // newcomer is sent anything.
-    this.connectors?.sync(here ? undefined : { joined: link.actor.name });
-    this.clients.add(link);
-    link.send({ type: "joined", sessionId: this.sessionId, branch });
-    const events = this.eventsSince(branch, sinceSeq, link.actor.id);
-    const resumed = sinceSeq !== undefined && (events.length === 0 || events[0]?.seq !== 0);
-    link.send({
-      type: "snapshot",
-      branch,
-      events,
-      reconnect: { attempt, delayMs: reconnectBackoffMs(attempt + 1), resumed },
-    });
-    this.broadcastPresence();
+    // One arrival is told once: the join line to those already here, then who is here to all.
+    this.oncePresence(() => {
+      if (!here) this.session.join(branch, link.actor, role);
+      // Who is here decides which personal connectors the agent may use: said once, before the
+      // newcomer is sent anything.
+      this.connectors?.sync(here ? undefined : { joined: link.actor.name });
+      this.clients.add(link);
+      link.send({ type: "joined", sessionId: this.sessionId, branch });
+      const events = this.eventsSince(branch, sinceSeq, link.actor.id);
+      const resumed = sinceSeq !== undefined && (events.length === 0 || events[0]?.seq !== 0);
+      link.send({
+        type: "snapshot",
+        branch,
+        events,
+        reconnect: { attempt, delayMs: reconnectBackoffMs(attempt + 1), resumed },
+      });
+    }, link);
   }
 
   /**
@@ -303,14 +415,15 @@ export class SessionHost {
 
   leave(link: ClientLink): void {
     if (!this.clients.delete(link)) return;
-    const stillHere = [...this.clients].some(
-      (c) => c.actor.id === link.actor.id && c.branch === link.branch,
-    );
-    if (!stillHere && this.session.state(link.branch).participants[link.actor.id]?.present) {
-      this.session.leave(link.branch, link.actor.id);
-      this.connectors?.sync({ left: link.actor.name });
-    }
-    this.broadcastPresence();
+    this.oncePresence(() => {
+      const stillHere = [...this.clients].some(
+        (c) => c.actor.id === link.actor.id && c.branch === link.branch,
+      );
+      if (!stillHere && this.session.state(link.branch).participants[link.actor.id]?.present) {
+        this.session.leave(link.branch, link.actor.id);
+        this.connectors?.sync({ left: link.actor.name });
+      }
+    });
   }
 
   handle(link: ClientLink, msg: ClientMessage): void {

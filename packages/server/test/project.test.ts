@@ -49,6 +49,10 @@ describe("project host", () => {
     // Same goal => the scripted model writes the same module path in both sessions.
     a.session.directive("main", "ana", { text: "Build a doubling helper" });
     await a.drive("main");
+    // Ana's session finished and let go of what it wrote. She keeps the plan for herself by
+    // hand, so Bo's session meets a file that is held.
+    expect(Object.values(host.state().claims).filter((c) => c.status === "active")).toEqual([]);
+    host.claimFor("ana", "s-ana", { type: "path", pattern: "PLAN.md" }, "exclusive", "mine");
     b.session.directive("main", "bo", { text: "Build a doubling helper" });
     await b.drive("main");
 
@@ -99,7 +103,14 @@ describe("project host", () => {
       sessionPolicy,
     });
     expect(again.project.ledger.verify()).toEqual({ ok: true });
-    expect([...again.hosts.keys()].sort()).toEqual(["s-ana", "s-bo"]);
+    expect(again.sessionIds().sort()).toEqual(["s-ana", "s-bo"]);
+    // Both sessions are at rest, so neither is hosted until someone comes back to it; the
+    // one that is opened then has everything it had.
+    expect([...again.hosts.keys()]).toEqual([]);
+    expect(
+      again.session("s-ana").session.state().workspace["src/build_a_doubling_helper.mjs"],
+    ).toBe(sa.workspace["src/build_a_doubling_helper.mjs"]);
+    expect([...again.hosts.keys()]).toEqual(["s-ana"]);
     expect(again.state().violations.length).toBe(ps.violations.length);
     again.close();
   });

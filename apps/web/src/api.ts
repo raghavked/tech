@@ -604,6 +604,11 @@ export const api = {
   project: (id: string) => getJson<ProjectState>(`/api/projects/${encodeURIComponent(id)}`),
   sessions: (id: string) =>
     getJson<SessionRow[]>(`/api/projects/${encodeURIComponent(id)}/sessions`),
+  /** One session's row with the briefs it was given: a list's rows no longer carry their text. */
+  sessionRow: (projectId: string, sessionId: string, userId: string) =>
+    getJson<SessionRow>(
+      `/api/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/row?user=${encodeURIComponent(userId)}`,
+    ),
   brief: (id: string) =>
     getJson<{ markdown: string }>(`/api/projects/${encodeURIComponent(id)}/brief`),
   memory: (org: string, q: MemoryQuery = {}) => {

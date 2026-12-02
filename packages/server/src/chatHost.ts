@@ -32,6 +32,8 @@ import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 export interface ChatSubscriber {
   userId: string | null;
   send(msg: ChatServerMessage | { type: "error"; message: string }): void;
+  /** The same message already written out, for a line every reader of it gets alike. */
+  sendRaw?: ((text: string) => void) | undefined;
 }
 
 export interface ChatHostOptions {
@@ -128,18 +130,31 @@ export class ChatHost {
 
   /** A live line of one group goes to the people of that group. */
   private tellGroup(groupId: string, msg: ChatServerMessage): void {
-    for (const s of this.subscribers) if (this.inGroup(s, groupId)) s.send(msg);
+    let text: string | null = null;
+    for (const s of this.subscribers) {
+      if (!this.inGroup(s, groupId)) continue;
+      if (s.sendRaw) {
+        text ??= JSON.stringify(msg);
+        s.sendRaw(text);
+      } else s.send(msg);
+    }
   }
 
   private onEvent(e: ChatEvent): void {
     // Every event lands on disk before anyone else sees it: a crash never loses a message.
     this.flush();
     const state = this.chat.state();
+    // One event, written out once: everyone who may read it is handed the same text.
+    let text: string | null = null;
     for (const s of this.subscribers) {
       // Added to a group, or taken out of one: the log they hold is no longer the right one.
       if (changesAccess(state, e, s.userId)) this.snapshot(s);
-      else if (eventVisible(state, e, s.userId, this.finds))
-        s.send({ type: "chat.event", event: e });
+      else if (eventVisible(state, e, s.userId, this.finds)) {
+        if (s.sendRaw) {
+          text ??= JSON.stringify({ type: "chat.event", event: e });
+          s.sendRaw(text);
+        } else s.send({ type: "chat.event", event: e });
+      }
     }
     // The reply itself ends the "answering" line; clients fold the event the same way.
     const done = this.board.clearedBy(e);

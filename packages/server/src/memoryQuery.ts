@@ -8,6 +8,12 @@
  *   ?project=<id>             entries scoped to that project
  *   ?status=active,retracted  entry statuses to keep (default: every status)
  *   ?q=<text>                 key, content, tags, author, session or commit contain it
+ *   ?limit=<n>                the latest n entries that match (by ledger seq), oldest first
+ *   ?before=<seq>             with limit: the n entries before that seq (the feed's `prev`)
+ *
+ * Without `limit` the feed carries every entry that matches, as it always did. With it, the
+ * feed is a window: `total` says how many match, `prev` is the `before` to ask for the older
+ * page (null at the first entry), and the stats still count everything that matches.
  *
  * Conflicts are kept when any of their entries survives the filter; compactions are kept
  * when their scope key matches the team/project asked for.
@@ -27,7 +33,13 @@ export interface MemoryQuery {
   project?: string;
   status?: EntryRecord["status"][];
   q?: string;
+  /** A window on the entries: the latest `limit`, before seq `before` when given. */
+  limit?: number;
+  before?: number;
 }
+
+/** The most entries one window of the feed carries. */
+export const MAX_MEMORY_PAGE = 500;
 
 /** How long an entry counts as "still read": the oldest entry read in this window is named. */
 export const STILL_READ_WINDOW_MS = 7 * 24 * 3600_000;
@@ -56,6 +68,9 @@ export interface MemoryFeed {
   conflicts: MemoryConflict[];
   compactions: MemoryState["compactions"];
   stats: MemoryStats;
+  /** With `?limit`: how many entries match, and the `before` of the older page (null: none). */
+  total?: number;
+  prev?: number | null;
 }
 
 const STATUSES = new Set<EntryRecord["status"]>([
@@ -81,6 +96,11 @@ export function memoryQueryOf(params: URLSearchParams): MemoryQuery {
   if (status.length) out.status = status;
   const q = params.get("q")?.trim();
   if (q) out.q = q;
+  const limit = Number(params.get("limit"));
+  if (params.get("limit") && Number.isFinite(limit) && limit >= 1)
+    out.limit = Math.min(MAX_MEMORY_PAGE, Math.floor(limit));
+  const before = Number(params.get("before"));
+  if (params.get("before") && Number.isFinite(before)) out.before = before;
   return out;
 }
 
@@ -167,12 +187,23 @@ export function memoryFeed(
     if (q.level === "project" && !project) return false;
     return true;
   });
+  const stats = memoryStats(entries, conflicts, now);
+  if (q.limit === undefined)
+    return { orgId: st.orgId, seq: st.seq, entries, conflicts, compactions, stats };
+  // A window: the latest entries that match, with every conflict that is still open (it is
+  // what a person must see) and the resolved ones of the entries in the window.
+  const ordered = [...entries].sort((a, b) => a.seq - b.seq);
+  const pool = q.before === undefined ? ordered : ordered.filter((e) => e.seq < (q.before ?? 0));
+  const page = pool.slice(-q.limit);
+  const shown = new Set(page.map((e) => e.id));
   return {
     orgId: st.orgId,
     seq: st.seq,
-    entries,
-    conflicts,
+    entries: page,
+    conflicts: conflicts.filter((c) => !c.resolved || c.entryIds.some((id) => shown.has(id))),
     compactions,
-    stats: memoryStats(entries, conflicts, now),
+    stats,
+    total: entries.length,
+    prev: pool.length > page.length ? (page[0]?.seq ?? null) : null,
   };
 }

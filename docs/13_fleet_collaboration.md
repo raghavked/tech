@@ -25,8 +25,9 @@ same replay and audit properties as a session log. Four things live on it:
    verdict on a claim is deterministic (first active holder wins) and is itself an event,
    so every replica agrees. By default a session auto-claims a path on its first write, so
    engineers get protection without ceremony; explicit claims come from the `fleet.claim`
-   tool or a human on the fleet board. Claims expire by holder inactivity (turns, not wall
-   clock, so replay stays pure) and are released when a session closes.
+   tool or a human on the fleet board. A claim lasts as long as the work (see "How long a
+   claim lasts" below): it is released when its session comes to rest or closes, and it
+   expires after an hour in which its session said nothing.
 3. **Project directives.** A lead's steer or constraint enters every targeted session as a
    project-origin directive with a rank above owner. The session's existing arbitration
    does the rest: a lead's steer shadows the owner's in the same scope (visibly), project
@@ -36,7 +37,57 @@ same replay and audit properties as a session log. Four things live on it:
    see it; the lead resolves and the loser's overlapping claims are released), two sessions
    writing the same unclaimed path, and a merge that leaves conflicts on a path another
    session holds. Contentions are mirrored into each session involved so the agent's
-   context says so and the session view shows it.
+   context says so and the session view shows it. A write that was refused is not a write:
+   sessions that were refused the same file do not contend with each other. A contention is
+   closed by the system, with no winner, once nothing is left to decide in it: one of its
+   sessions came to rest, or none of them holds the file any more.
+
+### Live sessions, and how long a claim lasts
+
+Every count of sessions reads one word about each session, its phase (`phaseOf` in
+`packages/fleet/src/contention.ts`):
+
+- **working**: its agent has a turn open.
+- **waiting**: it waits on a person. An approval is pending, a plan waits for ratings, a
+  handoff was offered, it is paused, its goal is contended, or its last turn ended blocked
+  or in an error.
+- **rested**: nothing is happening and nothing waits. It finished, was cancelled, or was
+  never given anything to do.
+
+A session is **live** while it is working or waiting. `open` keeps its old meaning: the
+session was not closed or deleted. So a finished session is open and not live. The glance
+(`agents.live`), the rail (`GET /api/rail`) and each row of a list (`phase`) say which.
+
+A claim lasts as long as the work:
+
+- When a session's turn ends and the session is at rest, every claim it holds is released
+  (`claim.released`). The next session writes the same file without being refused.
+- A claim expires (`claim.expired`) when its session has said nothing for one hour. This
+  covers a session that waits on a person who never comes, and a claim a person made by
+  hand for a session that is not running. The hour is `claimIdleMs` in the server's options
+  (`CLAIM_IDLE_MS` in `packages/server/src/projectHost.ts`); 0 turns expiry off.
+- A session that is closed or deleted releases its claims, as before.
+- After a restart, a claim whose session is not live is released: the server checks once a
+  minute, and a write that meets such a claim frees it on the spot instead of being refused.
+  A ledger written by an older server, where finished sessions still hold their files, is
+  tidied this way, 200 claims and 200 contentions at a look.
+
+The expiry is measured on the wall clock by the server that holds the project, and what it
+decides is written to the ledger as an event, so a replay reads the same ledger.
+
+### A blocked turn waits
+
+A turn that ended blocked is not followed by another until what it waits on changes. The
+runner (`shouldTurn` in `packages/runner/src/runner.ts`) starts the next turn only when:
+
+- a person said something new (a directive; an answer from the desk arrives as one);
+- the plan was rated or decided after the turn ended;
+- every file the turn was refused is held by nobody any more. The project wakes the
+  sessions that were refused a file when that file is let go.
+
+Before this, a plan-first session whose approved step was refused started the next turn at
+once and ran to `maxTurns`: 200 turns and about 600 model calls that all said the same
+thing. Now it is the plan, the one refused attempt, and silence.
 
 The guard is the enforcement point: a write to a path another session holds fails as a tool
 result the model can read ("held by Ana's session; claim it or work elsewhere"), the session
@@ -139,7 +190,9 @@ from the claim and contention log rather than from usage counters.
 ## What is deliberately simple in phase 1
 
 Semantic overlap (same symbol, same test) is detected only through path overlap; a
-semantic layer is planned. Claim TTLs are in turns. Partial admission of a claim (grant the
+semantic layer is planned. A claim's lifetime is one number for the whole server, not a
+setting per project (the ledger policy's `claimTtlTurns` is still read, and still off by
+default). Approvals and plans that nobody answers do not expire. Partial admission of a claim (grant the
 non-overlapping subset) is not implemented. Slack is write-mostly and coalesces per thread
 because `chat.postMessage` is limited to about one message per second per channel.
 
@@ -186,10 +239,13 @@ a turn, exactly as online. The kernel does not know a directive was replayed.
 manager's sentence, the widgets and the menu-bar panel: approvals the person can still vote
 on (pending, rule not `none`, their rank at or above the rule's, no ballot of theirs yet) plus
 handoffs offered to them, never mentions. It also carries the top gate with its quorum (the
-most consequential risk class first, then the oldest), the open sessions by live status, and
-the tokens the person's sessions spent today. The logs keep a logical clock, so the server
-counts model calls as they land into the store's `usage-days` document (`usage-days.json`
-in a folder store, a row of `docs` in a database), attributed to the session owner
+most consequential risk class first, then the oldest), the sessions (`agents.open`: not
+closed; `agents.live`: working or waiting on a person; then the live ones by status), and
+the tokens the person's sessions spent today. It is computed from the project summaries
+(`packages/server/src/summaries.ts`), so it opens no project and reads no log. The logs keep
+a logical clock, so the server counts model calls as they land into the store's `usage-days`
+document (`usage-days.json` in a folder store, a row of `docs` in a database), attributed to
+the session owner
 like `/api/usage`, and keeps fourteen days. Every push payload and `GET /api/notifications`
 carry the same figure as `needsYou`, so the badge, the tab and the sentence agree.
 

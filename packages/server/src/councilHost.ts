@@ -219,7 +219,11 @@ export class CouncilHost {
     }
     const sessions: CouncilView["sessions"] = {};
     for (const a of Object.values(c.assignments)) {
-      const live = ph?.hosts.get(a.sessionId)?.session.state().status ?? null;
+      // A member session at rest is not hosted: the ledger remembers the status it last reported.
+      const live =
+        ph?.hosts.get(a.sessionId)?.session.state().status ??
+        ph?.state().sessions[a.sessionId]?.report?.status ??
+        null;
       sessions[a.owner.profileId] = {
         projectId: a.projectId,
         sessionId: a.sessionId,
@@ -638,6 +642,8 @@ export class CouncilHost {
   private watch(councilId: string, sh: SessionHost): void {
     if (this.watched.has(sh.sessionId)) return;
     this.watched.add(sh.sessionId);
+    // The listener below is on this host's session: the host stays for as long as it listens.
+    sh.pinned = true;
     sh.session.onEvent((e) => {
       if (this.closed || e.branch !== MAIN_BRANCH) return;
       if (e.kind.startsWith("plan.") || e.kind === "agent.turn.ended") this.wake(councilId);

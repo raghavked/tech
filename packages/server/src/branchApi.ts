@@ -31,7 +31,8 @@ export function handleBranchApi(
   const m = url.pathname.match(ROUTE);
   if (!m) return false;
   const [, projectId, sessionId, what] = m as [string, string, string, "compare" | "file"];
-  const host = project(decodeURIComponent(projectId)).hosts.get(decodeURIComponent(sessionId));
+  // A read of a session opens it: one at rest is not hosted until someone comes to it.
+  const host = project(decodeURIComponent(projectId)).open(decodeURIComponent(sessionId));
   if (!host) throw new KernelError("not_found", `unknown session ${sessionId}`);
   const session = host.session;
   const q = url.searchParams;

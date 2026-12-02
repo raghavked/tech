@@ -38,6 +38,11 @@ export interface WorkspaceGuard {
   context(): string;
   /** Called by the runner at the end of every turn. */
   reportStatus(): void;
+  /**
+   * Whether a claim is still held. The runner asks it of the claims that refused its writes:
+   * a turn that ended blocked on a file starts again once that file is let go.
+   */
+  holds?(claimId: string): boolean;
 }
 
 /** The organisation memory's hook into a session: attributed writes, scoped reads. */

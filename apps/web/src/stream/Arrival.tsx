@@ -247,7 +247,12 @@ export function ToldDrawer({
     () => welcomeBrief(welcomeInputFromSession(s, rows, projectName, ctxMem.data?.context ?? "")),
     [s, rows, projectName, ctxMem.data?.context],
   );
-  const recorded = recordedWelcome(mine?.briefs);
+  // What it was told is read with the one row: a list's rows carry no brief text.
+  const row = useFetch(
+    () => api.sessionRow(projectId, s.sessionId, me.id),
+    `${projectId}/${s.sessionId}/${me.id}/row`,
+  );
+  const recorded = recordedWelcome(row.data?.briefs ?? mine?.briefs);
   const ownerName = s.ownerId ? (s.participants[s.ownerId]?.actor.name ?? s.ownerId) : "nobody";
   const drawer = useDrawer(onClose);
   return (

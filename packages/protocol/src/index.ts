@@ -385,8 +385,19 @@ export interface GlanceReport {
   approvals: number;
   handoffs: number;
   topGate: GlanceGate | null;
-  /** Open sessions in the person's projects by live status. */
-  agents: { open: number; running: number; awaitingApproval: number; blocked: number };
+  /**
+   * The sessions in the person's projects. `open`: every session that was not closed or
+   * deleted. `live`: the open ones whose agent is working or that wait on a person; a session
+   * at rest (finished, cancelled, never started) is open and not live. The other three count
+   * live sessions by status. `live` is absent from a server older than the field.
+   */
+  agents: {
+    open: number;
+    live?: number;
+    running: number;
+    awaitingApproval: number;
+    blocked: number;
+  };
   /**
    * Tokens the person's sessions spent today (UTC calendar day). The logs keep a logical clock,
    * so the server counts model calls as they land and keeps the day totals beside the store.
@@ -788,6 +799,12 @@ export const ClientMessage = z.discriminatedUnion("type", [
      * in the snapshot's `reconnect` so the views can say "back after 3 tries".
      */
     attempt: z.number().int().min(0).optional(),
+    /**
+     * How this client wants to be told who is here. `delta`: the whole list once, in answer to
+     * this join, then `presence.delta` messages that carry only who changed and who left.
+     * Absent (or `full`): the whole list every time anyone's presence changes, as before.
+     */
+    presence: z.enum(["full", "delta"]).optional(),
   }),
   z.object({ type: z.literal("directive"), input: DirectiveInput }),
   z.object({ type: z.literal("withdraw"), directiveId: z.string() }),
@@ -887,6 +904,16 @@ export const ServerMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("event"), event: SessionEvent }),
   z.object({ type: z.literal("presence"), entries: z.array(PresenceEntry) }),
+  /**
+   * Presence as a change, for a client that joined with `presence: "delta"`: the entries that
+   * are new or different, and the ids of the people no longer listed. Applied to the list the
+   * last `presence` message gave, it yields the list a `presence` message would carry now.
+   */
+  z.object({
+    type: z.literal("presence.delta"),
+    upsert: z.array(PresenceEntry),
+    remove: z.array(z.string()),
+  }),
   z.object({ type: z.literal("brief"), markdown: z.string() }),
   z.object({ type: z.literal("error"), message: z.string() }),
   z.object({ type: z.literal("joined"), sessionId: z.string(), branch: z.string() }),

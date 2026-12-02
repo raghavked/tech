@@ -10,6 +10,13 @@ export const ProjectClientMessage = z.discriminatedUnion("type", [
     userId: z.string().optional(),
     /** Identity: the provider's ID token in oidc mode (packages/server/src/auth.ts). */
     token: z.string().optional(),
+    /**
+     * A window on the ledger: the snapshot then carries `state` (the ledger folded up to
+     * `fromSeq`, without the text of the briefs) and only the latest `tail` events, instead of
+     * every event since the project was made. Older events are read by page
+     * (`GET /api/projects/:id/events`). Absent: the whole ledger, as before.
+     */
+    tail: z.number().int().min(0).max(5000).optional(),
   }),
   z.object({ type: z.literal("project.unsubscribe") }),
   z.object({

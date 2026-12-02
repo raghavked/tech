@@ -800,6 +800,12 @@ export interface BenchmarkSession {
   session: Session;
   /** Its main branch as nobody in particular may read it (connectors.ts withholding). */
   events: readonly SessionEvent[];
+  /**
+   * The id of its last event on the main branch, when the caller knows it without loading the
+   * session: a session at rest is loaded from the store only when this differs from the head
+   * the watcher last read it at.
+   */
+  head?: string | null;
 }
 
 export interface WatcherDeps {
@@ -847,12 +853,12 @@ export class BenchmarkWatcher {
   }
 
   private candidateFor(s: BenchmarkSession): Candidate | null {
-    const head = s.session.state(MAIN_BRANCH).head ?? null;
+    const head = s.head !== undefined ? s.head : (s.session.state(MAIN_BRANCH).head ?? null);
     const known = this.seen.get(s.sessionId);
     if (known && known.head === head) return known.candidate;
     const read = candidateOf(s);
     const candidate = read.ok ? read.candidate : null;
-    if (this.seen.size > 5000) this.seen.clear();
+    if (this.seen.size > 50_000) this.seen.clear();
     this.seen.set(s.sessionId, { head, candidate });
     return candidate;
   }
@@ -879,14 +885,22 @@ export class BenchmarkWatcher {
           );
 
     const used = registry.sessionsUsed(orgId);
-    const fresh = this.deps
+    const open = this.deps
       .sessionsOf(orgId)
       .filter((s) => !used.has(s.sessionId) && !this.deps.isPrivate(s.sessionId))
-      .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
-      .flatMap((s) => {
-        const c = this.candidateFor(s);
-        return c ? [c] : [];
-      });
+      .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+    const fresh: Candidate[] = [];
+    let read = 0;
+    for (const s of open) {
+      // A session not looked at before is read from the store: after a start that is every
+      // session at rest, once. The look gives way to other work every few of them.
+      if (!this.seen.has(s.sessionId) && ++read % 20 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (this.closed) return [];
+      }
+      const c = this.candidateFor(s);
+      if (c) fresh.push(c);
+    }
     if (fresh.length === 0) return [];
     const names = this.deps.namesOf(orgId);
     const now = new Date().toISOString();

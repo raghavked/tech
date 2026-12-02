@@ -30,7 +30,7 @@ import {
   type ProjectEvent,
   TeamTheme,
 } from "@henosis/fleet";
-import { KernelError, type SerializedLog } from "@henosis/kernel";
+import { KernelError, type SerializedLog, type Session } from "@henosis/kernel";
 import { Curator, MemoryStore, type SerializedMemory } from "@henosis/memory";
 import {
   ClientMessage,
@@ -101,8 +101,9 @@ import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privacy.js";
-import { ProjectHost, type ProjectSubscriber } from "./projectHost.js";
+import { leanState, ProjectHost, type ProjectSubscriber } from "./projectHost.js";
 import { handleProvidersApi, providerCalls } from "./providersApi.js";
+import { handleRailApi, sessionList } from "./railApi.js";
 import { schemaSentence } from "./schemaSentence.js";
 import {
   MAX_SAVED_QUERY,
@@ -126,6 +127,7 @@ import {
   MirrorStore,
   StoreBusyError,
 } from "./store/index.js";
+import { type ProjectSummary, Summaries, summariseStored } from "./summaries.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
 import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
@@ -162,6 +164,21 @@ export interface ServerOptions {
    */
   trustProxy?: number | undefined;
   defaultPolicy?: SessionPolicy;
+  /**
+   * How long a session at rest stays hosted after it was last touched (projectHost.ts
+   * `SESSION_IDLE_MS`, ten minutes, when absent). It is hosted again when someone opens it.
+   */
+  sessionIdleMs?: number | undefined;
+  /**
+   * How long a claim lasts while its session says nothing (`CLAIM_IDLE_MS`, one hour, when
+   * absent; 0 keeps it until the session comes to rest).
+   */
+  claimIdleMs?: number | undefined;
+  /**
+   * How long the server waits between the projects it opens by itself after a start (the ones
+   * with a live session), so the first pages are answered in between. One second when absent.
+   */
+  wakePauseMs?: number | undefined;
   log?: (line: string) => void;
   /** Which adapters run beside this server; reported by GET /api/integrations. */
   integrations?: Partial<Integrations>;
@@ -366,7 +383,12 @@ export class HenosisServer {
   readonly desk: Desk;
   /** The audit trail, spend limits and retention of every workspace (governance.ts). */
   readonly governance: Governance;
+  /** The last summary of every project (summaries.ts): what the glance and the lists read. */
+  readonly summaries: Summaries;
   private deskTimer: NodeJS.Timeout | null = null;
+  /** When the session hosts were last swept for idle ones, and whether the live ones were opened. */
+  private lastHostSweep = 0;
+  private woke = false;
   /** Display names learned from sessions and chat subscriptions for people users.json does not know. */
   private readonly names = new Map<string, string>();
   private readonly pendingReplies = new Map<string, PendingReply[]>();
@@ -382,6 +404,10 @@ export class HenosisServer {
   constructor(private readonly opts: ServerOptions) {
     this.store = opts.store ?? new FileStore(opts.root);
     this.orgs = new OrgRegistry(this.store);
+    this.summaries = new Summaries(
+      this.store,
+      (projectId) => this.orgs.project(projectId)?.orgId ?? null,
+    );
     this.auth = new Auth(opts.auth ?? { mode: "dev", token: opts.token });
     this.accounts =
       opts.auth?.mode === "accounts"
@@ -734,7 +760,9 @@ export class HenosisServer {
     for (const c of this.connections) c.dropSession(sessionId);
     const host = this.projects.get(projectId);
     host?.resend();
-    const st = host?.hosts.get(sessionId)?.session.state();
+    // A summary counts private sessions apart: it is taken again.
+    host?.touchSummary();
+    const st = host?.peekState(sessionId);
     const link = `henosis://p/${projectId}/s/${sessionId}`;
     for (const p of Object.values(st?.participants ?? {}))
       if (p.actor.kind === "human" && !this.privacy.reads(p.actor.id, sessionId))
@@ -788,19 +816,20 @@ export class HenosisServer {
    */
   glanceVote(userId: string, input: GlanceVote): GlanceVoteResult {
     const source = this.glanceSource(userId);
+    const mine = new Set(this.glanceProjects(userId));
     // On a server of workspaces a vote reaches only a project of the person's own workspaces;
     // any other project answers as a project that does not exist, whatever it holds.
-    if (this.orgs.strict && ![...source.projects].some((p) => p.projectId === input.projectId))
-      throw new GlanceVoteError(404, "not found");
+    if (this.orgs.strict && !mine.has(input.projectId)) throw new GlanceVoteError(404, "not found");
     const src: GlanceVoteSource = {
       ...source,
+      // The vote is a write: the project and the session it names are opened for it.
       find: (projectId, sessionId) => {
-        const host = this.projects.get(projectId) ?? null;
-        if (!host) return null;
-        return (
-          host.hosts.get(sessionId) ??
-          (host.state().sessions[sessionId] ? host.session(sessionId) : null)
-        );
+        if (!mine.has(projectId)) return null;
+        try {
+          return this.project(projectId).open(sessionId) ?? null;
+        } catch {
+          return null;
+        }
       },
       nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
     };
@@ -810,17 +839,42 @@ export class HenosisServer {
     return result;
   }
 
+  /**
+   * The projects a person's glance and rail count: the ones identity gives them. A one-org
+   * server also counts the projects that are open; a person sees only their own workspaces'
+   * on a server of several.
+   */
+  glanceProjects(userId: string): string[] {
+    const ids = new Set(this.orgs.projectsFor(userId).map((p) => p.projectId));
+    if (!this.orgs.strict) for (const id of this.projects.keys()) ids.add(id);
+    return [...ids];
+  }
+
+  /**
+   * A project's summary without opening it (summaries.ts): the open host's own when the
+   * project is open, else the one kept in the store, else (a store from before summaries were
+   * kept) one pass over its ledger, kept from then on. Null for a project nothing ever happened in.
+   */
+  summaryOf(projectId: string): ProjectSummary | null {
+    const open = this.projects.get(projectId);
+    if (open) return open.summary();
+    const kept = this.summaries.get(projectId);
+    if (kept) return kept;
+    const made = summariseStored(this.store, projectId, (id) => this.privacy.isPrivate(id));
+    if (made) this.summaries.set(made);
+    return made;
+  }
+
   private glanceSource(userId: string): GlanceSource {
-    const projects: ProjectHost[] = [];
-    for (const p of this.orgs.projectsFor(userId)) projects.push(this.project(p.projectId));
-    // A one-org server also counts the projects that are open; a person sees only their own
-    // workspaces' on a server of several.
-    if (!this.orgs.strict)
-      for (const [id, p] of this.projects)
-        if (!projects.some((x) => x.projectId === id)) projects.push(p);
+    const ids = this.glanceProjects(userId);
     const user = this.orgs.user(userId);
     return {
-      projects,
+      // No project is opened for a glance: each is read from its summary.
+      projects: () =>
+        ids.flatMap((id) => {
+          const s = this.summaryOf(id);
+          return s ? [s] : [];
+        }),
       user: user ? { id: user.id, name: user.name } : null,
       roleIn: (projectId, ownerId) => {
         const ref = this.orgs.project(projectId);
@@ -874,9 +928,15 @@ export class HenosisServer {
       isPrivate: (sessionId: string) => this.privacy.isPrivate(sessionId),
       // The desk: the record an agent may look an answer up in, and a named person to ask.
       desk: (sessionId: string) => this.desk.accessFor(ref.orgId, projectId, sessionId),
+      sessionIdleMs: this.opts.sessionIdleMs,
+      claimIdleMs: this.opts.claimIdleMs,
+      // The sessions the kept summary lists as live are hosted as the project opens.
+      liveHint: Object.keys(this.summaries.get(projectId)?.cards ?? {}),
+      onSummary: (summary: ProjectSummary) => this.summaries.set(summary),
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
+    this.summaries.set(p.summary());
     const host = p;
     host.project.onEvent((e) => {
       const leads = Object.values(host.state().members)
@@ -1622,8 +1682,11 @@ export class HenosisServer {
       } catch {
         continue;
       }
-      for (const [sessionId, sh] of host.hosts)
-        if (!this.privacy.isPrivate(sessionId))
+      const view = this.connectors.viewFor(orgId, null);
+      for (const sessionId of host.sessionIds()) {
+        if (this.privacy.isPrivate(sessionId)) continue;
+        const sh = host.hosts.peek(sessionId);
+        if (sh) {
           out.push({
             projectId,
             sessionId,
@@ -1631,6 +1694,29 @@ export class HenosisServer {
             // The log as nobody in particular may read it: nothing of a personal connector.
             events: sh.eventsFor(MAIN_BRANCH, null),
           });
+          continue;
+        }
+        // A session at rest is not hosted: it is read from the store only if the watcher asks
+        // for it, which it does once per session (benchmarkRun.ts `candidateFor`).
+        let loaded: Session | null | undefined;
+        const load = (): Session => {
+          if (loaded === undefined) loaded = host.reader(sessionId);
+          if (!loaded) throw new KernelError("not_found", `unknown session ${sessionId}`);
+          return loaded;
+        };
+        out.push({
+          projectId,
+          sessionId,
+          // Its log does not change while it is not hosted: one head for as long as that lasts.
+          head: `stored:${sessionId}:${host.closings(sessionId)}`,
+          get session() {
+            return load();
+          },
+          get events() {
+            return view(load().events(MAIN_BRANCH));
+          },
+        });
+      }
     }
     return out;
   }
@@ -1941,6 +2027,7 @@ export class HenosisServer {
   /** One look of the desk's watcher; never lets a failure reach the request that triggered it. */
   private sweepDesk(): void {
     if (this.closed) return;
+    this.sweepHosts();
     try {
       this.desk.sweep();
     } catch (err) {
@@ -1956,6 +2043,82 @@ export class HenosisServer {
     }
   }
 
+  /**
+   * The look at the session hosts, once a minute at most: each open project lets go of claims
+   * that outlived their session and closes the hosts that have been at rest and untouched for
+   * the idle time (projectHost.ts `sweep`). The first look after a start also begins to open,
+   * one at a time and with a pause between them, the projects whose summary lists a live
+   * session: a turn that was cut short resumes, and a session that waits on a person is there
+   * for the desk's follow-ups, without anyone having to open its project first.
+   */
+  sweepHosts(force = false): void {
+    if (this.closed) return;
+    // The wall clock, as the hosts measure their idle time on it.
+    const now = Date.now();
+    if (!this.woke) {
+      this.woke = true;
+      this.wakeLive();
+    }
+    if (!force && now - this.lastHostSweep < 60_000) return;
+    this.lastHostSweep = now;
+    for (const [id, p] of this.projects) {
+      try {
+        const did = p.sweep();
+        if (did.closed.length || did.released || did.expired)
+          this.opts.log?.(
+            `project ${id}: closed ${did.closed.length} idle session hosts, released ${did.released} and expired ${did.expired} claims`,
+          );
+      } catch (err) {
+        this.opts.log?.(
+          `project ${id}: sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Open the projects that have a live session, in the background: first the ones where an
+   * agent was in the middle of a turn (it resumes), then the ones where a session waits on a
+   * person. Nothing is opened in the first seconds, and there is a pause after each project
+   * that was opened, so the pages people ask for meanwhile are answered from the summaries.
+   * A project whose summary lists no live session is passed over.
+   */
+  private wakeLive(): void {
+    const pause = this.opts.wakePauseMs ?? 1000;
+    const all = this.orgs.orgs.orgs.flatMap((o) =>
+      o.teams.flatMap((t) => t.projects.map((p) => p.id)),
+    );
+    const queue = [
+      ...all.map((id) => ({ id, working: true })),
+      ...all.map((id) => ({ id, working: false })),
+    ];
+    const later = (ms: number) => {
+      if (ms <= 0) setImmediate(next);
+      else setTimeout(next, ms).unref();
+    };
+    const next = () => {
+      const job = queue.shift();
+      if (!job || this.closed) return;
+      let opened = false;
+      try {
+        if (!this.projects.has(job.id) && this.orgs.project(job.id)) {
+          const cards = Object.values(this.summaryOf(job.id)?.cards ?? {});
+          const wanted = job.working ? cards.some((c) => c.phase === "working") : cards.length > 0;
+          if (wanted) {
+            this.project(job.id);
+            opened = true;
+          }
+        }
+      } catch (err) {
+        this.opts.log?.(
+          `project ${job.id}: was not opened: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      later(opened ? pause : 0);
+    };
+    later(this.opts.wakePauseMs === undefined ? 5000 : pause);
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     if (this.deskTimer) clearInterval(this.deskTimer);
@@ -1967,6 +2130,7 @@ export class HenosisServer {
     this.benchmarkRunner.close();
     for (const c of this.councils.values()) c.close();
     for (const p of this.projects.values()) p.close();
+    this.summaries.flush();
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
     this.notifier.flush();
@@ -2799,6 +2963,22 @@ export class HenosisServer {
         // The folded state as this person may read it: their groups, nothing of the others.
         return json(200, host.stateFor(url.searchParams.get("user")));
       }
+      // The rail's summary, a project's sessions by page and one session's row (railApi.ts).
+      if (
+        handleRailApi(
+          url,
+          {
+            projectIds: (userId) => this.glanceProjects(userId),
+            summaryOf: (id) => this.summaryOf(id),
+            project: (id) => this.project(id),
+            ref: (id) => this.orgs.project(id),
+            sight: (userId, sessionId) => this.sight(userId, sessionId),
+            isPrivate: (sessionId) => this.privacy.isPrivate(sessionId),
+          },
+          json,
+        )
+      )
+        return true;
       // Branch compare and file read (branchApi.ts) sit under /api/projects/:p/sessions/:s/.
       if (handleBranchApi(url, (id) => this.project(id), json)) return true;
       // The Work panel's file contents and a project's produced work (workApi.ts), same prefix.
@@ -2818,37 +2998,23 @@ export class HenosisServer {
         /^\/api\/projects\/([^/]+)(?:\/(sessions|brief|state|policy))?$/,
       );
       if (m) {
-        const p = this.project(m[1] as string);
+        const p = this.project(decodeURIComponent(m[1] as string));
         // The ledger as this person may read it: a private session is a redacted row for a
         // lead and absent for anyone else off its list.
         if (m[2] === "brief") return json(200, { markdown: p.brief(undefined, viewer) });
         if (m[2] === "policy") return json(200, p.sessionPolicy());
-        if (m[2] === "sessions") {
-          const st = p.stateFor(viewer);
+        if (m[2] === "sessions")
           return json(
             200,
-            Object.values(st.sessions).map((s) => {
-              const h = see(s.sessionId) === "all" ? p.hosts.get(s.sessionId) : undefined;
-              const live = h?.session.state() ?? null;
-              return {
-                ...s,
-                // A private session says so on its row; a lead off its list reads no more.
-                ...(this.privacy.isPrivate(s.sessionId)
-                  ? { private: true, hidden: see(s.sessionId) !== "all" }
-                  : {}),
-                live: live?.status ?? null,
-                people: (h?.presence() ?? []).map((e) => ({
-                  id: e.actor.id,
-                  name: e.actor.name,
-                  role: e.role,
-                  online: e.online,
-                  driving: live?.driver === e.actor.id,
-                })),
-              };
+            sessionList(p, viewer, see, (id) => this.privacy.isPrivate(id), {
+              limit: url.searchParams.get("limit"),
+              before: url.searchParams.get("before"),
+              phase: url.searchParams.get("phase"),
             }),
           );
-        }
-        return json(200, p.stateFor(viewer));
+        // `?lean=1`: the state without the text of the briefs (one session's are read at its row).
+        const st = p.stateFor(viewer);
+        return json(200, url.searchParams.get("lean") ? leanState(st) : st);
       }
       res.writeHead(404);
       res.end();
@@ -2881,6 +3047,8 @@ export class HenosisServer {
       if (ws.readyState === ws.OPEN) ws.send(data);
     });
     const send = (msg: OutgoingMessage) => out(JSON.stringify(msg));
+    /** A message a host already wrote out once for everyone it goes to; held back the same way. */
+    const sendRaw = (text: string) => out(text);
     const orgOf = (p: ProjectHost | null): string | null =>
       p ? (this.orgs.project(p.projectId)?.orgId ?? null) : null;
     /** On a server of workspaces every message is from a person who is in the workspace now. */
@@ -3017,7 +3185,14 @@ export class HenosisServer {
           });
           const sessionOwner = host.session.state().ownerId;
           const derived = ref ? this.orgs.sessionRole(userId, ref, sessionOwner) : null;
-          link = { actor, branch: msg.branch, status: "", send };
+          link = {
+            actor,
+            branch: msg.branch,
+            status: "",
+            send,
+            sendRaw,
+            deltas: msg.presence === "delta",
+          };
           host.joinWithRole(link, derived, msg.sinceSeq, msg.attempt ?? 0);
           return;
         }
@@ -3028,7 +3203,7 @@ export class HenosisServer {
           projectHost = this.project(msg.projectId);
           userId = msg.userId ?? userId;
           this.ensureLedgerRole(projectHost, userId);
-          subscriber = { userId, send };
+          subscriber = { userId, send, sendRaw, tail: msg.tail };
           projectHost.subscribe(subscriber);
           return;
         }
@@ -3046,7 +3221,7 @@ export class HenosisServer {
           if (msg.name && !this.orgs.user(msg.userId))
             this.names.set(msg.userId, msg.name.slice(0, 80));
           chatHost = this.chat(msg.orgId);
-          chatSub = { userId, send };
+          chatSub = { userId, send, sendRaw };
           chatHost.subscribe(chatSub);
           return;
         }

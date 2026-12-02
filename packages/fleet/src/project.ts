@@ -28,7 +28,13 @@ import {
   type SessionStatusReport,
 } from "./events.js";
 import { ProjectLedger, type SerializedLedger } from "./ledger.js";
-import { activeClaims, foldProject, type ProjectState, reduceProject } from "./state.js";
+import {
+  activeClaims,
+  type FleetContention,
+  foldProject,
+  type ProjectState,
+  reduceProject,
+} from "./state.js";
 
 export type ProjectListener = (event: ProjectEvent, state: ProjectState) => void;
 
@@ -229,6 +235,53 @@ export class Project {
         out.push(this.emit("system", { kind: "claim.expired", payload: { claimId: c.id } }));
     }
     return out;
+  }
+
+  /**
+   * Let go of everything a session holds: it came to rest (finished, was cancelled) or went
+   * quiet for longer than a claim lasts. `expired` says which, in the ledger's own words:
+   * `claim.released` for a session that is done with its files, `claim.expired` for one that
+   * went quiet. Returns the claims that were let go.
+   */
+  releaseAll(sessionId: string, expired = false): ClaimRecord[] {
+    const held = activeClaims(this.current).filter((c) => c.sessionId === sessionId);
+    for (const c of held)
+      this.emit(
+        expired ? "system" : `session:${sessionId}`,
+        expired
+          ? { kind: "claim.expired", payload: { claimId: c.id } }
+          : { kind: "claim.released", payload: { claimId: c.id } },
+      );
+    return held;
+  }
+
+  /**
+   * Whether a claim contention has nothing left to decide: none of its sessions holds a claim
+   * on the resource any more, so whoever wanted it can have it.
+   */
+  claimFree(c: FleetContention): boolean {
+    if (c.kind !== "claim") return false;
+    const resource = parseKey(c.resource);
+    return !activeClaims(this.current).some(
+      (cl) => c.sessionIds.includes(cl.sessionId) && resourcesOverlap(cl.resource, resource),
+    );
+  }
+
+  /**
+   * Close the contentions nobody is left to decide: the open ones `moot` says so of are
+   * resolved by the system, with no winner, and say why in their note. Returns how many.
+   */
+  settleContentions(moot: (c: FleetContention) => boolean, note: string): number {
+    let settled = 0;
+    for (const c of Object.values(this.current.contentions)) {
+      if (c.resolved || !moot(c)) continue;
+      this.emit("system", {
+        kind: "fleet.contention.resolved",
+        payload: { contentionId: c.id, winnerSessionId: null, note },
+      });
+      settled += 1;
+    }
+    return settled;
   }
 
   /** Is `sessionId` allowed to write `path`? Returns the blocking claim if not. */

@@ -119,7 +119,7 @@ describe("glance, reconnect info and briefed events", () => {
     expect(bo.topGate?.ratings).toBe(false);
     expect(bo.topGate?.owner).toBe("Ana");
     expect(bo.topGate?.needed).toBe(1);
-    expect(bo.agents).toEqual({ open: 1, running: 0, awaitingApproval: 1, blocked: 0 });
+    expect(bo.agents).toEqual({ open: 1, live: 1, running: 0, awaitingApproval: 1, blocked: 0 });
     // Ollie is not in the project: identity seats him as an observer, so nothing needs him.
     expect(server.glance("ol").needsYou).toBe(0);
     // The push payload carries the same figure.

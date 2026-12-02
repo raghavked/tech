@@ -113,10 +113,12 @@ export function projectWork(src: WorkApiSource, projectId: string, now = Date.no
   const ledger = host.state();
   const files: WorkFile[] = [];
   const sessions: WorkSession[] = [];
-  for (const [sessionId, sh] of host.hosts) {
+  // Every session of the project, hosted or at rest: one at rest is read from the store.
+  for (const sessionId of host.sessionIds()) {
     // What a private session wrote is listed for the people on its list only.
     if (src.reads && !src.reads(sessionId)) continue;
-    const session = sh.session;
+    const session = host.reader(sessionId);
+    if (!session) continue;
     const st = session.state(MAIN_BRANCH);
     const title = st.title || ledger.sessions[sessionId]?.title || sessionId;
     const ownerId = st.ownerId ?? ledger.sessions[sessionId]?.ownerId ?? null;
@@ -172,7 +174,7 @@ export function handleWorkApi(
   if (!m) return false;
   const [, projectId, sessionId] = m as unknown as [string, string, string];
   // A session is read through its own project: the same id under another project is not found.
-  const host = src.project(decodeURIComponent(projectId)).hosts.get(decodeURIComponent(sessionId));
+  const host = src.project(decodeURIComponent(projectId)).open(decodeURIComponent(sessionId));
   if (!host) throw new KernelError("not_found", `unknown session ${sessionId}`);
   const asked = [
     ...new Set(
