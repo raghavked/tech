@@ -66,8 +66,14 @@ display name is `name`, then `preferred_username`, then `email`; `users.json` wi
 person it knows. In oidc mode a user id the client asserts beside the token (`userId`,
 `actor.id`, `?user=`) must equal the token's, or the request is refused with
 `unauthorized: the user id does not match the token`; an assertion without a token is
-refused too; a request with neither is anonymous and reaches only public reads. The actor
-recorded in the session log is the verified id, by the server's hand.
+refused too. A request with neither is refused as well (`401`, `unauthorized: sign in first`)
+wherever people sign in: oidc, Supabase and built-in accounts, on a one-organisation server
+as on a server of workspaces. Three things answer without a token: `GET /api/auth` (how to
+sign in), the health route, which then lists no sessions and no projects, and the built-in
+accounts' own sign-up and sign-in routes. A socket nobody signed gets the same refusal to
+`join`, `project.subscribe` and `chat.subscribe`. Only the dev mode, which has no sign-in,
+answers a request that names nobody. The actor recorded in the session log is the verified
+id, by the server's hand.
 
 **Mapping.** Membership comes from the directory's groups through an `sso` block in
 `orgs.json`, merged with `users.json`:

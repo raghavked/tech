@@ -355,8 +355,10 @@ describe("supabase identity", () => {
       };
       expect(onDisk.orgs.map((o) => o.id)).toEqual(["default", "acme"]);
       expect(onDisk.orgs[1]).toMatchObject({ name: "Acme", teams: [{ id: "web" }] });
-      // The chat host for the new org is reachable too.
-      expect((await fetch(`${base}/api/chat/acme`)).status).toBe(200);
+      // The chat host for the new org is reachable too, by someone signed in and by nobody else.
+      const signedIn = { headers: { authorization: `Bearer ${ana}` } };
+      expect((await fetch(`${base}/api/chat/acme`, signedIn)).status).toBe(200);
+      expect((await fetch(`${base}/api/chat/acme`)).status).toBe(401);
     });
 
     it("a stranger is a contributor in a session someone else owns, and a lead where the rule says so", async () => {

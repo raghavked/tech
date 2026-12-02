@@ -230,9 +230,9 @@ describe("oidc identity", () => {
     const wrong = await fetch(`${base}/api/me?user=lee`, { headers });
     expect(wrong.status).toBe(401);
     expect(((await wrong.json()) as { error: string }).error).toMatch(/does not match/);
-    // No token at all but a user asserted: refused; nothing asserted: a public read.
+    // No token at all: refused, whether or not a user is asserted beside it.
     expect((await fetch(`${base}/api/me?user=ana`)).status).toBe(401);
-    expect((await fetch(`${base}/api/orgs`)).status).toBe(200);
+    expect((await fetch(`${base}/api/orgs`)).status).toBe(401);
     // The same token with the right id, or with no id at all (the server fills it in).
     const ok = (await (await fetch(`${base}/api/me?user=ana`, { headers })).json()) as {
       user: { id: string; name: string } | null;
@@ -352,6 +352,73 @@ describe("oidc identity", () => {
     const err = await c2.untilType("error");
     expect(err.type === "error" && err.message).toMatch(/does not match/);
     c2.close();
+  });
+
+  it("answers a request nobody signed with nothing but how to sign in", async () => {
+    // A one-organisation server that signs people in through a provider: whoever can reach
+    // it reads nothing before they have signed in. First a signed-in person makes something
+    // worth reading.
+    const bo = await idp.token({ sub: "bo", name: "Bo", groups: ["acme-payments"] });
+    const c = new Client(ws);
+    await c.open();
+    c.send({
+      type: "join",
+      sessionId: "gate-check",
+      projectId: "billing",
+      actor: { kind: "human", id: "bo", name: "Bo" },
+      token: bo,
+    });
+    await c.untilType("snapshot");
+    c.close();
+
+    const reads = [
+      "/api/me",
+      "/api/orgs",
+      "/api/projects",
+      "/api/projects/billing",
+      "/api/projects/billing/sessions",
+      "/api/projects/billing/brief",
+      "/api/sessions/gate-check/export.md",
+      "/api/search?q=billing",
+      "/api/directory",
+      "/api/usage",
+      "/api/agents",
+      "/api/memory?org=northwind",
+      "/api/files?org=northwind",
+      "/api/no-such-route",
+    ];
+    for (const path of reads) {
+      const res = await fetch(`${base}${path}`);
+      expect(res.status, path).toBe(401);
+      expect(((await res.json()) as { error: string }).error).toBe("unauthorized: sign in first");
+    }
+    // A write is refused the same way.
+    const write = await fetch(`${base}/api/orgs`, { method: "POST", body: "{}" });
+    expect(write.status).toBe(401);
+    // What stays open: how to sign in, and a health answer that lists nothing.
+    expect((await fetch(`${base}/api/auth`)).status).toBe(200);
+    const health = (await (await fetch(`${base}/api/health`)).json()) as {
+      ok: boolean;
+      sessions: string[];
+      projects: string[];
+    };
+    expect(health.ok).toBe(true);
+    expect(health.sessions).toEqual([]);
+    expect(health.projects).toEqual([]);
+    // The same reads, signed: answered.
+    const signed = await fetch(`${base}/api/projects/billing/sessions`, {
+      headers: { authorization: `Bearer ${bo}` },
+    });
+    expect(signed.status).toBe(200);
+
+    // A socket nobody signed gets no project ledger, and is told why in the words the web
+    // client stops re-dialling on.
+    const anon = new Client(ws);
+    await anon.open();
+    anon.send({ type: "project.subscribe", projectId: "billing" });
+    const err = await anon.untilType("error");
+    expect(err.type === "error" && err.message).toBe("unauthorized: sign in first");
+    anon.close();
   });
 
   it("takes the token from the socket's upgrade request too", async () => {

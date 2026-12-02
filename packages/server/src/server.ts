@@ -1810,11 +1810,24 @@ export class HenosisServer {
   }
 
   /**
+   * Whether a request must come from a signed-in person. Always on a server of workspaces;
+   * and on a one-organisation server whenever it has a real way to sign in (oidc, Supabase,
+   * built-in accounts). Only the dev mode, which has no sign-in, answers a request that names
+   * nobody. `GET /api/auth`, the health route and the accounts' own sign-in routes stay open.
+   */
+  private get signInRequired(): boolean {
+    return this.orgs.strict || this.auth.mode !== "dev";
+  }
+
+  /**
    * On a server of workspaces: refuse (as "not found") a project outside the person's
    * workspaces, and a session id that already lives in another project, since a session is
    * opened by its id and one workspace must never open another's.
    */
   private async admit(userId: string | null, projectId: string, sessionId?: string): Promise<void> {
+    // Where people sign in, a socket nobody signed reads nothing: the same answer the http
+    // routes give, in the words the web client stops re-dialling on.
+    if (!userId && this.signInRequired) throw new AuthError("sign in first");
     if (!this.orgs.strict) return;
     const ref = this.orgs.project(projectId);
     if (!userId || !ref || !this.orgs.isMember(userId, ref.orgId))
@@ -2044,7 +2057,7 @@ export class HenosisServer {
         return this.auth.authenticate({ token: bearerOf(req, url), userId: asserted });
       })
       .then(async (who) => {
-        if (this.orgs.strict && !who && !isHealthPath(url.pathname))
+        if (this.signInRequired && !who && !isHealthPath(url.pathname))
           return json(401, { error: "unauthorized: sign in first" });
         if (req.method !== "GET" && !this.writes.take(who?.userId ?? "anonymous"))
           return json(429, { error: "Too many requests. Wait a moment and try again." });
@@ -2107,9 +2120,12 @@ export class HenosisServer {
         return json(200, {
           ok: true,
           ...this.describe(),
-          // A server of workspaces tells a stranger nothing of what it holds.
-          sessions: strict ? [] : this.sessions().filter((id) => !this.privacy.isPrivate(id)),
-          projects: strict ? [] : [...this.projects.keys()],
+          // The route is open to anyone, so where people sign in it tells a stranger
+          // nothing of what the server holds.
+          sessions: this.signInRequired
+            ? []
+            : this.sessions().filter((id) => !this.privacy.isPrivate(id)),
+          projects: this.signInRequired ? [] : [...this.projects.keys()],
         });
       if (strict) {
         // Every other route is for a signed-in person, and reads one workspace at most: theirs.
