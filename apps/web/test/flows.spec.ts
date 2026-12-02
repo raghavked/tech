@@ -524,7 +524,8 @@ test("the inbox lists an approval waiting and opens the session to it", async ({
   expect(glance?.height ?? 0).toBeLessThan(360);
   await page
     .getByRole("navigation", { name: "Sidebar" })
-    .getByRole("link", { name: /^Inbox( \d+\+?)?$/ })
+    // By where it goes, not by its name: a project called "Inbox" has a link of that name too.
+    .locator('a[href="#/inbox"]')
     .focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/#\/inbox$/);
