@@ -14,8 +14,7 @@
  *
  * Days and months are UTC, as the glance's "tokens today" is.
  */
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { ChatEvent, SerializedChat } from "@henosis/chat";
 import { Chat } from "@henosis/chat";
 import { compactTokens, type SerializedLog, Session } from "@henosis/kernel";
@@ -40,7 +39,7 @@ import type { NotificationInput } from "./notify.js";
 import type { OrgRegistry } from "./orgs.js";
 import type { SessionPrivacy } from "./privacy.js";
 import type { ProjectHost } from "./projectHost.js";
-import { sessionDir } from "./storage.js";
+import { readBlob, sessionDir } from "./storage.js";
 import type { LiveStore } from "./store/index.js";
 
 /** The clock: when each turn started, when each session last moved, which notices were sent. */
@@ -407,15 +406,12 @@ export class Governance {
   }
 
   private blobOf(ref: SessionRef): (hash: string) => string | undefined {
-    const dir = join(sessionDir(this.deps.root, ref.sessionId), "blobs");
     return (hash) => {
       const held = ref.live?.store.get(hash);
       if (held !== undefined) return held;
-      if (!/^[0-9a-f]{64}$/.test(hash)) return undefined;
-      const path = join(dir, hash);
       try {
-        if (!existsSync(path) || statSync(path).size > 400_000) return undefined;
-        return readFileSync(path, "utf8");
+        // From the store when it keeps file contents (a database), else from the folder.
+        return readBlob(this.deps.store, this.deps.root, ref.sessionId, hash, 400_000);
       } catch {
         return undefined;
       }

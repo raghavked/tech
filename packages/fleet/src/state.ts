@@ -1,5 +1,6 @@
 /** Project state: the fold of the project ledger. Pure and total, like the session reducer. */
 
+import { Draft } from "@henosis/kernel";
 import type { DirectiveInput, Usage } from "@henosis/protocol";
 import { addUsage, MAIN_BRANCH, ZERO_USAGE } from "@henosis/protocol";
 import type { ClaimRecord } from "./claims.js";
@@ -99,10 +100,60 @@ export function initialProjectState(): ProjectState {
   };
 }
 
+/** Fold one event. Returns a new state; the input is not changed and shares what the event left alone. */
 export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState {
-  const s: ProjectState = structuredClone(prev);
+  return applyProject(new Draft(), prev, e, null);
+}
+
+/**
+ * The ids of each session's claims, kept by a fold so that a status report finds its
+ * session's claims without reading every claim in the project. Built from the state the
+ * first time it is needed and added to as claims are requested.
+ */
+interface ClaimIndex {
+  bySession: Map<string, string[]> | null;
+}
+
+function claimIdsOf(index: ClaimIndex, s: ProjectState, sessionId: string): string[] {
+  if (!index.bySession) {
+    index.bySession = new Map();
+    for (const c of Object.values(s.claims)) indexClaim(index.bySession, c.sessionId, c.id);
+  }
+  return index.bySession.get(sessionId) ?? [];
+}
+
+function indexClaim(bySession: Map<string, string[]>, sessionId: string, claimId: string): void {
+  const ids = bySession.get(sessionId);
+  if (ids) ids.push(claimId);
+  else bySession.set(sessionId, [claimId]);
+}
+
+/**
+ * One event through a draft (kernel `Draft`): `reduceProject` gives each event its own, so
+ * the state before stays as it was; `foldProject` gives a whole ledger one, so n events cost
+ * one copy of what they touch, not n copies of the state.
+ */
+function applyProject(
+  d: Draft,
+  prev: ProjectState,
+  e: ProjectEvent,
+  index: ClaimIndex | null,
+): ProjectState {
+  const s = d.own(prev);
   s.head = e.id;
   s.seq = e.seq;
+  /** A record the event names, writable; null when the state holds none. */
+  const member = (id: string) => (s.members[id] ? d.at(d.at(s, "members"), id) : null);
+  const session = (id: string) => (s.sessions[id] ? d.at(d.at(s, "sessions"), id) : null);
+  const claim = (id: string) => (s.claims[id] ? d.at(d.at(s, "claims"), id) : null);
+  /** Change every active claim of a session; only the claims that change are copied. */
+  const eachActiveClaim = (sessionId: string, change: (c: ClaimRecord) => void): void => {
+    for (const id of index ? claimIdsOf(index, s, sessionId) : Object.keys(s.claims)) {
+      const c = s.claims[id];
+      if (c && c.sessionId === sessionId && c.status === "active")
+        change(d.at(d.at(s, "claims"), id));
+    }
+  };
   switch (e.kind) {
     case "project.created":
       s.projectId = e.payload.projectId;
@@ -112,32 +163,34 @@ export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState
       s.policy = e.payload.policy;
       break;
     case "project.member.joined":
-      s.members[e.payload.userId] = {
+      d.at(s, "members")[e.payload.userId] = d.fresh({
         userId: e.payload.userId,
         name: e.payload.name,
         role: e.payload.role,
         present: true,
-      };
+      });
       break;
     case "project.member.left": {
-      const m = s.members[e.payload.userId];
+      const m = member(e.payload.userId);
       if (m) m.present = false;
       break;
     }
     case "project.role.changed": {
-      const m = s.members[e.payload.userId];
+      const m = member(e.payload.userId);
       if (m) m.role = e.payload.role;
       break;
     }
     case "project.policy.changed": {
       const p = e.payload.policy;
-      if (p.autoClaimOnWrite !== undefined) s.policy.autoClaimOnWrite = p.autoClaimOnWrite;
-      if (p.claimTtlTurns !== undefined) s.policy.claimTtlTurns = p.claimTtlTurns;
-      if (p.tokenBudget !== undefined) s.policy.tokenBudget = p.tokenBudget;
+      // The policy came in an event's payload: the draft copies it before this first change.
+      const policy = d.at(s, "policy");
+      if (p.autoClaimOnWrite !== undefined) policy.autoClaimOnWrite = p.autoClaimOnWrite;
+      if (p.claimTtlTurns !== undefined) policy.claimTtlTurns = p.claimTtlTurns;
+      if (p.tokenBudget !== undefined) policy.tokenBudget = p.tokenBudget;
       break;
     }
     case "session.registered":
-      s.sessions[e.payload.sessionId] = {
+      d.at(s, "sessions")[e.payload.sessionId] = d.fresh({
         sessionId: e.payload.sessionId,
         ownerId: e.payload.ownerId,
         title: e.payload.title,
@@ -146,18 +199,18 @@ export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState
         report: null,
         crew: null,
         briefs: [],
-      };
+      });
       break;
     case "session.crewed": {
-      const ss = s.sessions[e.payload.sessionId];
+      const ss = session(e.payload.sessionId);
       if (ss) ss.crew = e.payload.crew;
       break;
     }
     case "session.briefed": {
-      const ss = s.sessions[e.payload.sessionId];
+      const ss = session(e.payload.sessionId);
       if (ss) {
-        if (!ss.briefs) ss.briefs = [];
-        ss.briefs.push({
+        if (!ss.briefs) ss.briefs = d.fresh([]);
+        d.at(ss, "briefs").push({
           reader: e.payload.reader,
           kind: e.payload.kind,
           seq: e.seq,
@@ -168,25 +221,25 @@ export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState
       break;
     }
     case "session.status.reported": {
-      const ss = s.sessions[e.payload.sessionId];
+      const ss = session(e.payload.sessionId);
       if (ss) ss.report = e.payload;
-      for (const c of Object.values(s.claims)) {
-        if (c.sessionId === e.payload.sessionId && c.status === "active")
-          c.lastTouchedTurn = e.payload.turn;
-      }
+      eachActiveClaim(e.payload.sessionId, (c) => {
+        c.lastTouchedTurn = e.payload.turn;
+      });
       break;
     }
     case "session.closed": {
-      const ss = s.sessions[e.payload.sessionId];
+      const ss = session(e.payload.sessionId);
       if (ss) ss.open = false;
-      for (const c of Object.values(s.claims))
-        if (c.sessionId === e.payload.sessionId && c.status === "active") c.status = "released";
+      eachActiveClaim(e.payload.sessionId, (c) => {
+        c.status = "released";
+      });
       break;
     }
     case "claim.requested": {
       const owner = s.sessions[e.payload.sessionId]?.ownerId ?? e.actor;
       const turn = s.sessions[e.payload.sessionId]?.report?.turn ?? 0;
-      s.claims[e.payload.claimId] = {
+      d.at(s, "claims")[e.payload.claimId] = d.fresh({
         id: e.payload.claimId,
         sessionId: e.payload.sessionId,
         ownerId: owner,
@@ -196,49 +249,54 @@ export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState
         requestedSeq: e.seq,
         status: "pending",
         lastTouchedTurn: turn,
-      };
+      });
+      if (index?.bySession) indexClaim(index.bySession, e.payload.sessionId, e.payload.claimId);
       break;
     }
     case "claim.granted": {
-      const c = s.claims[e.payload.claimId];
-      if (c && c.status === "pending") c.status = "active";
+      if (s.claims[e.payload.claimId]?.status !== "pending") break;
+      const c = claim(e.payload.claimId);
+      if (c) c.status = "active";
       break;
     }
     case "claim.denied": {
-      const c = s.claims[e.payload.claimId];
-      if (c && c.status === "pending") c.status = "denied";
+      if (s.claims[e.payload.claimId]?.status !== "pending") break;
+      const c = claim(e.payload.claimId);
+      if (c) c.status = "denied";
       break;
     }
     case "claim.released": {
-      const c = s.claims[e.payload.claimId];
-      if (c && c.status === "active") c.status = "released";
+      if (s.claims[e.payload.claimId]?.status !== "active") break;
+      const c = claim(e.payload.claimId);
+      if (c) c.status = "released";
       break;
     }
     case "claim.expired": {
-      const c = s.claims[e.payload.claimId];
-      if (c && c.status === "active") c.status = "expired";
+      if (s.claims[e.payload.claimId]?.status !== "active") break;
+      const c = claim(e.payload.claimId);
+      if (c) c.status = "expired";
       break;
     }
     case "claim.violation":
-      s.violations.push({ ...e.payload, seq: e.seq });
+      d.at(s, "violations").push({ ...e.payload, seq: e.seq });
       break;
     case "project.directive.submitted":
-      s.directives[e.payload.directiveId] = {
+      d.at(s, "directives")[e.payload.directiveId] = d.fresh({
         id: e.payload.directiveId,
         author: e.actor,
         input: e.payload.input,
         targets: e.payload.targets,
         seq: e.seq,
         status: "active",
-      };
+      });
       break;
     case "project.directive.withdrawn": {
-      const d = s.directives[e.payload.directiveId];
-      if (d) d.status = "withdrawn";
+      if (!s.directives[e.payload.directiveId]) break;
+      d.at(d.at(s, "directives"), e.payload.directiveId).status = "withdrawn";
       break;
     }
     case "fleet.contention.opened":
-      s.contentions[e.payload.contentionId] = {
+      d.at(s, "contentions")[e.payload.contentionId] = d.fresh({
         id: e.payload.contentionId,
         kind: e.payload.kind,
         sessionIds: e.payload.sessionIds,
@@ -248,27 +306,29 @@ export function reduceProject(prev: ProjectState, e: ProjectEvent): ProjectState
         resolved: false,
         winnerSessionId: null,
         note: "",
-      };
+      });
       break;
     case "fleet.contention.resolved": {
-      const c = s.contentions[e.payload.contentionId];
-      if (c) {
-        c.resolved = true;
-        c.winnerSessionId = e.payload.winnerSessionId;
-        c.note = e.payload.note;
-      }
+      if (!s.contentions[e.payload.contentionId]) break;
+      const c = d.at(d.at(s, "contentions"), e.payload.contentionId);
+      c.resolved = true;
+      c.winnerSessionId = e.payload.winnerSessionId;
+      c.note = e.payload.note;
       break;
     }
     case "project.note.posted":
-      s.notes.push({ actor: e.actor, text: e.payload.text, seq: e.seq });
+      d.at(s, "notes").push({ actor: e.actor, text: e.payload.text, seq: e.seq });
       break;
   }
   return s;
 }
 
+/** Fold a ledger, onto `from` when given (which is not changed). One draft for the whole ledger. */
 export function foldProject(events: readonly ProjectEvent[], from?: ProjectState): ProjectState {
+  const d = new Draft();
+  const index: ClaimIndex = { bySession: null };
   let s = from ?? initialProjectState();
-  for (const e of events) s = reduceProject(s, e);
+  for (const e of events) s = applyProject(d, s, e, index);
   return s;
 }
 

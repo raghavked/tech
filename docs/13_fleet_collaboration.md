@@ -188,7 +188,8 @@ on (pending, rule not `none`, their rank at or above the rule's, no ballot of th
 handoffs offered to them, never mentions. It also carries the top gate with its quorum (the
 most consequential risk class first, then the oldest), the open sessions by live status, and
 the tokens the person's sessions spent today. The logs keep a logical clock, so the server
-counts model calls as they land into `store/usage-days.json`, attributed to the session owner
+counts model calls as they land into the store's `usage-days` document (`usage-days.json`
+in a folder store, a row of `docs` in a database), attributed to the session owner
 like `/api/usage`, and keeps fourteen days. Every push payload and `GET /api/notifications`
 carry the same figure as `needsYou`, so the badge, the tab and the sentence agree.
 

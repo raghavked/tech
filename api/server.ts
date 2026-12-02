@@ -7,10 +7,15 @@
  * it does against `henosis serve`.
  *
  * One HenosisServer is built per function instance, lazily on the first request, from the
- * environment:
+ * environment. A request waits a few seconds for that build; when the store takes longer to
+ * load, it is answered 503 with Retry-After and "still loading" while the build goes on.
  *
  *   HENOSIS_STORE=postgres + HENOSIS_DATABASE_URL   the store (file under HENOSIS_DIR otherwise)
- *   HENOSIS_DIR                                      the blobs root (/tmp/henosis-store by default)
+ *   HENOSIS_DIR                                      the file store's folder; on postgres, where a
+ *                                                    copy of file contents is kept on this instance
+ *                                                    (/tmp/henosis-store by default)
+ *   HENOSIS_BOOT_WAIT_MS                             how long a request waits for the build before it
+ *                                                    is answered "still loading" (8000 by default)
  *   HENOSIS_KEYS_SECRET                              seals the model key each workspace connects
  *   HENOSIS_TENANCY                                  `workspaces` (the default under Supabase
  *                                                    sign-in) or `shared`
@@ -38,10 +43,12 @@ import type { Duplex } from "node:stream";
 import { parseSmtpUrl, SmtpMailer } from "@henosis/email";
 import { defaultTools, ScriptedModel } from "@henosis/runner";
 import {
+  answerLoading,
   authConfigFromEnv,
   HenosisServer,
   keysSecretFrom,
   openLiveStore,
+  refuseUpgradeLoading,
   StoreBusyError,
   storeKindOf,
   tenancyFromEnv,
@@ -50,6 +57,13 @@ import {
 
 /** Fluid compute: a session's websocket may stay open this long (seconds). */
 export const config = { maxDuration: 300 };
+
+/**
+ * How long a request waits for the server to be built before it is answered "still loading".
+ * A store that loads in a few seconds answers its first request itself; one that takes longer
+ * answers 503 with Retry-After instead of holding the request until the platform ends it.
+ */
+const BOOT_WAIT_MS = Number(process.env.HENOSIS_BOOT_WAIT_MS) || 8000;
 
 /** Where the rewrites land; the server strips it from every route it is asked for. */
 const API_PREFIX = "/api/server";
@@ -171,21 +185,35 @@ process.on("unhandledRejection", (reason) => {
   );
 });
 
-// Until the server is attached, every request waits for the build and is then replayed to it;
-// after that these listeners do nothing and the server's own take over.
+/** The build, or "still loading" when it has not finished within the wait. */
+function bootSoon(): Promise<"up" | "loading"> {
+  let timer: NodeJS.Timeout | null = null;
+  const late = new Promise<"loading">((resolve) => {
+    timer = setTimeout(() => resolve("loading"), BOOT_WAIT_MS);
+  });
+  return Promise.race([boot().then(() => "up" as const), late]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+// Until the server is attached, a request waits a few seconds for the build and is then
+// replayed to it; when the build takes longer (a large store) the request is answered "still
+// loading, try again" and the build goes on. After that these listeners do nothing and the
+// server's own take over.
 http.on("request", (req: IncomingMessage, res: ServerResponse) => {
   normalize(req);
   if (attached) return;
-  boot().then(
-    () => http.emit("request", req, res),
+  bootSoon().then(
+    (state) => (state === "up" ? http.emit("request", req, res) : answerLoading(res)),
     (err: unknown) => fail(res, err),
   );
 });
 http.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   normalize(req);
   if (attached) return;
-  boot().then(
-    () => http.emit("upgrade", req, socket, head),
+  bootSoon().then(
+    (state) =>
+      state === "up" ? http.emit("upgrade", req, socket, head) : refuseUpgradeLoading(socket),
     () => socket.destroy(),
   );
 });

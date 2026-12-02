@@ -271,18 +271,19 @@ describe("mirror store over postgres", () => {
       appendEvents: (k, id, ev, br) => store.appendEvents(k, id, ev, br),
       listLogs: (k) => store.listLogs(k),
       readDoc: (n) => store.readDoc(n),
-      writeDoc: () => Promise.reject(new Error("connection lost")),
+      // The database answered and said no: not a lost connection, which is waited for.
+      writeDoc: () => Promise.reject(new Error("value too long")),
       listDocs: () => store.listDocs(),
       close: async () => {
         closed = true;
         await store.close();
       },
     };
-    const mirror = await MirrorStore.open(flaky, { log: (l) => lines.push(l) });
+    const mirror = await MirrorStore.open(flaky, { log: (l) => lines.push(l), retryMs: 1 });
     mirror.writeDoc("orgs", { orgs: [] });
     mirror.writeLog("session", "s1", sampleSession().log.serialize());
-    await expect(mirror.flush()).rejects.toThrow(/connection lost/);
-    expect(lines).toEqual(["store: write failed: connection lost"]);
+    await expect(mirror.flush()).rejects.toThrow(/value too long/);
+    expect(lines).toEqual(["store: write failed: value too long"]);
     // The queue kept going past the failure; the second write landed.
     expect(await store.listLogs("session")).toEqual(["s1"]);
     await mirror.close();

@@ -11,8 +11,6 @@
  * session states in the person's projects; the day's tokens come from `UsageDays`, which
  * counts model calls as they land because the logs keep only a logical clock.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   type ApprovalRecord,
   describeRule,
@@ -40,7 +38,8 @@ import {
 import type { SessionHost } from "./host.js";
 import { describeCall } from "./notify.js";
 import type { ProjectHost } from "./projectHost.js";
-import { atomicWrite } from "./storage.js";
+import { legacyDoc } from "./storage.js";
+import { FileStore, type LiveStore } from "./store/index.js";
 
 export const GLANCE_PATH = "/api/glance";
 /** Approve or Deny from a widget: the App Intent's server half (`castGlanceVote`). */
@@ -54,30 +53,40 @@ export function dayOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** The store document the per-day totals are kept in (`usage-days.json` in a folder store). */
+export const USAGE_DAYS_DOC = "usage-days";
+
 /**
- * Per-day, per-person token totals, persisted at `<root>/usage-days.json`. The server adds
- * every `agent.model.completed` as it lands, attributed to the session's owner (the same
- * attribution `/api/usage` uses), so "tokens today" survives a restart. Writes are debounced.
+ * Per-day, per-person token totals, kept as the store's `usage-days` document: the file
+ * `<root>/usage-days.json` in a folder store, a row in a database, so the figure survives the
+ * machine as well as a restart. The server adds every `agent.model.completed` as it lands,
+ * attributed to the session's owner (the same attribution `/api/usage` uses). Writes are
+ * debounced.
  */
 export class UsageDays {
   private days: Record<string, Record<string, Usage>> = {};
-  private readonly path: string;
+  private readonly store: LiveStore;
   private timer: NodeJS.Timeout | null = null;
 
+  /**
+   * `legacyRoot`: a folder that may hold `usage-days.json` from before the totals were kept
+   * with the store (a server on a database kept them on its own disk); read once when the
+   * store has none yet.
+   */
   constructor(
-    root: string,
+    rootOrStore: string | LiveStore,
     private readonly clock: () => number = () => Date.now(),
+    legacyRoot?: string,
   ) {
-    this.path = join(root, "usage-days.json");
-    if (existsSync(this.path)) {
-      try {
-        const data = JSON.parse(readFileSync(this.path, "utf8")) as {
-          days?: Record<string, Record<string, Usage>>;
-        };
-        this.days = data.days ?? {};
-      } catch {
-        /* start empty */
-      }
+    this.store = typeof rootOrStore === "string" ? new FileStore(rootOrStore) : rootOrStore;
+    try {
+      const data = (this.store.readDoc(USAGE_DAYS_DOC) ??
+        legacyDoc(legacyRoot, USAGE_DAYS_DOC)) as {
+        days?: Record<string, Record<string, Usage>>;
+      } | null;
+      this.days = data?.days ?? {};
+    } catch {
+      /* start empty */
     }
   }
 
@@ -117,7 +126,7 @@ export class UsageDays {
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    atomicWrite(this.path, JSON.stringify({ days: this.days }));
+    this.store.writeDoc(USAGE_DAYS_DOC, { days: this.days });
   }
 }
 

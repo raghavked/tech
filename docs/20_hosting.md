@@ -58,7 +58,8 @@ Set these on the Vercel project (Production, and Preview if previews should work
 | --- | --- | --- |
 | `HENOSIS_STORE` | `postgres` | the store; unset or `file` keeps a file store under `HENOSIS_DIR` |
 | `HENOSIS_DATABASE_URL` | the session pooler URL (see below) | `openLiveStore("postgres", …)` |
-| `HENOSIS_DIR` | optional, `/tmp/henosis-store` by default | where blobs (and the usage and saved-search files) live |
+| `HENOSIS_DIR` | optional, `/tmp/henosis-store` by default | with `HENOSIS_STORE=postgres`, a copy of file contents on this instance's disk (the database holds them, see "What is kept where"); with a file store, the store itself |
+| `HENOSIS_BOOT_WAIT_MS` | optional, `8000` by default | how long a request waits for a starting instance before it is answered "still loading" (see "Starts, stalls and outages") |
 | `HENOSIS_AUTH` | `supabase`, or `accounts` | sign-in through Supabase Auth, or the server's own accounts with no outside service ("Built-in accounts" below; then the `SUPABASE_*` rows are not needed) |
 | `SUPABASE_URL` | `https://<ref>.supabase.co` | the project; its JWKS is `<url>/auth/v1/.well-known/jwks.json` and its issuer `<url>/auth/v1` |
 | `SUPABASE_ANON_KEY` | the project's anon (publishable) key | handed to the browser by `GET /api/auth` |
@@ -152,12 +153,15 @@ workspace without a key of its own then runs on.
 ## Pointing the deployment at a fresh Supabase project
 
 1. In the project's SQL editor, run `scripts/supabase-setup.sql` with `:password` replaced by
-   the password the server will connect with. It creates the `henosis` schema, the three
-   store tables (`branches`, `events`, `docs`, exactly as `PostgresStore.ensureSchema()`
-   creates them), and the login role `henosis_app` with `search_path = henosis, public` and
-   grants on the schema and its present and future tables. The store's table names are
-   unqualified, so the search path is what puts them in that schema; `ensureSchema()` runs
-   `create table if not exists` on every start and creates no schema and no extension.
+   the password the server will connect with. It creates the `henosis` schema, the store's
+   tables (`branches`, `events`, `docs`, `blobs`, `leases`, exactly as
+   `PostgresStore.ensureSchema()` creates them), and the login role `henosis_app` with
+   `search_path = henosis, public` and grants on the schema and its present and future
+   tables. The store's table names are unqualified, so the search path is what puts them in
+   that schema; `ensureSchema()` runs `create table if not exists` (and `alter table ... add
+   column if not exists` for a column added since) on every start and creates no schema and
+   no extension. A database made by an earlier version needs nothing run by hand: the next
+   start adds the `blobs` table and the `version` column of `docs`.
 2. Set `HENOSIS_DATABASE_URL` to the session pooler URL from the project's connection
    settings, with that role: `postgresql://henosis_app.<ref>:<password>@<pooler-host>:5432/postgres`
    (the pooler's session mode; the server holds one pool and runs transactions on it).
@@ -294,6 +298,82 @@ hour. The command writes only `account-resets`, beside a running server. Either 
 ends every session of the account. A workspace admin cannot reset another person's password
 in this version.
 
+## What the database store promises
+
+`packages/server/src/store/mirror.ts` keeps every log and document in memory and writes
+through to Postgres on a queue. Four things hold for that queue.
+
+- **Nothing is told before it is stored.** A websocket message and the answer to a request
+  that changes something leave the server only once every write made so far is in the
+  database (`store/outbox.ts`). A process that is killed loses only what nobody was told.
+  The cost is a wait: a session flushes its events 20 ms after the first of a burst, so a
+  single note comes back in about 23 ms on a local database, where it used to come back in
+  under a millisecond without being stored. A burst does not pay it per event: everything
+  waiting when the database is free goes as one batch with one commit, and 200 notes sent
+  at once came back in 77 ms.
+- **No document write is lost.** Each row of `docs` has a `version` that goes up by one with
+  every write. Before a write the server still reads again what another process may have
+  changed (`MirrorStore.refreshDocs`), but it asks for versions only, reads the documents
+  whose version moved, and never replaces a document that has a write of its own on the
+  way. A hundred people accepting one invitation at once are all members afterwards.
+- **A database that goes away is waited for.** The pool's errors are handled, so a restart
+  or a failover of the database does not end the server. A write that could not reach the
+  database is tried again, 100 ms later, then 200, up to every 5 seconds, for as long as it
+  takes. Meanwhile every request, `/api/health` included, is answered 503 with
+  `Retry-After: 2` and `{"ok": false, "database": "away", "error": "The database is not
+  answering. Try again in a moment."}`, and nothing is sent on a socket. When the database
+  answers, the queue is written and the same process carries on. A request that was waiting
+  for its change to be stored is answered 503 after 10 seconds; the change is kept and
+  written when the database is back, so asking again is safe for everything the app sends.
+- **A write the database refuses stops the server.** Another process's event in the way
+  (a conflict), or an error the database answered three times, means memory holds more than
+  the database does. The process ends, as it does when it loses the lease, and the next one
+  loads the database as it is.
+
+## Starts, stalls and outages
+
+- `henosis serve` opens its port before it reads the store. Until the store is loaded every
+  request is answered 503 with `Retry-After: 2` and `{"ok": false, "loading": true, "error":
+  "The server is still loading. Try again in a moment."}`; `/api/health` says the same, and
+  a websocket upgrade is refused with 503. A load balancer or a health check sees a server
+  that is starting, not one that is gone.
+- The hosted function builds its server on the first request. A request waits up to
+  `HENOSIS_BOOT_WAIT_MS` (8 seconds) for that, which covers a small store; past it the request
+  is answered "still loading" as above while the build goes on, instead of being held until
+  the platform ends it at 300 seconds.
+- A start reads the logs a hundred to a round trip, every document in one read, and file
+  contents a hundred to a read.
+
+## What is kept where
+
+With `HENOSIS_STORE=postgres` (and `henosis serve --store postgres`) the database holds
+everything a person would miss:
+
+| What | Where | Notes |
+| --- | --- | --- |
+| Session, ledger, memory and chat logs | `events`, `branches` | one row per event |
+| File contents (every version a session wrote) | `blobs (scope, hash, content)` | `scope` is the session; removed with the session. One version holds at most 8 MB of UTF-8 text: a larger write is refused with "This file is too large to keep: one version holds at most 8 MB." |
+| Each person's inbox | `docs`, one document per person named `inbox-<hash of their id>` | the newest 200 items per person |
+| Saved searches | `docs`, document `searches` | |
+| Tokens per person per day | `docs`, document `usage-days` | fourteen days |
+| Workspaces, people, invitations, sealed keys, policy and the rest | `docs` | as before |
+
+`HENOSIS_DIR` then holds only a copy of file contents, written as sessions open, for the
+parts of the server that read the disk. An instance that starts with an empty folder is given
+every version back from the database. A server that kept file contents, `searches.json` and
+`usage-days.json` on its own disk before this (any `--store postgres` server of an earlier
+version) hands them to the database the first time it starts with the same `--dir`: file
+contents as each session opens, the two documents when the database has none yet. A file
+version larger than 8 MB written before the limit stays on that disk and the log says so.
+
+A folder store (`henosis serve` without `--store`) is unchanged: file contents under
+`sessions/<id>/blobs/`, `searches.json` and `usage-days.json` in the store folder. The inbox
+is new there too: `inbox-<hash>.json` beside them, one per person, so it survives a restart.
+
+`henosis migrate` copies logs and documents (the inbox, saved searches and usage days are
+documents). It does not copy file contents: start the server on the database once with the
+old folder as `--dir`, and they are taken in as described above.
+
 ## Known limits (a demo-grade deployment)
 
 - **One instance serves the store.** A `HenosisServer` folds every log in memory and writes
@@ -313,21 +393,30 @@ in this version.
   refuses to replace what another writer stored: an append never overwrites a different
   event at the same place, and a log is created only where none of that id exists, so a
   session id one workspace holds is not taken over through another instance. The documents
-  (orgs, users, agents, invitations, the sealed keys) are still read again from the database
+  (orgs, users, agents, invitations, the sealed keys) are still checked against the database
   before every write and before a change that waited on its body or on the provider
-  (`MirrorStore.refreshDocs`). `henosis serve --store postgres` holds the same lease;
+  (`MirrorStore.refreshDocs`): their versions are read, and only a document another process
+  changed is read whole. `henosis serve --store postgres` holds the same lease;
   `henosis digest` reads beside it without one. The production shape is one long-lived
   `henosis serve --store postgres` process; the Vercel function is fine for a small team
   and for demos.
-- **Blobs are ephemeral.** Blobs, the usage days file and saved searches live under
-  `HENOSIS_DIR` (`/tmp`), which does not survive an instance; the logs and documents are in
-  Postgres. A `blobs` table is the next step (docs/04, "Storage").
+- **The whole store is in memory.** File contents included: a start reads every log,
+  document and file version from Postgres, and memory grows with the database. Reading on
+  demand is the next step.
+- **Push subscriptions and the inbox are whole documents.** An inbox is rewritten whole when
+  it changes (at most 200 items), and every refresh lists one version per person.
+- **When a file version was stored** (`storedAt` in the Work panel) comes from the copy on
+  this instance's disk, so on a replaced instance it is the time the copy was made.
 - **Function duration.** A session's socket closes when the function's `maxDuration` (300 s)
   runs out; the client re-dials and rejoins from the last event it holds (`sinceSeq`), as it
   does on any drop. Long agent turns keep running only while something keeps the instance
   alive.
 - **Cold starts.** The first request after an idle period loads every log from Postgres
-  (`MirrorStore.open`); the function answers once that is done.
+  (`MirrorStore.open`). A request waits 8 seconds for that and is then answered "still
+  loading" with `Retry-After` until it is done ("Starts, stalls and outages"). Folding the
+  logs is linear in their length: a workspace of 1,238 sessions and 190,000 events (fourteen
+  months of a twelve-person company) is loaded and has answered its first page in 13
+  seconds, where it took 14 minutes on the same machine.
 - **Magic links.** The link in the email returns to `/app/` with the session in the URL
   fragment, which supabase-js reads before the router does; the code is the primary path
   because the link opens in whatever browser the mail client picks.

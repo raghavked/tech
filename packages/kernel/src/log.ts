@@ -124,7 +124,15 @@ export class ChainLog<
     return all.slice(0, idx + 1);
   }
 
+  /** The last event of a branch: its own newest, or the event it forked from when it has none yet. */
   head(branch: string): E | null {
+    const meta = this.branches.get(branch);
+    if (!meta) throw new Error(`unknown branch ${branch}`);
+    const own = this.ownEvents(branch);
+    if (own.length) return own[own.length - 1] as E;
+    // Nothing of its own: the history is the parent's up to the fork point, which is its end.
+    // Read through `eventsOf` so a fork point that is not on the parent still throws.
+    if (!meta.parent || !meta.forkPoint) return null;
     const all = this.eventsOf(branch);
     return all.length ? (all[all.length - 1] as E) : null;
   }

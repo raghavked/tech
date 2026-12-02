@@ -8,6 +8,8 @@ import type { AnyLog, LiveStore, LogKind } from "./types.js";
 export class LogWriter {
   /** Own events persisted per branch; null until the log is in the store. */
   private seen: Map<string, number> | null;
+  /** Ends the hold `touch` took on the store; null while the host holds nothing back. */
+  private release: (() => void) | null = null;
 
   constructor(
     private readonly store: LiveStore,
@@ -19,8 +21,27 @@ export class LogWriter {
     this.seen = persisted ? counts(persisted) : null;
   }
 
+  /**
+   * The host has an event it will flush a little later (it waits a moment so a burst is one
+   * write). A store that tells nobody of an event before it is stored (`LiveStore.hold`)
+   * waits for that flush too. Call it when the flush is scheduled; the flush ends it.
+   */
+  touch(): void {
+    if (!this.release && this.store.hold) this.release = this.store.hold();
+  }
+
   /** Persist what `log` holds beyond the last flush. Returns what it did, for tests and logs. */
   flush(log: AnyLog): "written" | "appended" | "unchanged" {
+    try {
+      return this.write(log);
+    } finally {
+      const release = this.release;
+      this.release = null;
+      release?.();
+    }
+  }
+
+  private write(log: AnyLog): "written" | "appended" | "unchanged" {
     const seen = this.seen;
     if (!seen) {
       // A log the store never held is created, not replaced: where another process made one

@@ -11,6 +11,7 @@
  * `route` (the client's hash path) beside the `link` (the henosis:// deep link every shell
  * understands), and an `age` in seconds at the time it was listed.
  */
+import { createHash } from "node:crypto";
 import type { ProjectEvent } from "@henosis/fleet";
 import { isRatingsRule, ruleFor } from "@henosis/kernel";
 import type { SessionEvent, SessionPolicy, ToolCall } from "@henosis/protocol";
@@ -188,15 +189,37 @@ function isStopSentence(summary: string): boolean {
   );
 }
 
+/** How many items a person's inbox keeps; past that the oldest make room. */
+export const INBOX_KEEP = 200;
+
+/** Every inbox document's name starts with this. */
+export const INBOX_DOC_PREFIX = "inbox-";
+
+/**
+ * The store document one person's inbox is kept in. A document's name is a file name and a
+ * row key, and a person's id may be an email or longer than either allows, so the name is a
+ * hash of the id and the id itself is inside the document.
+ */
+export function inboxDocOf(userId: string): string {
+  return `${INBOX_DOC_PREFIX}${createHash("sha256").update(userId).digest("hex").slice(0, 40)}`;
+}
+
 export class Notifier {
   private readonly inbox = new Map<string, Notification[]>();
   private readonly subs: PushSubscription[] = [];
   private readonly store: LiveStore;
   private counter = 0;
+  /** People whose inbox changed since it was last written. */
+  private readonly unsaved = new Set<string>();
+  private saveTimer: NodeJS.Timeout | null = null;
   /** The needs-you figure for a person, set by the server from its glance; rides in every payload. */
   badge: ((userId: string) => number) | null = null;
 
-  /** Push subscriptions live in the `push` document of the store (push.json under a root). */
+  /**
+   * Push subscriptions live in the `push` document of the store (push.json under a root).
+   * Each person's inbox is a document of its own (`inboxDocOf`), read here: what waited for
+   * someone before a restart, or before the machine was replaced, still waits after.
+   */
   constructor(
     rootOrStore: string | LiveStore,
     private readonly sender: Sender | null = null,
@@ -209,6 +232,46 @@ export class Notifier {
     } catch {
       /* start empty */
     }
+    try {
+      for (const name of this.store.listDocs()) {
+        if (!name.startsWith(INBOX_DOC_PREFIX)) continue;
+        const kept = this.store.readDoc(name) as {
+          userId?: unknown;
+          items?: unknown;
+        } | null;
+        if (typeof kept?.userId !== "string" || !Array.isArray(kept.items)) continue;
+        this.inbox.set(kept.userId, (kept.items as Notification[]).slice(-INBOX_KEEP));
+      }
+    } catch {
+      /* start empty */
+    }
+  }
+
+  /** An inbox changed: it is written a moment later, so a burst of notices is one write each. */
+  private changed(userId: string): void {
+    this.unsaved.add(userId);
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.flush();
+    }, 20);
+    this.saveTimer.unref();
+  }
+
+  /** Write every inbox that changed since the last write. */
+  flush(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    for (const userId of this.unsaved) {
+      try {
+        this.store.writeDoc(inboxDocOf(userId), { userId, items: this.inbox.get(userId) ?? [] });
+      } catch (err) {
+        this.log(
+          `inbox of ${userId} not kept: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    this.unsaved.clear();
   }
 
   subscribe(sub: PushSubscription): void {
@@ -227,11 +290,11 @@ export class Notifier {
   /** Take out of a person's inbox every item `gone` names (they left the place it came from). */
   drop(userId: string, gone: (n: Notification) => boolean): void {
     const box = this.inbox.get(userId);
-    if (box)
-      this.inbox.set(
-        userId,
-        box.filter((n) => !gone(n)),
-      );
+    if (!box) return;
+    const left = box.filter((n) => !gone(n));
+    if (left.length === box.length) return;
+    this.inbox.set(userId, left);
+    this.changed(userId);
   }
 
   subscriptions(userId: string): PushSubscription[] {
@@ -246,7 +309,11 @@ export class Notifier {
   }
 
   markRead(userId: string, ids: string[]): void {
-    for (const n of this.inbox.get(userId) ?? []) if (ids.includes(n.id)) n.read = true;
+    for (const n of this.inbox.get(userId) ?? []) {
+      if (!ids.includes(n.id) || n.read) continue;
+      n.read = true;
+      this.changed(userId);
+    }
   }
 
   /**
@@ -256,8 +323,12 @@ export class Notifier {
    */
   settle(tags: string[]): void {
     if (tags.length === 0) return;
-    for (const box of this.inbox.values())
-      for (const n of box) if (tags.includes(n.tag)) n.read = true;
+    for (const [userId, box] of this.inbox)
+      for (const n of box) {
+        if (!tags.includes(n.tag) || n.read) continue;
+        n.read = true;
+        this.changed(userId);
+      }
   }
 
   /**
@@ -296,8 +367,9 @@ export class Notifier {
     }
     if (earlier) box[box.indexOf(earlier)] = full;
     else box.push(full);
-    if (box.length > 200) box.splice(0, box.length - 200);
+    if (box.length > INBOX_KEEP) box.splice(0, box.length - INBOX_KEEP);
     this.inbox.set(userId, box);
+    this.changed(userId);
     if (this.sender) {
       for (const sub of this.subscriptions(userId)) {
         this.sender(sub, full).catch((err) =>

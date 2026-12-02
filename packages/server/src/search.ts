@@ -28,7 +28,8 @@ import type { SessionEvent } from "@henosis/protocol";
 import { memoryFeed } from "./memoryQuery.js";
 import type { OrgRegistry } from "./orgs.js";
 import type { ProjectHost } from "./projectHost.js";
-import { atomicWrite, listSessions, readLog, sessionDir } from "./storage.js";
+import { legacyDoc, listSessions, readLog, sessionDir } from "./storage.js";
+import { FileStore, type LiveStore } from "./store/index.js";
 import { fileQuery, matchFiles } from "./workApi.js";
 
 export const SEARCH_PATH = "/api/search";
@@ -738,29 +739,39 @@ export const MAX_SAVED_QUERY = 200;
 /** How many searches one person may keep. */
 export const MAX_SAVED_PER_PERSON = 20;
 
+/** The store document saved searches are kept in (`searches.json` in a folder store). */
+export const SAVED_SEARCHES_DOC = "searches";
+
+/**
+ * The searches people keep, as the store's `searches` document: the file
+ * `<root>/searches.json` in a folder store, a row in a database, so they survive the machine.
+ */
 export class SavedSearches {
-  private readonly path: string;
+  private readonly store: LiveStore;
   private saved: SavedSearch[] = [];
   private counter = 0;
   /** Each kept query parsed once, when it is kept or loaded, not again for every message. */
   private readonly parsed = new Map<string, ReturnType<typeof parseQuery>>();
 
-  constructor(root: string) {
-    this.path = join(root, "searches.json");
-    if (existsSync(this.path)) {
-      try {
-        const data = JSON.parse(readFileSync(this.path, "utf8")) as { saved: SavedSearch[] };
-        // A file written before the limits may hold more, or longer, than a person may keep.
-        const kept = new Map<string, number>();
-        this.saved = (data.saved ?? []).filter((s) => {
-          if (typeof s.q !== "string" || !s.q || s.q.length > MAX_SAVED_QUERY) return false;
-          const n = (kept.get(s.userId) ?? 0) + 1;
-          kept.set(s.userId, n);
-          return n <= MAX_SAVED_PER_PERSON;
-        });
-      } catch {
-        this.saved = [];
-      }
+  /**
+   * `legacyRoot`: a folder that may hold `searches.json` from before they were kept with the
+   * store (a server on a database kept them on its own disk); read once when the store has none.
+   */
+  constructor(rootOrStore: string | LiveStore, legacyRoot?: string) {
+    this.store = typeof rootOrStore === "string" ? new FileStore(rootOrStore) : rootOrStore;
+    try {
+      const data = (this.store.readDoc(SAVED_SEARCHES_DOC) ??
+        legacyDoc(legacyRoot, SAVED_SEARCHES_DOC)) as { saved?: SavedSearch[] } | null;
+      // A document written before the limits may hold more, or longer, than a person may keep.
+      const kept = new Map<string, number>();
+      this.saved = (data?.saved ?? []).filter((s) => {
+        if (typeof s.q !== "string" || !s.q || s.q.length > MAX_SAVED_QUERY) return false;
+        const n = (kept.get(s.userId) ?? 0) + 1;
+        kept.set(s.userId, n);
+        return n <= MAX_SAVED_PER_PERSON;
+      });
+    } catch {
+      this.saved = [];
     }
   }
 
@@ -851,6 +862,6 @@ export class SavedSearches {
   }
 
   private persist(): void {
-    atomicWrite(this.path, JSON.stringify({ saved: this.saved }));
+    this.store.writeDoc(SAVED_SEARCHES_DOC, { saved: this.saved });
   }
 }

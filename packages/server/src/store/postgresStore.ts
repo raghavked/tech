@@ -4,16 +4,30 @@
  *
  *   branches (kind, log_id, name, parent, fork_point, created_seq, ord)   one row per branch
  *   events   (kind, log_id, branch, seq, event jsonb)                     one row per event
- *   docs     (name, json jsonb)                                           orgs, users, push
+ *   docs     (name, json jsonb, version)                                  orgs, users, push
+ *   blobs    (scope, hash, content)                                       file versions by session
  *   leases   (name, holder, expires_at)                                   which process serves it
  *
  * A log exists when it has a branch row. `appendEvents` inserts rows and never replaces a
  * different event at a seq the log already holds; `createLog` writes a log only where none
- * exists; `writeLog` replaces the log in one transaction. The connection comes from `HENOSIS_DATABASE_URL` (`connect()`), or
- * any pool with the `pg` shape, which is how the tests run it on pg-mem without a server.
+ * exists; `writeLog` replaces the log in one transaction. A document carries a version that
+ * goes up by one with each write, so a reader can tell which documents changed without
+ * reading them. `batch` stores several writes with one commit. The connection comes from
+ * `HENOSIS_DATABASE_URL` (`connect()`), or any pool with the `pg` shape, which is how the
+ * tests run it on pg-mem without a server.
  */
 import type { BranchMeta, ChainEvent } from "@henosis/kernel";
-import { type AnyLog, checkId, type LogKind, type Store, StoreConflictError } from "./types.js";
+import {
+  type AnyLog,
+  checkId,
+  type LogKind,
+  MAX_BLOB_BYTES,
+  type Store,
+  StoreConflictError,
+  type StoredBlob,
+  type StoreOp,
+  type VersionedDoc,
+} from "./types.js";
 
 export interface PgQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
@@ -23,6 +37,8 @@ export interface PgQueryable {
 export interface PgPool extends PgQueryable {
   connect(): Promise<PgQueryable & { release(): void }>;
   end(): Promise<void>;
+  /** `pg` tells the pool of a connection that broke while idle; unheard, that ends the process. */
+  on?(event: "error", listener: (err: Error) => void): unknown;
 }
 
 const SCHEMA = [
@@ -48,6 +64,14 @@ const SCHEMA = [
     name text primary key,
     json jsonb not null
   )`,
+  // A database made before documents were counted gets the column; its documents start at 0.
+  `alter table docs add column if not exists version bigint not null default 0`,
+  `create table if not exists blobs (
+    scope text not null,
+    hash text not null,
+    content text not null,
+    primary key (scope, hash)
+  )`,
   `create table if not exists leases (
     name text primary key,
     holder text not null,
@@ -71,8 +95,20 @@ const UPSERT_BRANCH = `insert into branches (kind, log_id, name, parent, fork_po
 /** Rows per insert statement; well under the driver's parameter limit. */
 const CHUNK = 200;
 
+/** How many logs one read asks for (`readLogs`). */
+const LOGS_PER_READ = 100;
+
 export class PostgresStore implements Store {
-  constructor(private readonly pool: PgPool) {}
+  /**
+   * Told when a pooled connection broke while nobody was using it (the database restarted, a
+   * proxy closed it). The pool drops the connection and opens another when it is next asked.
+   */
+  onPoolError: ((err: Error) => void) | null = null;
+
+  constructor(private readonly pool: PgPool) {
+    // Without a listener `pg` throws this from the event loop and the process ends.
+    pool.on?.("error", (err) => this.onPoolError?.(err));
+  }
 
   /** A store on the database `HENOSIS_DATABASE_URL` (or `url`) names; the schema is not created here. */
   static async connect(url = process.env.HENOSIS_DATABASE_URL): Promise<PostgresStore> {
@@ -86,7 +122,7 @@ export class PostgresStore implements Store {
     return new PostgresStore(new Pool({ connectionString: url }));
   }
 
-  /** Create the three tables when they are missing; safe to run on every start. */
+  /** Create the tables (and the columns added since) when they are missing; safe to run on every start. */
   async ensureSchema(): Promise<void> {
     for (const ddl of SCHEMA) await this.pool.query(ddl);
   }
@@ -120,16 +156,67 @@ export class PostgresStore implements Store {
     return { version: 1, branches: metas, events };
   }
 
+  /**
+   * Several logs of one kind in two reads per hundred, not two per log: what a start that
+   * loads the whole store spends on round trips is then a hundredth of what it was.
+   */
+  async readLogs(kind: LogKind, ids: string[]): Promise<Map<string, AnyLog>> {
+    const out = new Map<string, AnyLog>();
+    for (let at = 0; at < ids.length; at += LOGS_PER_READ) {
+      const chunk = ids.slice(at, at + LOGS_PER_READ).map((id) => checkId(kind, id));
+      const marks = chunk.map((_, i) => `$${i + 2}`).join(", ");
+      const branches = await this.pool.query(
+        `select log_id, name, parent, fork_point, created_seq from branches
+         where kind = $1 and log_id in (${marks}) order by log_id, ord, name`,
+        [kind, ...chunk],
+      );
+      for (const r of branches.rows) {
+        const id = r.log_id as string;
+        let log = out.get(id);
+        if (!log) {
+          log = { version: 1, branches: [], events: {} };
+          out.set(id, log);
+        }
+        log.events[r.name as string] = [];
+        log.branches.push({
+          name: r.name as string,
+          parent: (r.parent as string | null) ?? null,
+          forkPoint: (r.fork_point as string | null) ?? null,
+          createdSeq: Number(r.created_seq),
+        });
+      }
+      const rows = await this.pool.query(
+        `select log_id, branch, event from events
+         where kind = $1 and log_id in (${marks}) order by log_id, branch, seq`,
+        [kind, ...chunk],
+      );
+      for (const r of rows.rows) {
+        const log = out.get(r.log_id as string);
+        if (!log) continue;
+        const branch = r.branch as string;
+        let own = log.events[branch];
+        if (!own) {
+          own = [];
+          log.events[branch] = own;
+        }
+        own.push(orderedEvent(r.event));
+      }
+    }
+    return out;
+  }
+
   async writeLog(kind: LogKind, id: string, log: AnyLog): Promise<void> {
     checkId(kind, id);
-    await this.transaction(async (c) => {
-      await c.query("delete from events where kind = $1 and log_id = $2", [kind, id]);
-      await c.query("delete from branches where kind = $1 and log_id = $2", [kind, id]);
-      await this.putBranches(c, kind, id, log.branches);
-      const all: ChainEvent[] = [];
-      for (const b of log.branches) all.push(...(log.events[b.name] ?? []));
-      await this.putEvents(c, kind, id, all);
-    });
+    await this.transaction((c) => this.writeLogIn(c, kind, id, log));
+  }
+
+  private async writeLogIn(c: PgQueryable, kind: LogKind, id: string, log: AnyLog): Promise<void> {
+    await c.query("delete from events where kind = $1 and log_id = $2", [kind, id]);
+    await c.query("delete from branches where kind = $1 and log_id = $2", [kind, id]);
+    await this.putBranches(c, kind, id, log.branches);
+    const all: ChainEvent[] = [];
+    for (const b of log.branches) all.push(...(log.events[b.name] ?? []));
+    await this.putEvents(c, kind, id, all);
   }
 
   async appendEvents(
@@ -140,45 +227,108 @@ export class PostgresStore implements Store {
   ): Promise<void> {
     checkId(kind, id);
     if (!events.length && !branches) return;
-    await this.transaction(async (c) => {
-      if (branches) await this.putBranches(c, kind, id, branches);
-      // A branch named by an event but announced by nobody (the first append of a new log,
-      // or a caller that skipped `branches`) still gets its row, so the log stays listable.
-      const have = await c.query("select name from branches where kind = $1 and log_id = $2", [
-        kind,
-        id,
-      ]);
-      const known = new Set(have.rows.map((r) => r.name as string));
-      const missing = [...new Set(events.map((e) => e.branch))].filter((n) => !known.has(n));
-      if (missing.length)
-        await this.putBranches(
-          c,
-          kind,
-          id,
-          missing.map((name) => ({ name, parent: null, forkPoint: null, createdSeq: 0 })),
-          known.size,
-        );
-      await this.putEvents(c, kind, id, events, true);
-      await this.refuseOverwrite(c, kind, id, events);
-    });
+    await this.transaction((c) => this.appendEventsIn(c, kind, id, events, branches));
   }
 
-  /** Write a log the database must not hold yet; one that is already there is left as it is. */
+  private async appendEventsIn(
+    c: PgQueryable,
+    kind: LogKind,
+    id: string,
+    events: ChainEvent[],
+    branches?: BranchMeta[],
+  ): Promise<void> {
+    if (!events.length && !branches) return;
+    if (branches) await this.putBranches(c, kind, id, branches);
+    // A branch named by an event but announced by nobody (the first append of a new log,
+    // or a caller that skipped `branches`) still gets its row, so the log stays listable.
+    const have = await c.query("select name from branches where kind = $1 and log_id = $2", [
+      kind,
+      id,
+    ]);
+    const known = new Set(have.rows.map((r) => r.name as string));
+    const missing = [...new Set(events.map((e) => e.branch))].filter((n) => !known.has(n));
+    if (missing.length)
+      await this.putBranches(
+        c,
+        kind,
+        id,
+        missing.map((name) => ({ name, parent: null, forkPoint: null, createdSeq: 0 })),
+        known.size,
+      );
+    await this.putEvents(c, kind, id, events, true);
+    await this.refuseOverwrite(c, kind, id, events);
+  }
+
+  /**
+   * Write a log the database must not hold yet; one that is already there is left as it is.
+   * The same log sent a second time is not a conflict: a write whose answer was lost when the
+   * connection broke is sent again, and finds its own first event already stored.
+   */
   async createLog(kind: LogKind, id: string, log: AnyLog): Promise<void> {
     checkId(kind, id);
-    await this.transaction(async (c) => {
-      const have = await c.query(
-        "select name from branches where kind = $1 and log_id = $2 limit 1",
-        [kind, id],
-      );
-      if (have.rows.length)
+    await this.transaction((c) => this.createLogIn(c, kind, id, log));
+  }
+
+  private async createLogIn(c: PgQueryable, kind: LogKind, id: string, log: AnyLog): Promise<void> {
+    const all: ChainEvent[] = [];
+    for (const b of log.branches) all.push(...(log.events[b.name] ?? []));
+    const have = await c.query(
+      "select name from branches where kind = $1 and log_id = $2 limit 1",
+      [kind, id],
+    );
+    if (have.rows.length) {
+      const first = all[0];
+      const held = first
+        ? await c.query(
+            "select event from events where kind = $1 and log_id = $2 and branch = $3 and seq = $4",
+            [kind, id, first.branch, first.seq],
+          )
+        : { rows: [] };
+      if (!first || (held.rows[0]?.event as ChainEvent | undefined)?.id !== first.id)
         throw new StoreConflictError(`the store already holds a ${kind} log called ${id}`);
-      const all: ChainEvent[] = [];
-      for (const b of log.branches) all.push(...(log.events[b.name] ?? []));
-      await this.putBranches(c, kind, id, log.branches);
-      await this.putEvents(c, kind, id, all, true);
-      await this.refuseOverwrite(c, kind, id, all);
+    }
+    await this.putBranches(c, kind, id, log.branches);
+    await this.putEvents(c, kind, id, all, true);
+    await this.refuseOverwrite(c, kind, id, all);
+  }
+
+  /**
+   * Several writes with one commit: all are stored or none is. A refused write (another
+   * writer's event in the way) refuses the whole batch, and the caller sends them one by one
+   * to find which.
+   */
+  async batch(ops: StoreOp[]): Promise<(number | undefined)[]> {
+    const out: (number | undefined)[] = [];
+    if (!ops.length) return out;
+    for (const o of ops)
+      checkId(o.op === "writeDoc" ? "doc" : o.op === "putBlob" ? "session" : o.kind, idOf(o));
+    await this.transaction(async (c) => {
+      out.length = 0;
+      for (const o of ops) out.push(await this.applyIn(c, o));
     });
+    return out;
+  }
+
+  private async applyIn(c: PgQueryable, o: StoreOp): Promise<number | undefined> {
+    switch (o.op) {
+      case "writeLog":
+        await this.writeLogIn(c, o.kind, o.id, o.log);
+        return undefined;
+      case "createLog":
+        await this.createLogIn(c, o.kind, o.id, o.log);
+        return undefined;
+      case "appendEvents":
+        await this.appendEventsIn(c, o.kind, o.id, o.events, o.branches);
+        return undefined;
+      case "deleteLog":
+        await this.deleteLogIn(c, o.kind, o.id);
+        return undefined;
+      case "writeDoc":
+        return this.writeDocIn(c, o.name, o.json);
+      case "putBlob":
+        await this.putBlobIn(c, o.scope, o.hash, o.content);
+        return undefined;
+    }
   }
 
   // ---- the lease: one process serves a database at a time (lease.ts) ---------------------
@@ -256,10 +406,14 @@ export class PostgresStore implements Store {
 
   async deleteLog(kind: LogKind, id: string): Promise<void> {
     checkId(kind, id);
-    await this.transaction(async (c) => {
-      await c.query("delete from events where kind = $1 and log_id = $2", [kind, id]);
-      await c.query("delete from branches where kind = $1 and log_id = $2", [kind, id]);
-    });
+    await this.transaction((c) => this.deleteLogIn(c, kind, id));
+  }
+
+  private async deleteLogIn(c: PgQueryable, kind: LogKind, id: string): Promise<void> {
+    await c.query("delete from events where kind = $1 and log_id = $2", [kind, id]);
+    await c.query("delete from branches where kind = $1 and log_id = $2", [kind, id]);
+    // A session's file versions go with its log.
+    if (kind === "session") await c.query("delete from blobs where scope = $1", [id]);
   }
 
   async readDoc(name: string): Promise<unknown> {
@@ -269,17 +423,98 @@ export class PostgresStore implements Store {
     return r.rows.length ? (r.rows[0]?.json ?? null) : null;
   }
 
-  async writeDoc(name: string, json: unknown): Promise<void> {
-    await this.pool.query(
-      `insert into docs (name, json) values ($1, $2::jsonb)
-       on conflict (name) do update set json = excluded.json`,
-      [checkId("doc", name), JSON.stringify(json)],
-    );
+  /** Write a document whole; answers its new version (one more than the store held). */
+  async writeDoc(name: string, json: unknown): Promise<number> {
+    return this.writeDocIn(this.pool, checkId("doc", name), json);
+  }
+
+  private async writeDocIn(c: PgQueryable, name: string, json: unknown): Promise<number> {
+    const body = JSON.stringify(json);
+    // Twice at most: a document nobody wrote yet is inserted, and when another writer
+    // inserted it between the two statements the update finds it the second time round.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const updated = await c.query(
+        "update docs set json = $2::jsonb, version = version + 1 where name = $1 returning version",
+        [name, body],
+      );
+      if (updated.rows.length) return Number(updated.rows[0]?.version);
+      const made = await c.query(
+        `insert into docs (name, json, version) values ($1, $2::jsonb, 1)
+         on conflict (name) do nothing returning version`,
+        [name, body],
+      );
+      if (made.rows.length) return Number(made.rows[0]?.version);
+    }
+    throw new Error(`document ${name} could not be written`);
   }
 
   async listDocs(): Promise<string[]> {
     const r = await this.pool.query("select name from docs order by name");
     return r.rows.map((x) => x.name as string);
+  }
+
+  /** Every document's version, without its content. */
+  async docVersions(): Promise<Map<string, number>> {
+    const r = await this.pool.query("select name, version from docs");
+    return new Map(r.rows.map((x) => [x.name as string, Number(x.version)]));
+  }
+
+  async readDocVersioned(name: string): Promise<VersionedDoc | null> {
+    const r = await this.pool.query("select json, version from docs where name = $1", [
+      checkId("doc", name),
+    ]);
+    const row = r.rows[0];
+    return row ? { name, json: row.json ?? null, version: Number(row.version) } : null;
+  }
+
+  async readDocs(): Promise<VersionedDoc[]> {
+    const r = await this.pool.query("select name, json, version from docs order by name");
+    return r.rows.map((x) => ({
+      name: x.name as string,
+      json: x.json ?? null,
+      version: Number(x.version),
+    }));
+  }
+
+  // ---- file versions ---------------------------------------------------------------------
+
+  /** Keep a file version of a session; content already kept under that hash is left as it is. */
+  async putBlob(scope: string, hash: string, content: string): Promise<void> {
+    await this.putBlobIn(this.pool, scope, hash, content);
+  }
+
+  private async putBlobIn(c: PgQueryable, scope: string, hash: string, content: string): Promise<void> {
+    checkId("session", scope);
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`bad blob hash ${hash}`);
+    if (Buffer.byteLength(content, "utf8") > MAX_BLOB_BYTES)
+      throw new Error(`a file version holds at most ${MAX_BLOB_BYTES / (1024 * 1024)} MB`);
+    await c.query(
+      `insert into blobs (scope, hash, content) values ($1, $2, $3)
+       on conflict (scope, hash) do nothing`,
+      [scope, hash, content],
+    );
+  }
+
+  /** File versions in (scope, hash) order, at most `limit`, after the one given. */
+  async readBlobs(
+    after: { scope: string; hash: string } | null,
+    limit: number,
+  ): Promise<StoredBlob[]> {
+    const r = await this.pool.query(
+      `select scope, hash, content from blobs
+       where (scope > $1 or (scope = $1 and hash > $2)) order by scope, hash limit $3`,
+      [after?.scope ?? "", after?.hash ?? "", limit],
+    );
+    return r.rows.map((x) => ({
+      scope: x.scope as string,
+      hash: x.hash as string,
+      content: x.content as string,
+    }));
+  }
+
+  /** One statement that the database answers, or the driver's error when it does not. */
+  async ping(): Promise<void> {
+    await this.pool.query("select 1 as ok");
   }
 
   async close(): Promise<void> {
@@ -290,6 +525,14 @@ export class PostgresStore implements Store {
 
   private async transaction(fn: (c: PgQueryable) => Promise<void>): Promise<void> {
     const c = await this.pool.connect();
+    // A connection that breaks between two statements says so with an event; unheard, that
+    // ends the process. The statement that follows fails and is what the caller is told.
+    const quiet = () => {};
+    const events = c as unknown as {
+      on?: (e: "error", fn: () => void) => void;
+      removeListener?: (e: "error", fn: () => void) => void;
+    };
+    events.on?.("error", quiet);
     try {
       await c.query("begin");
       try {
@@ -300,6 +543,7 @@ export class PostgresStore implements Store {
         throw err;
       }
     } finally {
+      events.removeListener?.("error", quiet);
       c.release();
     }
   }
@@ -383,9 +627,49 @@ export class PostgresStore implements Store {
   }
 }
 
+/** The id a write names, for the same check every single write makes. */
+function idOf(o: StoreOp): string {
+  return o.op === "writeDoc" ? o.name : o.op === "putBlob" ? o.scope : o.id;
+}
+
 /** jsonb forgets key order; put the chain fields back in the order the kernel writes them. */
 function orderedEvent(raw: unknown): ChainEvent {
   const e = raw as ChainEvent & Record<string, unknown>;
   const { id, prev, seq, branch, ts, actor, kind, payload, ...rest } = e;
   return { id, prev, seq, branch, ts, actor, kind, payload, ...rest } as ChainEvent;
+}
+
+const NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  // Postgres: the server is going down, coming up or out of connections.
+  "57P01",
+  "57P02",
+  "57P03",
+  "53300",
+]);
+
+/**
+ * Whether an error says the database could not be reached (it restarted, failed over, stalled
+ * or dropped the connection) rather than that it refused what it was asked. The first kind is
+ * worth trying again for as long as it takes; the second is not.
+ */
+export function isConnectionError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === "string") {
+    if (NETWORK_CODES.has(code)) return true;
+    // Class 08: connection exceptions.
+    if (/^08[0-9A-Z]{3}$/.test(code)) return true;
+  }
+  return /connection terminated|connection (was )?(closed|ended|lost)|timeout exceeded when trying to connect|client has encountered a connection error|not queryable|the database system is (starting up|shutting down|in recovery)|terminating connection/i.test(
+    err.message,
+  );
 }

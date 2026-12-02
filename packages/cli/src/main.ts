@@ -19,6 +19,7 @@ import {
   authConfigFromEnv,
   HenosisServer,
   keysSecretFrom,
+  listenFirst,
   migrateStore,
   openLiveStore,
   openStoreEnd,
@@ -247,12 +248,18 @@ async function main(): Promise<number> {
       const tokenFlag = flags.token;
       const token = typeof tokenFlag === "string" ? tokenFlag : process.env.HENOSIS_TOKEN;
       const auth = authConfigFromEnv(process.env, token);
-      const { kind, store } = await pickStore(flags, root);
-      const tenancy = tenancyFromEnv(process.env);
       // What the organisation's agents may reach until an admin sets it in Settings, Workspace:
       // nothing, unless the person starting the server names hosts or opens it. A server of
       // workspaces ignores both: there every workspace starts with an empty list.
       const egress = egressDefaults(flags);
+      // The port opens before the store is read: a database takes a while to load, and until
+      // it has every request is answered "still loading, try again" instead of refused.
+      const standby = await listenFirst(port, flag(flags, "host", "127.0.0.1"));
+      const { kind, store } = await pickStore(flags, root).catch((err: unknown) => {
+        standby.http.close();
+        throw err;
+      });
+      const tenancy = tenancyFromEnv(process.env);
       const server = new HenosisServer({
         root,
         store,
@@ -271,7 +278,9 @@ async function main(): Promise<number> {
         log: (l) => process.stderr.write(`${l}\n`),
       });
       server.integrations.email = mailConfigured(process.env);
-      const bound = await server.listen(port, flag(flags, "host", "127.0.0.1"));
+      server.attach(standby.http);
+      standby.ready();
+      const bound = standby.port;
       const identity =
         auth.mode === "oidc"
           ? `, sign-in via ${auth.issuer}`
@@ -283,7 +292,7 @@ async function main(): Promise<number> {
                 ? ", token required"
                 : "";
       process.stdout.write(
-        `henosis server on ws://127.0.0.1:${bound}/ws (model ${model.name}, store ${kind === "file" ? root : `postgres, blobs under ${root}`}${identity})\n`,
+        `henosis server on ws://127.0.0.1:${bound}/ws (model ${model.name}, store ${kind === "file" ? root : `postgres, a copy of file contents under ${root}`}${identity})\n`,
       );
       stopOnSignal(() => server.close());
       return new Promise(() => {});

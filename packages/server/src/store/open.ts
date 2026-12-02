@@ -53,7 +53,7 @@ export async function openLiveStore(kind: StoreKind, opts: OpenStoreOptions): Pr
   const pg = await PostgresStore.connect(opts.databaseUrl);
   try {
     await pg.ensureSchema();
-    if (opts.lease === false) return await MirrorStore.open(pg, { log: opts.log });
+    if (opts.lease === false) return watch(pg, await MirrorStore.open(pg, { log: opts.log }));
     return await mirrorWithLease(pg, opts);
   } catch (err) {
     await pg.close().catch(() => {});
@@ -78,12 +78,29 @@ export async function mirrorWithLease(
     ...(opts.leaseTtlMs !== undefined ? { ttlMs: opts.leaseTtlMs } : {}),
   });
   try {
-    // A write the database refused means another process wrote first: the same end as a lost lease.
-    return await MirrorStore.open(pg, { log: opts.log, lease, onConflict: stop });
+    // A write the database refused means another process wrote first: the same end as a lost
+    // lease. So does a write it could not store though it answered: memory is then ahead of it.
+    const mirror = await MirrorStore.open(pg, {
+      log: opts.log,
+      lease,
+      onConflict: stop,
+      onFailed: stop,
+    });
+    lease.onError = (err) => mirror.trouble(err);
+    return watch(pg, mirror);
   } catch (err) {
     await lease.release().catch(() => {});
     throw err;
   }
+}
+
+/**
+ * A pooled connection that breaks while idle (the database restarted) is reported to the
+ * mirror, which says "away" and asks until the database answers, instead of ending the process.
+ */
+function watch(pg: PostgresStore, mirror: MirrorStore): MirrorStore {
+  pg.onPoolError = (err) => mirror.trouble(err);
+  return mirror;
 }
 
 /** One end of a migration: `postgres`, or a folder. */

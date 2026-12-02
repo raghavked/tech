@@ -117,7 +117,10 @@ import { SkillWatcher, type WatchedSession } from "./skillCapture.js";
 import { type Skill, SkillRegistry } from "./skills.js";
 import { handleSkillsApi, skillStanding } from "./skillsApi.js";
 import {
+  AWAY_MESSAGE,
+  durableSender,
   FileStore,
+  holdReply,
   type LiveStore,
   LogWriter,
   MirrorStore,
@@ -128,7 +131,7 @@ import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 
 export interface ServerOptions {
-  /** The store root: the file store's folder, and where blobs live in every edition. */
+  /** The store root: the file store's folder; on a database, where a copy of file contents is kept. */
   root: string;
   /** The clock of the audit trail, the spend limits' periods and retention; tests inject one. */
   now?: (() => number) | undefined;
@@ -402,8 +405,9 @@ export class HenosisServer {
         describe: () => ({ signup: accounts.signup, mail: accounts.mail }),
       });
     this.notifier = new Notifier(this.store, null, opts.log ?? (() => {}));
-    this.usageDays = new UsageDays(opts.root);
-    this.searches = new SavedSearches(opts.root);
+    // Kept with the store, so on a database they outlive the machine (docs/20_hosting.md).
+    this.usageDays = new UsageDays(this.store, undefined, opts.root);
+    this.searches = new SavedSearches(this.store, opts.root);
     // Every push payload carries the needs-you figure, so the badge and the tab agree.
     this.notifier.badge = (userId) => this.glance(userId).needsYou;
     this.integrations = { slack: false, github: false, email: false, ...opts.integrations };
@@ -1733,7 +1737,9 @@ export class HenosisServer {
     m.onEvent(() => {
       // Debounced persist; `close()` clears it and flushes the ledger itself, so nothing lands
       // after the store is closed.
-      if (this.closed || this.memoryTimers.has(orgId)) return;
+      if (this.closed) return;
+      writer.touch();
+      if (this.memoryTimers.has(orgId)) return;
       this.memoryTimers.set(
         orgId,
         setTimeout(() => {
@@ -1963,6 +1969,7 @@ export class HenosisServer {
     for (const p of this.projects.values()) p.close();
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
+    this.notifier.flush();
     this.governance.flush();
     for (const [org, m] of this.memories) this.memoryWriters.get(org)?.flush(m.ledger.serialize());
     // Closing the websocket server does not close the sockets it holds, and the http server
@@ -2015,6 +2022,15 @@ export class HenosisServer {
       res.end();
       return;
     }
+    // The database is away (store/mirror.ts): the server waits for it and says so, health
+    // included, instead of answering from a memory the database may not have yet.
+    if (this.store.away?.()) {
+      res.setHeader("retry-after", "2");
+      json(503, { ok: false, database: "away", error: AWAY_MESSAGE });
+      return;
+    }
+    // A request that changes something is answered once the change is stored.
+    if (req.method !== "GET") holdReply(res, this.store);
     if (url.pathname === "/api/auth") {
       void this.auth.describe().then((d) => json(200, d));
       return;
@@ -2860,9 +2876,11 @@ export class HenosisServer {
     let goodMessages = 0;
     /** A token on the upgrade request (`authorization` header or `?token=`) covers every message without one. */
     const connToken = req ? bearerOf(req, new URL(req.url ?? "/", "http://localhost")) : null;
-    const send = (msg: OutgoingMessage) => {
-      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
-    };
+    // On a database nothing is sent before what it tells is stored (store/outbox.ts).
+    const out = durableSender(this.store, (data) => {
+      if (ws.readyState === ws.OPEN) ws.send(data);
+    });
+    const send = (msg: OutgoingMessage) => out(JSON.stringify(msg));
     const orgOf = (p: ProjectHost | null): string | null =>
       p ? (this.orgs.project(p.projectId)?.orgId ?? null) : null;
     /** On a server of workspaces every message is from a person who is in the workspace now. */
@@ -2948,7 +2966,8 @@ export class HenosisServer {
         badMessages += 1;
         send({ type: "error", message: schemaSentence(err) });
         // A socket that never said anything the protocol knows is not a client.
-        if (goodMessages === 0 && badMessages >= MAX_BAD_MESSAGES) ws.close(1008, "bad messages");
+        if (goodMessages === 0 && badMessages >= MAX_BAD_MESSAGES)
+          out.after(() => ws.close(1008, "bad messages"));
         return;
       }
       goodMessages += 1;
@@ -2969,7 +2988,7 @@ export class HenosisServer {
               type: "error",
               message: err instanceof AuthError ? err.message : "unauthorized",
             });
-            ws.close();
+            out.after(() => ws.close());
             return;
           }
           if (host && link) host.leave(link);

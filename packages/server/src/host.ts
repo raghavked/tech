@@ -3,7 +3,6 @@
  * through here, every event is persisted and fanned out, and one runner per branch drives
  * the agent. This is the shape a Durable Object or a single-partition actor would have.
  */
-import { join } from "node:path";
 import {
   handoffBrief,
   KernelError,
@@ -33,7 +32,7 @@ import {
   type WorkspaceGuard,
 } from "@henosis/runner";
 import type { SessionConnectors } from "./connectors.js";
-import { FileBlobStore, sessionDir } from "./storage.js";
+import { blobStoreFor } from "./storage.js";
 import { FileStore, type LiveStore, LogWriter } from "./store/index.js";
 
 export interface ClientLink {
@@ -80,7 +79,6 @@ const AGENT: Actor = { id: "agent", kind: "agent", name: "Agent" };
 export class SessionHost {
   readonly session: Session;
   readonly sessionId: string;
-  private readonly dir: string;
   private readonly clients = new Set<ClientLink>();
   private readonly runners = new Map<string, Runner>();
   private readonly agent: Actor;
@@ -95,10 +93,10 @@ export class SessionHost {
     const connectors = this.connectors;
     this.tools = connectors ? opts.tools.withDynamic(() => connectors.tools()) : opts.tools;
     this.sessionId = opts.sessionId;
-    this.dir = sessionDir(opts.root, opts.sessionId);
     this.agent = opts.agent ?? AGENT;
-    const store = new FileBlobStore(join(this.dir, "blobs"));
     const logs = opts.store ?? new FileStore(opts.root);
+    // File contents live with the store when it keeps them (a database), else in the folder.
+    const store = blobStoreFor(logs, opts.root, opts.sessionId);
     const existing = logs.readLog("session", opts.sessionId) as SerializedLog | null;
     this.writer = new LogWriter(logs, "session", opts.sessionId, existing);
     if (existing) {
@@ -146,6 +144,8 @@ export class SessionHost {
   }
 
   private scheduleFlush(): void {
+    // The store is told an event waits for the flush: nobody hears of it before it is stored.
+    this.writer.touch();
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;

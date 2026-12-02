@@ -24,6 +24,39 @@ export type AnyLog = SerializedChain<ChainEvent>;
 
 export type Soon<T> = T | Promise<T>;
 
+/** A document with the number of times the store has written it (0 when the store keeps no count). */
+export interface VersionedDoc {
+  name: string;
+  json: unknown;
+  version: number;
+}
+
+/** One file version of a session: its content under the hash the kernel gave it. */
+export interface StoredBlob {
+  /** The session the content belongs to. */
+  scope: string;
+  hash: string;
+  content: string;
+}
+
+/**
+ * One write, as a store that takes several at once is given them (`Store.batch`). The same
+ * operations as the methods of the same names.
+ */
+export type StoreOp =
+  | { op: "writeLog"; kind: LogKind; id: string; log: AnyLog }
+  | { op: "createLog"; kind: LogKind; id: string; log: AnyLog }
+  | { op: "appendEvents"; kind: LogKind; id: string; events: ChainEvent[]; branches?: BranchMeta[] }
+  | { op: "deleteLog"; kind: LogKind; id: string }
+  | { op: "writeDoc"; name: string; json: unknown }
+  | { op: "putBlob"; scope: string; hash: string; content: string };
+
+/**
+ * The largest file version a database keeps, in bytes of UTF-8. A row this size is read and
+ * written whole; anything larger belongs in a file store or an object store, not in a row.
+ */
+export const MAX_BLOB_BYTES = 8 * 1024 * 1024;
+
 export interface Store {
   /** The whole log, or null when the store has no log of that kind and id. */
   readLog(kind: LogKind, id: string): Soon<AnyLog | null>;
@@ -49,9 +82,32 @@ export interface Store {
   deleteLog?(kind: LogKind, id: string): Soon<void>;
   /** A document (orgs, users, push), or null when absent. */
   readDoc(name: string): Soon<unknown>;
-  writeDoc(name: string, json: unknown): Soon<void>;
+  /** Write a document whole. A store that counts its writes answers the document's new version. */
+  writeDoc(name: string, json: unknown): Soon<number | void>;
   /** Names of every document, sorted. */
   listDocs(): Soon<string[]>;
+  /**
+   * A store that counts each document's writes: every document's version without its content,
+   * so a reader fetches only the documents that changed.
+   */
+  docVersions?(): Soon<Map<string, number>>;
+  /** A document with its version; null when absent. */
+  readDocVersioned?(name: string): Soon<VersionedDoc | null>;
+  /** Every document with its version, in one read. */
+  readDocs?(): Soon<VersionedDoc[]>;
+  /** Several logs of one kind in one read; a log the store does not hold is left out. */
+  readLogs?(kind: LogKind, ids: string[]): Soon<Map<string, AnyLog>>;
+  /**
+   * Several writes as one: all of them are stored or none is, with one commit. Answers what
+   * each write answered (a document's new version). A store without it is given them in turn.
+   */
+  batch?(ops: StoreOp[]): Promise<(number | undefined)[]>;
+  /** Keep a file version of a session; one already kept under that hash is left as it is. */
+  putBlob?(scope: string, hash: string, content: string): Soon<void>;
+  /** File versions in (scope, hash) order, at most `limit`, after the one given. */
+  readBlobs?(after: { scope: string; hash: string } | null, limit: number): Soon<StoredBlob[]>;
+  /** Whether the store answers right now; throws what the driver threw when it does not. */
+  ping?(): Promise<void>;
   /** Flush and release connections; the store is not used after. */
   close(): Soon<void>;
 }
@@ -69,6 +125,23 @@ export interface LiveStore {
   listDocs(): string[];
   /** Resolves once every write so far has reached the durable copy (at once for a file). */
   flush(): Promise<void>;
+  /**
+   * A store whose writes reach the durable copy later (a database behind a queue). A host that
+   * holds events it has not handed over yet says so with `hold()` and calls what it returns
+   * once it has; `durable()` then answers null when everything said so far is stored, or a
+   * promise that resolves once it is. Nobody is told an event happened before that. Absent
+   * on a store that writes as it is called (a folder).
+   */
+  hold?(): () => void;
+  durable?(): Promise<void> | null;
+  /** True while the durable copy is not answering and writes wait for it. */
+  away?(): boolean;
+  /**
+   * File versions kept with the store instead of on this machine's disk: those of one session,
+   * by hash, and one more. Absent on a store whose files are a folder beside the logs.
+   */
+  blobsOf?(scope: string): ReadonlyMap<string, string>;
+  putBlob?(scope: string, hash: string, content: string): void;
   /**
    * A store another process may also write (a database behind several instances): read the
    * documents again and name those that changed. Absent on a store one process owns.

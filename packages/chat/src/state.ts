@@ -1,4 +1,5 @@
 /** Chat state: the fold of an organisation's chat log. Pure and total, like the session reducer. */
+import { Draft } from "@henosis/kernel";
 import { type Council, reduceCouncils } from "./council.js";
 import {
   type ChatEvent,
@@ -59,25 +60,49 @@ export function initialChatState(): ChatState {
   return { orgId: "", head: null, seq: -1, groups: {}, messages: {}, reads: {}, councils: {} };
 }
 
+/** Fold one event. Returns a new state; the input is not changed and shares what the event left alone. */
 export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
-  const s: ChatState = structuredClone(prev);
+  return applyChat(new Draft(), prev, e);
+}
+
+/**
+ * One event through a draft (kernel `Draft`): `reduceChat` gives each event its own, so the
+ * state before stays as it was; `foldChat` gives a whole log one, so n events cost one copy of
+ * what they touch, not n copies of the state.
+ */
+function applyChat(d: Draft, prev: ChatState, e: ChatEvent): ChatState {
+  const s = d.own(prev);
   s.head = e.id;
   s.seq = e.seq;
   // A log written before councils existed folds without the field.
-  if (!s.councils) s.councils = {};
-  if (reduceCouncils(s.councils, e)) {
+  if (!s.councils) s.councils = d.fresh({});
+  if (e.kind.startsWith("council.") && reduceCouncils(d.at(s, "councils"), e, d)) {
     const councilId = "councilId" in e.payload ? e.payload.councilId : null;
     const groupId = councilId ? s.councils[councilId]?.groupId : undefined;
-    const g = groupId ? s.groups[groupId] : undefined;
-    if (g) g.lastSeq = e.seq;
+    if (groupId && s.groups[groupId]) d.at(d.at(s, "groups"), groupId).lastSeq = e.seq;
     return s;
   }
+  /** The group an event names, writable; null when the chat has no such group. */
+  const group = (groupId: string): Group | null =>
+    s.groups[groupId] ? d.at(d.at(s, "groups"), groupId) : null;
+  /** The group's messages, writable. */
+  const messagesOf = (groupId: string): Message[] => {
+    const all = d.at(s, "messages");
+    if (!all[groupId]) all[groupId] = d.fresh([]);
+    return d.at(all, groupId);
+  };
+  /** What one person has read, writable. */
+  const readsOf = (userId: string): Record<string, number> => {
+    const all = d.at(s, "reads");
+    if (!all[userId]) all[userId] = d.fresh({});
+    return d.at(all, userId);
+  };
   switch (e.kind) {
     case "chat.created":
       s.orgId = e.payload.orgId;
       break;
     case "group.created":
-      s.groups[e.payload.groupId] = {
+      d.at(s, "groups")[e.payload.groupId] = d.fresh({
         id: e.payload.groupId,
         name: e.payload.name,
         scope: e.payload.scope,
@@ -88,20 +113,21 @@ export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
         createdSeq: e.seq,
         lastSeq: e.seq,
         lastMessageSeq: -1,
-      };
-      s.messages[e.payload.groupId] = [];
+      });
+      d.at(s, "messages")[e.payload.groupId] = d.fresh([]);
       break;
     case "group.member.added": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
-      const i = g.members.findIndex((m) => sameMember(m, e.payload.member));
-      if (i >= 0) g.members[i] = e.payload.member;
-      else g.members.push(e.payload.member);
+      const members = d.at(g, "members");
+      const i = members.findIndex((m) => sameMember(m, e.payload.member));
+      if (i >= 0) members[i] = e.payload.member;
+      else members.push(e.payload.member);
       g.lastSeq = e.seq;
       break;
     }
     case "group.member.removed": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
       const gone = e.payload.member;
       g.members = g.members.filter((m) => !sameMember(m, gone));
@@ -110,15 +136,16 @@ export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
       break;
     }
     case "group.role.set": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
+      // `filter` makes a new list, so adding to it changes nothing an earlier state holds.
       g.hosts = g.hosts.filter((h) => h !== e.payload.userId);
       if (e.payload.role === "host") g.hosts.push(e.payload.userId);
       g.lastSeq = e.seq;
       break;
     }
     case "group.renamed": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
       g.name = e.payload.name;
       if (e.payload.purpose !== undefined) g.purpose = e.payload.purpose;
@@ -126,11 +153,9 @@ export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
       break;
     }
     case "message.posted": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
-      const list = s.messages[g.id] ?? [];
-      s.messages[g.id] = list;
-      list.push({
+      messagesOf(g.id).push({
         id: e.payload.messageId,
         groupId: g.id,
         seq: e.seq,
@@ -144,17 +169,13 @@ export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
       g.lastSeq = e.seq;
       g.lastMessageSeq = e.seq;
       // Your own message never counts as unread for you.
-      const reads = s.reads[e.actor] ?? {};
-      reads[g.id] = e.seq;
-      s.reads[e.actor] = reads;
+      readsOf(e.actor)[g.id] = e.seq;
       break;
     }
     case "message.agent.replied": {
-      const g = s.groups[e.payload.groupId];
+      const g = group(e.payload.groupId);
       if (!g) break;
-      const list = s.messages[g.id] ?? [];
-      s.messages[g.id] = list;
-      list.push({
+      messagesOf(g.id).push({
         id: e.payload.messageId,
         groupId: g.id,
         seq: e.seq,
@@ -174,18 +195,19 @@ export function reduceChat(prev: ChatState, e: ChatEvent): ChatState {
       break;
     }
     case "group.read": {
-      const r = s.reads[e.actor] ?? {};
+      const r = readsOf(e.actor);
       r[e.payload.groupId] = Math.max(r[e.payload.groupId] ?? -1, e.payload.seq);
-      s.reads[e.actor] = r;
       break;
     }
   }
   return s;
 }
 
+/** Fold a log, onto `from` when given (which is not changed). One draft for the whole log. */
 export function foldChat(events: readonly ChatEvent[], from?: ChatState): ChatState {
+  const d = new Draft();
   let s = from ?? initialChatState();
-  for (const e of events) s = reduceChat(s, e);
+  for (const e of events) s = applyChat(d, s, e);
   return s;
 }
 

@@ -1,3 +1,4 @@
+import { Draft } from "@henosis/kernel";
 import type { MemoryEntry, MemoryEvent, MemoryPolicy } from "./events.js";
 import { DEFAULT_MEMORY_POLICY } from "./events.js";
 
@@ -65,10 +66,29 @@ export function initialMemoryState(): MemoryState {
   };
 }
 
+/** Fold one event. Returns a new state; the input is not changed and shares what the event left alone. */
 export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
-  const s: MemoryState = structuredClone(prev);
+  return applyMemory(new Draft(), prev, e);
+}
+
+/**
+ * One event through a draft (kernel `Draft`): `reduceMemory` gives each event its own, so the
+ * state before stays as it was; `foldMemory` gives a whole ledger one, so n events cost one
+ * copy of what they touch, not n copies of the state.
+ */
+function applyMemory(d: Draft, prev: MemoryState, e: MemoryEvent): MemoryState {
+  const s = d.own(prev);
   s.head = e.id;
   s.seq = e.seq;
+  /** Set an entry's status when `when` holds for the status it has; only then is it copied. */
+  const restatus = (
+    id: string,
+    when: (status: EntryRecord["status"]) => boolean,
+    to: EntryRecord["status"],
+  ): void => {
+    const t = s.entries[id];
+    if (t && when(t.status)) d.at(d.at(s, "entries"), id).status = to;
+  };
   switch (e.kind) {
     case "memory.created":
       s.orgId = e.payload.orgId;
@@ -76,7 +96,7 @@ export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
       break;
     case "memory.appended": {
       const entry = e.payload.entry;
-      s.entries[entry.id] = {
+      d.at(s, "entries")[entry.id] = d.fresh({
         ...entry,
         seq: e.seq,
         status: "active",
@@ -85,19 +105,14 @@ export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
         lastReadAt: null,
         readBy: [],
         readLog: [],
-      };
-      for (const id of entry.supersedes) {
-        const t = s.entries[id];
-        if (t && t.status === "active") t.status = "superseded";
-      }
-      if (entry.kind === "retraction" && entry.retracts) {
-        const t = s.entries[entry.retracts];
-        if (t && (t.status === "active" || t.status === "superseded")) t.status = "retracted";
-      }
+      });
+      for (const id of entry.supersedes) restatus(id, (st) => st === "active", "superseded");
+      if (entry.kind === "retraction" && entry.retracts)
+        restatus(entry.retracts, (st) => st === "active" || st === "superseded", "retracted");
       break;
     }
     case "memory.conflict.opened":
-      s.conflicts[e.payload.conflictId] = {
+      d.at(s, "conflicts")[e.payload.conflictId] = d.fresh({
         id: e.payload.conflictId,
         key: e.payload.key,
         scopeKey: e.payload.scopeKey,
@@ -106,27 +121,23 @@ export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
         winnerId: null,
         note: "",
         seq: e.seq,
-      };
+      });
       break;
     case "memory.conflict.resolved": {
-      const c = s.conflicts[e.payload.conflictId];
-      if (!c) break;
+      if (!s.conflicts[e.payload.conflictId]) break;
+      const c = d.at(d.at(s, "conflicts"), e.payload.conflictId);
       c.resolved = true;
       c.winnerId = e.payload.winnerId;
       c.note = e.payload.note;
-      for (const id of c.entryIds) {
-        const t = s.entries[id];
-        if (t && t.status === "active" && e.payload.winnerId && id !== e.payload.winnerId)
-          t.status = "superseded";
-      }
+      const winner = e.payload.winnerId;
+      if (winner)
+        for (const id of c.entryIds)
+          if (id !== winner) restatus(id, (st) => st === "active", "superseded");
       break;
     }
     case "memory.compacted":
-      for (const id of e.payload.folded) {
-        const t = s.entries[id];
-        if (t && t.status === "active") t.status = "folded";
-      }
-      s.compactions.push({
+      for (const id of e.payload.folded) restatus(id, (st) => st === "active", "folded");
+      d.at(s, "compactions").push({
         scopeKey: e.payload.scopeKey,
         level: e.payload.level,
         summaryId: e.payload.summaryId,
@@ -135,27 +146,27 @@ export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
       });
       break;
     case "memory.redacted": {
-      const t = s.entries[e.payload.entryId];
-      if (t) {
-        t.content = "[redacted]";
-        t.status = "redacted";
-      }
+      if (!s.entries[e.payload.entryId]) break;
+      const t = d.at(d.at(s, "entries"), e.payload.entryId);
+      t.content = "[redacted]";
+      t.status = "redacted";
       break;
     }
     case "memory.read": {
       const at = e.payload.at ?? null;
       for (const id of e.payload.entryIds) {
-        const t = s.entries[id];
-        if (!t) continue;
+        if (!s.entries[id]) continue;
+        const t = d.at(d.at(s, "entries"), id);
         t.lastReadSeq = e.seq;
         t.reads += 1;
         if (at !== null) t.lastReadAt = at;
         // Ledgers folded before the read log existed lack these fields.
-        if (!t.readBy) t.readBy = [];
-        if (!t.readLog) t.readLog = [];
-        if (!t.readBy.includes(e.payload.by)) t.readBy.push(e.payload.by);
-        t.readLog.push({ by: e.payload.by, seq: e.seq, at });
-        if (t.readLog.length > READ_LOG_KEEP) t.readLog.splice(0, t.readLog.length - READ_LOG_KEEP);
+        if (!t.readBy) t.readBy = d.fresh([]);
+        if (!t.readLog) t.readLog = d.fresh([]);
+        if (!t.readBy.includes(e.payload.by)) d.at(t, "readBy").push(e.payload.by);
+        const log = d.at(t, "readLog");
+        log.push({ by: e.payload.by, seq: e.seq, at });
+        if (log.length > READ_LOG_KEEP) log.splice(0, log.length - READ_LOG_KEEP);
       }
       break;
     }
@@ -163,9 +174,11 @@ export function reduceMemory(prev: MemoryState, e: MemoryEvent): MemoryState {
   return s;
 }
 
+/** Fold a ledger, onto `from` when given (which is not changed). One draft for the whole ledger. */
 export function foldMemory(events: readonly MemoryEvent[], from?: MemoryState): MemoryState {
+  const d = new Draft();
   let s = from ?? initialMemoryState();
-  for (const e of events) s = reduceMemory(s, e);
+  for (const e of events) s = applyMemory(d, s, e);
   return s;
 }
 

@@ -607,6 +607,8 @@ export class ProjectHost {
   }
 
   private scheduleFlush(): void {
+    // The store is told an event waits for the flush: nobody hears of it before it is stored.
+    this.writer.touch();
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;

@@ -2,6 +2,7 @@ export * from "./approvals.js";
 export * from "./brief.js";
 export * from "./compare.js";
 export * from "./diff.js";
+export * from "./draft.js";
 export * from "./hash.js";
 export * from "./intent.js";
 export * from "./log.js";

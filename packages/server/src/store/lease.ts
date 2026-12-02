@@ -59,6 +59,8 @@ export interface LeaseOptions {
    */
   onYield?: (() => void) | undefined;
   log?: ((line: string) => void) | undefined;
+  /** Called with what the database threw when a renewal could not reach it. */
+  onError?: ((err: unknown) => void) | undefined;
   /** The clock and the pause between attempts; tests inject them. */
   now?: (() => number) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
@@ -81,6 +83,8 @@ export class StoreLease {
   private readonly generation: string | null;
   private timer: NodeJS.Timeout | null = null;
   private renewing: Promise<boolean> | null = null;
+  /** Told when a renewal could not reach the database (the mirror then asks until it answers). */
+  onError: ((err: unknown) => void) | null = null;
 
   private constructor(
     private readonly host: LeaseHost,
@@ -91,6 +95,7 @@ export class StoreLease {
     this.now = opts.now ?? (() => Date.now());
     this.log = opts.log ?? (() => {});
     this.generation = opts.generation?.trim() || null;
+    this.onError = opts.onError ?? null;
   }
 
   /** Where a process that wants this lease leaves its note. */
@@ -191,6 +196,7 @@ export class StoreLease {
       .catch((err: unknown) => {
         // The database did not answer: the lease is ours until it runs out, not after.
         this.log(`store: lease not renewed: ${err instanceof Error ? err.message : String(err)}`);
+        this.onError?.(err);
         return this.now() < this.validUntil;
       })
       .finally(() => {

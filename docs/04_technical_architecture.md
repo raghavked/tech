@@ -137,17 +137,21 @@ file (atomic temp-and-rename, debounced 20 ms as before); the Postgres store ins
 root (the first two stay pretty-printed, as they are hand-edited). `henosis replay`, `verify`,
 `report` and `fleet` keep reading these files directly.
 
-**`PostgresStore`** (Team, Enterprise) is four tables, created by `ensureSchema()`:
+**`PostgresStore`** (Team, Enterprise) is five tables, created by `ensureSchema()`:
 `branches (kind, log_id, name, parent, fork_point, created_seq, ord)`, one row per branch;
 `events (kind, log_id, branch, seq, event jsonb)`, one row per event; `docs (name, json
-jsonb)`; `leases (name, holder, expires_at)`, the one row that says which process serves the
-database (`store/lease.ts`: one at a time). A log exists when it has a branch row; `writeLog`
+jsonb, version)`, where `version` goes up by one with each write; `blobs (scope, hash,
+content)`, the file contents of each session; `leases (name, holder, expires_at)`, the one
+row that says which process serves the database (`store/lease.ts`: one at a time). A log exists when it has a branch row; `writeLog`
 replaces it in one transaction, `createLog` writes one only where none exists, and
 `appendEvents` inserts and never replaces a different event at a seq the log already holds. The connection string is `HENOSIS_DATABASE_URL` (or
 `--database-url`); `henosis serve --store postgres` opens it, ensures the schema and runs the
 server on a mirror of it. The `pg` driver is the only runtime dependency; the tests run the
-same suite on `pg-mem`, so no database is needed to develop. Blobs stay on disk under the
-root in every edition (a `blobs` table is the next step).
+same suite on `pg-mem`, so no database is needed to develop. On a database, file contents
+are rows of `blobs` (one version at most 8 MB) with a copy on disk under the root; a folder
+store keeps them under the root as before. What the mirror promises about its queue (nothing
+told before it is stored, no document write lost, a database that goes away waited for) is in
+docs/20_hosting.md, "What the database store promises".
 
 **Migration.** `henosis migrate --from <dir> --to postgres` (and `--from postgres --to <dir>`)
 copies every log and document, then folds both sides and compares them: a log's head hash is

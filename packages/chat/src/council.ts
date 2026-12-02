@@ -6,6 +6,7 @@
  * total, like the chat reducer it folds into; `councilProtocol` reads this record to say what
  * happens next.
  */
+import { Draft } from "@henosis/kernel";
 import { addUsage, type Usage, ZERO_USAGE } from "@henosis/protocol";
 import type {
   ChatEvent,
@@ -110,14 +111,20 @@ export interface Council {
 
 /**
  * Fold one event into the councils map. Returns true when the event was a council event (so
- * the caller marks the group touched), false otherwise. Mutates `councils` in place: the chat
- * reducer clones the state before it calls this.
+ * the caller marks the group touched), false otherwise. `councils` must be the draft's own;
+ * every council and list below it is made writable through the draft before it is changed.
  */
-export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent): boolean {
+export function reduceCouncils(
+  councils: Record<string, Council>,
+  e: ChatEvent,
+  d: Draft = new Draft(),
+): boolean {
+  /** The council an event names, writable; null when there is none. */
+  const council = (id: string): Council | null => (councils[id] ? d.at(councils, id) : null);
   switch (e.kind) {
     case "council.convened": {
       const p = e.payload;
-      councils[p.councilId] = {
+      councils[p.councilId] = d.fresh({
         id: p.councilId,
         groupId: p.groupId,
         task: p.task,
@@ -139,14 +146,14 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
         outcome: null,
         summary: "",
         lastSeq: e.seq,
-      };
+      });
       return true;
     }
     case "council.round.started": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
       if (!c.rounds.some((r) => r.round === e.payload.round && r.index === e.payload.index))
-        c.rounds.push({
+        d.at(c, "rounds").push({
           round: e.payload.round,
           index: e.payload.index,
           startedSeq: e.seq,
@@ -156,16 +163,17 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
       return true;
     }
     case "council.said": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
       const p = e.payload;
-      let r = c.rounds.find((x) => x.round === p.round && x.index === p.index);
-      if (!r) {
+      const rounds = d.at(c, "rounds");
+      let at = rounds.findIndex((x) => x.round === p.round && x.index === p.index);
+      if (at < 0) {
         // Tolerate a word before its round.started: the round exists from its first answer.
-        r = { round: p.round, index: p.index, startedSeq: e.seq, said: [] };
-        c.rounds.push(r);
+        rounds.push({ round: p.round, index: p.index, startedSeq: e.seq, said: [] });
+        at = rounds.length - 1;
       }
-      r.said.push({
+      d.at(d.at(rounds, at), "said").push({
         member: p.member,
         text: p.text,
         usage: p.usage,
@@ -180,9 +188,9 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
       return true;
     }
     case "council.instructed": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
-      c.instructions.push({
+      d.at(c, "instructions").push({
         member: e.payload.member,
         by: e.payload.by,
         text: e.payload.text,
@@ -192,7 +200,7 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
       return true;
     }
     case "council.synthesised": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
       c.synthesis = {
         planId: e.payload.planId,
@@ -208,9 +216,9 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
       return true;
     }
     case "council.assigned": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
-      c.assignments[e.payload.stepId] = {
+      d.at(c, "assignments")[e.payload.stepId] = {
         stepId: e.payload.stepId,
         owner: e.payload.owner,
         projectId: e.payload.projectId,
@@ -222,7 +230,7 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
       return true;
     }
     case "council.reported": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
       const report: CouncilReport = {
         stepId: e.payload.stepId,
@@ -232,14 +240,14 @@ export function reduceCouncils(councils: Record<string, Council>, e: ChatEvent):
         usage: e.payload.usage,
         seq: e.seq,
       };
-      c.reports[e.payload.stepId] = report;
-      c.reportLog.push(report);
+      d.at(c, "reports")[e.payload.stepId] = report;
+      d.at(c, "reportLog").push(report);
       c.usage = addUsage(c.usage, e.payload.usage);
       c.lastSeq = e.seq;
       return true;
     }
     case "council.concluded": {
-      const c = councils[e.payload.councilId];
+      const c = council(e.payload.councilId);
       if (!c) return true;
       c.status = "concluded";
       c.outcome = e.payload.outcome;

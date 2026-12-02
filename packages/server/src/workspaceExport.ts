@@ -210,7 +210,8 @@ export async function writeWorkspaceArchive(
     for (const branch of session.branches()) {
       for (const [path, hash] of Object.entries(session.state(branch).workspace)) {
         if (typeof hash !== "string") continue;
-        let content: string | Buffer | undefined = host?.session.store.get(hash);
+        let content: string | Buffer | undefined =
+          host?.session.store.get(hash) ?? server.store.blobsOf?.(sessionId).get(hash);
         if (content === undefined && /^[0-9a-f]{64}$/.test(hash)) {
           const file = join(dir, hash);
           if (existsSync(file)) {
