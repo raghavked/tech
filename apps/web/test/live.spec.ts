@@ -34,6 +34,11 @@ test("the app at /app/ shows the sign-in card its backend's /api/auth asks for",
     // views/SupabaseSignIn.tsx: the email field, then "Send a code".
     await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send a code" })).toBeVisible();
+  } else if (mode === "accounts") {
+    // views/AccountSignIn.tsx: an email and a password, and the way to a new account.
+    await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
   } else if (mode === "dev") {
     // views/Home.tsx, the dev form a local pair shows: a name, a user id, "Continue".
     await expect(page.getByLabel("Your name")).toBeVisible();
@@ -41,7 +46,7 @@ test("the app at /app/ shows the sign-in card its backend's /api/auth asks for",
     await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
   } else {
     throw new Error(
-      `/api/auth says mode ${mode}; expected supabase (hosted) or dev (a local pair)`,
+      `/api/auth says mode ${mode}; expected accounts or supabase (hosted) or dev (a local pair)`,
     );
   }
   expect(errors, "console errors while the app loaded").toEqual([]);

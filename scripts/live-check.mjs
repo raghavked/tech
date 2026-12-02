@@ -8,7 +8,7 @@
  *   GET /api/auth     the identity mode, with the fields each mode promises the web app
  *   GET /app/         the app shell, with its scripts under /app/assets/ (the build landed under the base)
  *   GET /             the landing page, with its hero sentence
- *   /ws               a websocket `join` with no token. In supabase (and oidc) mode the
+ *   /ws               a websocket `join` with no token. Where people sign in (accounts, supabase, oidc) the
  *                     server answers the `unauthorized…` error the web client treats as final
  *                     (apps/web/src/client.ts), which proves the rewrite, the function and the
  *                     websocket upgrade all work. A dev-mode server (a local pair) either
@@ -113,13 +113,21 @@ async function checkAuth() {
     if (!isString(a.anonKey)) throw new Error("supabase mode without an anon key");
     return { mode: a.mode, detail: `mode=supabase url=${a.url} anonKey=${a.anonKey.length} chars` };
   }
+  if (a.mode === "accounts") {
+    // The server's own accounts (docs/20_hosting.md, "Built-in accounts").
+    if (a.signup !== "open" && a.signup !== "closed")
+      throw new Error(`accounts mode without signup open or closed: ${JSON.stringify(a)}`);
+    if (typeof a.mail !== "boolean")
+      throw new Error(`accounts mode without mail true or false: ${JSON.stringify(a)}`);
+    return { mode: a.mode, detail: `mode=accounts signup=${a.signup} mail=${a.mail}` };
+  }
   if (a.mode === "dev") {
     if (typeof a.tokenRequired !== "boolean")
       throw new Error(`dev mode without tokenRequired: ${JSON.stringify(a)}`);
     return { mode: a.mode, detail: `mode=dev tokenRequired=${a.tokenRequired}` };
   }
   throw new Error(
-    `mode is ${JSON.stringify(a.mode)}; the hosted deployment runs supabase (a local pair runs dev)`,
+    `mode is ${JSON.stringify(a.mode)}; the hosted deployment runs accounts or supabase (a local pair runs dev)`,
   );
 }
 
@@ -196,7 +204,7 @@ async function checkSocket(mode) {
   if (mode === "dev" && ["joined", "snapshot", "presence", "event"].includes(answer.type))
     return `${url} let the join in (dev mode, first message ${answer.type})`;
   throw new Error(
-    `${url} answered ${JSON.stringify(answer).slice(0, 160)}; ${mode ?? "supabase"} mode must refuse a join without a token`,
+    `${url} answered ${JSON.stringify(answer).slice(0, 160)}; ${mode ?? "a sign-in"} mode must refuse a join without a token`,
   );
 }
 
