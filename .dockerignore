@@ -1,0 +1,15 @@
+# Keep the build context to the sources. Everything built is built inside the image.
+.git
+.claude
+.vercel
+node_modules
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+out
+store
+store-*
+coverage
+playwright-report
+test-results
+deploy/.env

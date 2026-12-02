@@ -1,0 +1,28 @@
+# The front of a self-run Henosis (docs/28_private_cloud.md): the landing page and the web app
+# as files, and /ws and /api/* passed to the server. The same routes the hosted deployment has.
+#
+# HENOSIS_SITE_ADDRESS  what to answer on. ":80" (the default) is plain http, for a load
+#                       balancer or an ingress in front that ends TLS. A name such as
+#                       "henosis.example.com" makes Caddy fetch and renew a certificate for it
+#                       itself; that needs ports 80 and 443 reachable from the internet.
+# HENOSIS_SERVER        where the server listens; "server:7700" in deploy/compose.yaml.
+{$HENOSIS_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	@server path /ws /api/*
+	handle @server {
+		reverse_proxy {$HENOSIS_SERVER:server:7700}
+	}
+
+	handle {
+		root * /srv/www
+		redir /app /app/ 302
+
+		@assets path /app/assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@worker path /app/sw.js
+		header @worker Cache-Control "no-cache"
+
+		file_server
+	}
+}
