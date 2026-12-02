@@ -274,10 +274,13 @@ export function InviteRow({
   projectId,
   state,
   me,
+  byInvitation = false,
 }: {
   projectId: string;
   state: ProjectState | null;
   me: string;
+  /** On a server of workspaces people join by an invitation link, not by a file on the server. */
+  byInvitation?: boolean;
 }) {
   const members = Object.values(state?.members ?? {});
   const link = projectLink(projectId);
@@ -291,17 +294,32 @@ export function InviteRow({
           {members.length > 0 ? ` · ${members.length} on it` : ""}
         </span>
       </summary>
-      <p className="small muted">
-        Identity is a file on the server for now: add the person to{" "}
-        <span className="mono">store/users.json</span> and restart{" "}
-        <span className="mono">henosis serve</span>. They sign in with that user id and open the
-        project link. {ROLE_RULE}
-      </p>
-      <pre className="brief">{snippet}</pre>
-      <div className="row">
-        <CopyButton text={link} />
-        <CopyButton text={snippet} label="Copy entry" />
-      </div>
+      {byInvitation ? (
+        <>
+          <p className="small muted">
+            People join the workspace by an invitation link, made in{" "}
+            <a href={`${paths.settings()}`}>Settings</a> under Workspace. Once they are in, send
+            them this project's link. {ROLE_RULE}
+          </p>
+          <div className="row">
+            <CopyButton text={link} />
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="small muted">
+            Identity is a file on the server for now: add the person to{" "}
+            <span className="mono">store/users.json</span> and restart{" "}
+            <span className="mono">henosis serve</span>. They sign in with that user id and open the
+            project link. {ROLE_RULE}
+          </p>
+          <pre className="brief">{snippet}</pre>
+          <div className="row">
+            <CopyButton text={link} />
+            <CopyButton text={snippet} label="Copy entry" />
+          </div>
+        </>
+      )}
       {members.length > 0 && (
         <p className="small faint">
           On it: {members.map((m) => `${m.userId === me ? "you" : m.name} (${m.role})`).join(", ")}

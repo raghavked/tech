@@ -66,7 +66,7 @@ export function Settings({
         <Keyboard />
         <Help me={me} />
         <TeamPolicy me={me} />
-        <Integrations />
+        <Integrations served={me?.tenancy === "workspaces"} />
       </div>
     </Shell>
   );
@@ -370,7 +370,14 @@ const SURFACES: { key: keyof IntegrationStatus; title: string; on: string; off: 
   },
 ];
 
-function Integrations() {
+/**
+ * What a row says when its surface is not running, to someone who does not run the server (a
+ * workspace on a server of workspaces): commands and settings of the server are no use to them.
+ */
+const SURFACE_OFF_SERVED =
+  "Not set up on this server. Whoever runs the server connects it; it cannot be done from here.";
+
+function Integrations({ served }: { served: boolean }) {
   const status = useFetch(() => api.integrations(), "integrations");
   return (
     <Section title="Integrations">
@@ -381,7 +388,7 @@ function Integrations() {
             <Row
               key={s.key}
               title={s.title}
-              detail={status.error ? status.error : on ? s.on : s.off}
+              detail={status.error ? status.error : on ? s.on : served ? SURFACE_OFF_SERVED : s.off}
             >
               <span className={`status${on ? " on" : " idle"}`}>
                 {status.data ? (on ? "Connected" : "Not connected") : "Checking"}

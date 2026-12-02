@@ -61,7 +61,6 @@ import {
   toast,
   useConnectionToasts,
 } from "../ui.js";
-import { focusSoon } from "../useShortcuts.js";
 import { ProjectWork } from "../work/ProjectWork.js";
 import { PrivateBadge, PrivateChoice } from "./Desk.js";
 import { PolicyFields, policyOf } from "./FirstRun.js";
@@ -147,6 +146,17 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
   ].filter((line): line is string => line !== null);
   // onboarding-empty-states: the new-session row's open state lives here so empty states can open it.
   const [newOpen, setNewOpen] = useState(() => location.hash.includes("new=1"));
+  // "New session" pressed again while this page is already up: the address changes and the
+  // page does not, so the form is opened and brought on screen from here.
+  useEffect(() => {
+    const onHash = () => {
+      if (!location.hash.includes("new=1")) return;
+      setNewOpen(true);
+      showNewSessionForm();
+    };
+    addEventListener("hashchange", onHash);
+    return () => removeEventListener("hashchange", onHash);
+  }, []);
   const inContention = new Set(open.flatMap((c) => c.sessionIds));
 
   // A project the server does not know (a mistyped or stale link): say so, with a way back,
@@ -348,7 +358,12 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
               </section>
             )}
             {/* share-invite: the project id and the users.json membership instruction. */}
-            <InviteRow projectId={projectId} state={s} me={identity.userId} />
+            <InviteRow
+              projectId={projectId}
+              state={s}
+              me={identity.userId}
+              byInvitation={me?.tenancy === "workspaces"}
+            />
             {snap.brief && (
               <details className="group fold">
                 <summary>
@@ -1002,6 +1017,25 @@ function TeamChat({
   );
 }
 
+/**
+ * The New session form, brought on screen with the caret in its first field. On a phone the
+ * form sits below the fold; left there, the first box a person sees is the project's
+ * direction, and a task typed into it becomes a direction for every session.
+ */
+function showNewSessionForm(): void {
+  setTimeout(() => {
+    try {
+      const field = document.querySelector<HTMLInputElement>(
+        `.rowitem.form input[aria-label="${copy.project.title}"]`,
+      );
+      (field?.closest("form") ?? field)?.scrollIntoView({ block: "center" });
+      field?.focus({ preventScroll: true });
+    } catch {
+      // ignore
+    }
+  }, 0);
+}
+
 function NewSessionRow({
   open,
   onOpen: setOpen,
@@ -1016,17 +1050,14 @@ function NewSessionRow({
   const [planFirst, setPlanFirst] = useState(true);
   const [budget, setBudget] = useState("");
   const [priv, setPriv] = useState(false);
+  // However the form came to be open (its button, an empty state, a link ending in ?new=1),
+  // it is on screen and focus is in its first field, not left on the page.
+  useEffect(() => {
+    if (open) showNewSessionForm();
+  }, [open]);
   if (!open)
     return (
-      <button
-        type="button"
-        className="rowitem new"
-        onClick={() => {
-          setOpen(true);
-          // The form takes this button's place: focus goes to its first field, not to the page.
-          focusSoon(`.rowitem.form input[aria-label="${copy.project.title}"]`);
-        }}
-      >
+      <button type="button" className="rowitem new" onClick={() => setOpen(true)}>
         <span className="row">
           <Icon d={ICONS.plus} size={14} />
           {copy.project.newSession}

@@ -189,3 +189,41 @@ test("a person makes an account and a workspace, signs out and in again, and a c
   await expect(boRail.getByRole("button", { name: /Bo/ })).toContainText(`${company} · member`);
   await boContext.close();
 });
+
+test("a first day on a phone: the key card says where a key is made, Settings names no server commands, and New session opens on screen", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const t = token();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByLabel("Your name").fill("Cy");
+  await page.getByLabel("Email").fill(`cy-${t}@kiln.test`);
+  await password(page).fill(PASSWORD);
+  await submit(page, "Create account").click();
+  await page.getByLabel("Workspace name").fill(`Kiln ${t}`);
+  await page.getByRole("button", { name: "Create workspace" }).click();
+
+  // "New session" from anywhere is a link ending in ?new=1. On a phone the form it opens sits
+  // below the first screen: it is brought on screen with the caret in its title, so the first
+  // box a person meets is not the project's direction.
+  const newSession = page.locator('a[href$="?new=1"]').first();
+  await expect(newSession).toBeAttached();
+  const href = (await newSession.getAttribute("href")) as string;
+  await page.goto(`/${href}`);
+  const title = page.getByLabel("Title", { exact: true });
+  await expect(title).toBeFocused();
+  await expect(title).toBeInViewport();
+
+  // Settings, on a server this person does not run.
+  await page.goto("/#/settings");
+  const anthropic = page.locator('[data-provider="anthropic"]').first();
+  const where = anthropic.getByRole("link", { name: "console.anthropic.com" });
+  await expect(where).toHaveAttribute("href", "https://console.anthropic.com/settings/keys");
+  await expect(where).toHaveAttribute("target", "_blank");
+  // The surfaces that are not running say so without commands only the server's operator can run.
+  await expect(page.getByText("Not set up on this server.").first()).toBeVisible();
+  await expect(page.getByText(/henosis slack|HENOSIS_SMTP_URL|henosis github/)).toHaveCount(0);
+  await context.close();
+});

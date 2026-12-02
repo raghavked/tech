@@ -516,6 +516,15 @@ function KeyForm({
         />
       </label>
       <p className="small muted">{custom ? c.keyPromiseCustom : c.keyPromise(p.label)}</p>
+      {!custom && c.keyWhere(p.provider) && (
+        <p className="small muted">
+          {c.keyWhereLead(p.label)}{" "}
+          <a href={c.keyWhere(p.provider)?.href} target="_blank" rel="noreferrer">
+            {c.keyWhere(p.provider)?.text}
+          </a>
+          . {c.keyWhereTail}
+        </p>
+      )}
       <div className="row">
         <button type="submit" className="btn primary" aria-disabled={busy || !ready || undefined}>
           {busy ? (

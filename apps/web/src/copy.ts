@@ -1355,7 +1355,8 @@ export const copy = {
     constrain: "constrain",
     steer: "steer",
     directionMode: "Direction mode",
-    directionNote: "Enters every session above owner rank · shown as [project] in each intent",
+    directionNote:
+      "Every agent in this project follows it, ahead of what a session's owner asks. An intent it shapes is marked [project].",
     you: "you",
     withdrawWord: "Withdraw",
     /** The board. */
@@ -3092,6 +3093,17 @@ export const copy = {
             ? "AIza…"
             : "the endpoint's token",
     keyKeep: "Leave empty to keep the key you connected",
+    /** Where a key for this provider is made: the page, and the words of the link to it. */
+    keyWhere: (provider: string): { href: string; text: string } | null =>
+      provider === "anthropic"
+        ? { href: "https://console.anthropic.com/settings/keys", text: "console.anthropic.com" }
+        : provider === "openai"
+          ? { href: "https://platform.openai.com/api-keys", text: "platform.openai.com" }
+          : provider === "google"
+            ? { href: "https://aistudio.google.com/apikey", text: "aistudio.google.com" }
+            : null,
+    keyWhereLead: (label: string) => `No key yet? Make one in your ${label} account at`,
+    keyWhereTail: "It opens in a new tab.",
     keyPromise: (label: string) =>
       `The key is checked with ${label}, sealed on the server, and never shown again. Usage is billed by ${label} to the key's owner, not by Henosis.`,
     keyPromiseCustom:

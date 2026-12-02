@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { copy, status as statusWords } from "./copy.js";
+import { apiUrl } from "./shell.js";
 import { Loader, Mark } from "./ui.js";
 
 export const RECONNECT_BASE_MS = 500;
@@ -19,6 +20,25 @@ export function jittered(ms: number): number {
 /** 0.5s, 1s, 2s, 4s … capped at 15s, with ±25% jitter so a fleet of tabs does not thunder. */
 export function reconnectDelay(attempt: number): number {
   return jittered(Math.min(RECONNECT_BASE_MS * 2 ** Math.max(0, attempt), RECONNECT_MAX_MS));
+}
+
+/** A wait this long or longer is worth asking the server about meanwhile. */
+export const PROBE_AFTER_MS = 2_500;
+/** How often the health route is asked while a longer wait runs. */
+export const PROBE_EVERY_MS = 2_000;
+/** After the server answers, the dial waits up to this long, so a fleet of tabs does not arrive at once. */
+export const PROBE_SPREAD_MS = 800;
+
+/** True when the server says it is up and ready to be dialled. Never throws. */
+export async function serverAnswers(): Promise<boolean> {
+  try {
+    const res = await fetch(apiUrl("/api/health"), { cache: "no-store" });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { ok?: unknown };
+    return body.ok === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Call `fn` when the browser comes back online or the tab becomes visible; returns a disposer. */
@@ -47,7 +67,16 @@ export class Reconnector {
   private wake: (() => void) | null = null;
   /** The delay the server asked for before the next dial, from the snapshot's `reconnect.delayMs`. */
   private hinted: number | null = null;
-  constructor(private readonly dial: () => void) {}
+  private probing: ReturnType<typeof setInterval> | null = null;
+  /**
+   * `probe` answers whether the server is up. During a long wait it is asked every two
+   * seconds, and the dial goes out soon after it says yes: a restart that took two seconds
+   * does not cost a person the rest of a fifteen-second wait.
+   */
+  constructor(
+    private readonly dial: () => void,
+    private readonly probe: (() => Promise<boolean>) | null = serverAnswers,
+  ) {}
 
   /**
    * The snapshot's `reconnect.delayMs`: one backoff policy for a fleet of tabs. It sets the first
@@ -65,6 +94,7 @@ export class Reconnector {
     this.attempt += 1;
     this.timer = setTimeout(() => this.fire(), delay);
     this.wake = onWake(() => this.fire());
+    if (this.probe && delay >= PROBE_AFTER_MS) this.watch(this.probe);
     return delay;
   }
 
@@ -89,6 +119,24 @@ export class Reconnector {
     this.timer = null;
     this.wake?.();
     this.wake = null;
+    if (this.probing) clearInterval(this.probing);
+    this.probing = null;
+  }
+
+  /** Ask the server while the wait runs; when it answers, dial after a short spread. */
+  private watch(probe: () => Promise<boolean>): void {
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void probe().then((up) => {
+        // The wait this probe belonged to may be over (it fired, or was cancelled).
+        if (!up || this.probing !== timer) return;
+        clearInterval(timer);
+        this.probing = null;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.fire(), Math.round(Math.random() * PROBE_SPREAD_MS));
+      });
+    }, PROBE_EVERY_MS);
+    this.probing = timer;
   }
 
   private fire(): void {
