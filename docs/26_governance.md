@@ -1,4 +1,4 @@
-# Governance: the audit trail, spend limits, export and retention
+# Governance: the audit trail, spend limits, export, retention and legal hold
 
 Governance is being able to answer four questions about any session a year later: which agent
 ran, who asked it to, what data it touched, and what it changed. A company also needs to cap
@@ -37,21 +37,59 @@ One row per agent run:
 - a desk answer;
 - a skill draft;
 - a guard screen (the workspace's model asked whether a call should wait for a person);
-- and three kinds of act that are not runs but belong in the record: a workspace export, a
-  deleted session, and a change to the spend limits or to retention.
+- and the acts that are not runs but belong in the record: a workspace export, a deleted
+  session, a change to the spend limits or to retention, and an admin's acts (see "An admin's
+  acts" below).
 
 Nothing in a row is a new source of truth about what an agent did. The rows of sessions and
 councils are folded from the hash-chained logs each time they are asked for
-(`packages/server/src/audit.ts`). Two store documents hold only what a log does not, `audit`
-(the clock) and `audit-rows` (the rows below):
+(`packages/server/src/audit.ts`). The store holds only what a log does not: the document
+`audit` (the clock) and the documents `audit-rows.<workspace>.<n>` (the rows below):
 
 - **When.** A log's own clock is logical, so the server writes down the wall-clock time of
   every turn's start and every council answer as it happens. A run from before the server did
   this has no time: it is listed after the runs that have one, says "Before times were kept",
   and is passed over by a filter on dates.
-- **Runs with no log of their own.** A desk answer, a skill draft, a guard screen, an export,
-  a delete, a settings change. A workspace keeps the last 20,000 of these.
+- **Runs and acts with no log of their own.** A desk answer, a skill draft, a guard screen,
+  an export, a delete, a settings change, an admin's act.
 - **Rows of deleted sessions**, with their content fields emptied (see Retention).
+
+**These rows are added to and never dropped.** There is no cap. They are kept 500 to a
+document, in the order they were recorded, so one more row rewrites one small document and
+no old one. (Before, a workspace kept its newest 20,000 in one document and the oldest were
+dropped without a word. A store from then is read as it is: its rows move into the new
+documents the first time the server starts.) One row is completed after it is first written:
+a desk answer's, within two minutes, when the desk adds what it read. After that no row is
+rewritten. The rows are held in memory, as every document of the store is; a workspace with
+millions of them needs the memory for it.
+
+### An admin's acts
+
+Who changed what in the workspace is in the trail, as rows of kind `admin` (and `policy` for
+limits and retention, `export` and `delete` as before). A row names who did it, when, a short
+word for the act in `outcome`, and one sentence in `note`:
+
+| `outcome` | When |
+| --- | --- |
+| `workspace made`, `workspace renamed` | a workspace is made or renamed |
+| `member joined`, `member removed`, `member left` | an invitation is accepted; a person is removed or leaves |
+| `role changed` | a person is made an admin or a member |
+| `team changed` | a person is placed in a team, made its lead, or taken out |
+| `team added`, `project added` | a team or a project is added |
+| `invitation made`, `invitation withdrawn` | never the link or its token |
+| `key connected`, `key disconnected`, `default provider set`, `model changed` | never the key or its last characters |
+| `network policy set`, `guard set`, `host allowed`, `host removed` | the firewall's settings |
+| `connector added`, `connector changed`, `connector removed` | never a token; a personal connector is not named |
+| `spend limits set`, `retention set` | kind `policy` |
+| `hold placed`, `hold lifted` | with the reason given |
+| `trail exported` | the audit trail was downloaded as CSV or JSON |
+| `session taken over` | an admin took over a leaver's private session |
+| `admin granted` | whoever runs the server made a person an admin from the command line |
+| `directory mapping set` | the single sign-on mapping of a one-organisation server changed |
+
+An act is a change, so `changed=1` lists it, and `agent=admin` lists these rows alone. They
+have no project, so a lead, who reads the projects they lead, does not read them: they are
+the admins'. A sign-in is not a row, and neither is a read.
 
 ### The row's fields
 
@@ -103,42 +141,73 @@ what the asker may read, and an admin may not read all of it.
 name), `project`, `session`, `action` (`read`, `write`, `command`, `web`, `send`,
 `connector`, `memory`, `skill`, `plan`, `approval`), `dest` (part of a host's or a connector's
 name) and `changed=1` (only runs that changed something). `limit` (50, at most 200) and
-`offset` page through it. `audit.csv` and `audit.json` are the whole query as a file; a CSV
-cell that would read as a formula is written as text.
+`offset` page through it. `audit.csv` and `audit.json` are the whole query as a file, sent as
+a stream, 500 rows at a time; a CSV cell that would read as a formula is written as text. With
+`limit` (at most 10,000) and `offset` either is one page of the query instead, and the
+response says where the next begins: `x-henosis-total` is how many rows the query has and
+`x-henosis-next` is the next `offset`, empty on the last page. A program that takes the trail
+out reads page after page until it is empty. Each export is itself a row.
 
 ### What the trail does not hold
 
-- What a person did by hand. A person's own edit of a file is in the session log under their
-  name; the trail is of agent runs.
+- What a person did by hand in a session. A person's own edit of a file is in the session log
+  under their name; the trail is of agent runs and of an admin's acts.
+- Sign-ins and reads. Who opened which session is in that session's log as a join.
+- An anchor outside the store. A session's log is a hash chain anybody can recompute, but it
+  is not signed with a key held elsewhere, and the wall-clock times are kept beside the chain,
+  not in it. Someone who can write the database can rewrite a log and its hashes together.
 - Which memory entries a lookup returned. It holds how many lookups a turn made.
 - Who triggered a guard screen. The screen is the workspace's, and its row names no person.
 - A time for runs from before times were kept.
 
 ## Spend limits
 
-Spend is counted in tokens, input and output together, which is what the product already
-counts. Cache reads and writes are not counted, as they are not counted against a budget.
-There are no prices.
+Spend is counted and limited in tokens, input and output together, which is what the product
+already counts. Cache reads and writes are not counted, as they are not counted against a
+budget. Beside the tokens the pages show an estimated cost where the model's price is known
+(see "Estimated cost").
 
-An admin sets, in Settings, Workspace, Spend limits (`policy.spend[<org>]` in the store):
+An admin sets, in Settings, Workspace (`policy.spend[<org>]` in the store):
 
 - a limit for the **workspace**, per day and per month;
 - a default limit for **each person**, per day and per month, and a limit of a person's own
   that replaces the default;
-- a limit per **provider**, per day and per month.
+- a limit per **provider**, per day and per month;
+- a limit per **team**, per day and per month: every session in the team's projects counts
+  against it together;
+- a limit per **project**, per day and per month.
+
+The first three are on the card "Spend limits", the last two on "Limits by team and project".
+Each card saves its own part and leaves the other's as it is.
 
 Days and months are UTC.
+
+**No limit is set until an admin sets one.** A new workspace has none, and while it has none
+no model call is refused for spend. The card says so in those words, and suggests a place to
+start: two million tokens a month for each person in the workspace, and never under five
+million, as a limit for the workspace, with one button to set it. When a workspace connects
+a model key and has no limit, its admins get one notification that says the same. The
+suggestion is only that; nothing is set for anyone.
+
+**A request that is not limits is refused.** `PUT /api/governance/:org/spend` takes
+`workspace`, `person`, `people`, `providers`, `teams` and `projects`. A key it does not know
+is refused with a sentence that names it ('"departments" is not a spend limit. A request can
+set workspace, person, people, providers, teams and projects.'), and nothing of that request
+is kept. (Before, an unknown key was dropped and the answer was 200.) A limit holds `day` and
+`month` and nothing else. A team or a project that is not this workspace's is refused by id.
 
 **Where it is enforced.** Every model call of a workspace passes one place
 (`WorkspaceModel.complete` in `packages/server/src/models.ts`): a session's turns, a council's
 answers, the desk, a skill draft and the guard screen. Before a call, the person the work is
-attributed to, the workspace and the provider are checked against their limits. Over a limit,
-the call is not made:
+attributed to, the workspace, the provider and, for work in a project, the project and its
+team are checked against their limits. Over a limit, the call is not made:
 
 - a **session** turn ends as an error with the sentence, which the stream shows as a stopped
   turn: "Ana has reached today's limit of 2M tokens. An admin can raise it in Settings,
-  Workspace." No further turn starts by itself, also when a plan is approved and unfinished;
-  the session waits for a person to say something.
+  Workspace." For a team it reads "The Payments team has reached today's limit of 2M tokens."
+  and for a project "The project API has reached today's limit of 2M tokens." No further turn
+  starts by itself, also when a plan is approved and unfinished; the session waits for a
+  person to say something.
 - a **council** whose members are all refused ends with the sentence as its reason. A member
   that is refused while others answer says "No answer" with the sentence.
 - the **desk** answers from the record without the model; a **skill draft** is assembled
@@ -147,18 +216,46 @@ the call is not made:
 The check is made before each call, so one call that starts under a limit can end over it by
 its own size. Nothing is retried in a loop.
 
-**Who is told.** The first time a person or the workspace passes 80% of a limit in a period,
-and the first time a call is refused at a limit, the person and the workspace's admins get
-one notification each. Once per period and limit, however many calls are refused.
+**Who is told.** The first time a person, a team, a project or the workspace passes 80% of a
+limit in a period, and the first time a call is refused at a limit, the people it concerns
+get one notification each: the person for their own limit, the team's leads for a team's or
+one of its projects', and the workspace's admins for all of them. Once per period and limit,
+however many calls are refused.
 
-**Where the totals come from.** Running counters per workspace, person and provider for the
-current day and month, held in memory. They are rebuilt from the audit rows of the month the
-first time they are needed after a start, so they are the logs' own numbers. A session that
-was deleted still counts, because its rows stay.
+**Where the totals come from.** Running counters per workspace, person, provider, team and
+project for the current day and month, held in memory. They are rebuilt from the audit rows
+of the month the first time they are needed after a start, so they are the logs' own numbers.
+A session that was deleted still counts, because its rows stay. A council's answers, the desk
+and a guard screen have no project, so they count against the workspace and the person and
+against no team.
 
-**Who sees what.** An admin sees every person and provider against their limits. A person
-sees their own use against their own limit in Settings. The team page lists who is near
-(80% and up) or at a limit, for an admin.
+**Who sees what.** An admin sees every person, provider and team against their limits, and
+every project that has a limit or has spent this month. A person sees their own use against
+their own limit in Settings, with its estimated cost, and whether the workspace has a limit
+at all. The team page lists who is near (80% and up) or at a limit, for an admin.
+
+### Estimated cost
+
+Where the price of the model a call ran on is known, its tokens are also shown as dollars:
+beside the workspace's use, each person's, each provider's, each team's and each project's.
+The page says "estimate" every time, and it is one:
+
+- The prices are the providers' published list prices, in one file
+  (`packages/server/src/prices.ts`), each row with the day it was read. The page says the
+  oldest of the days it used.
+- A model no row matches has no price. Its tokens are shown without a cost, and the page
+  says how many tokens that was. The scripted demo model and a custom endpoint have none.
+- Input, output, cache reads and cache writes are priced at the row's rates, a cache read at
+  a tenth of input and a cache write at input and a quarter where the row gives neither.
+- It is not a bill. A contract, a discount, a batch price or a price changed since the row's
+  day all make the invoice differ.
+
+Whoever runs the server can put their own rows first, for a custom endpoint or a negotiated
+price: `HENOSIS_PRICES_FILE` names a JSON list of
+`{ "provider", "model", "input", "output", "cacheRead"?, "cacheWrite"?, "asOf"? }`, dollars per
+million tokens, where `model` is the start of a model id. Limits are still set in tokens; a
+limit cannot be typed as money. The card says what a million tokens cost at this month's
+blended rate, so an admin can do the sum.
 
 A session's and a project's token budgets are unchanged and still soft: their meters turn
 amber and red and nothing stops. The limits here are the ones that stop a call.
@@ -248,8 +345,8 @@ lives between requests, the sweep rides a request. Either way each workspace is 
 once an hour at most.
 
 **What is exempt.** A session with an approval still open, a plan still waiting for ratings,
-or a turn in progress is kept until that is settled, and the card says how many. There is no
-pin.
+or a turn in progress is kept until that is settled, and the card says how many. A session
+under a legal hold is kept until the hold is lifted (below).
 
 **What a delete removes.** The session's log from the store (`deleteLog`, on the folder store
 and on Postgres), its files, its open host and every socket in it, and the notifications that
@@ -275,24 +372,54 @@ pass. Skills are kept until someone retires them. The project ledger keeps a del
 session's title. Copies outside the store (a database backup, an export somebody downloaded)
 are whoever holds them's to delete.
 
+## Legal hold
+
+An admin can place a hold on the whole workspace or on one project, in Settings, Workspace,
+Legal hold (`policy.hold[<org>]`). While a hold stands, nothing under it is deleted:
+
+- the retention sweep passes over every session under it, however old, and the Data card says
+  how many sessions past their time a hold is keeping;
+- an admin's own "delete one session now" is refused: "This session is under a legal hold on
+  its project. Nothing under a hold is deleted; an admin lifts the hold first, in Settings,
+  Workspace."
+
+A hold on the workspace holds every project of it. A hold on a project holds that project's
+sessions and no other's. Retention and deletes are the only things in the product that remove
+a workspace's content, so these two are what a hold has to stop; chats, councils, team memory
+and the audit trail are never deleted by either, with or without a hold.
+
+Placing a hold needs a reason, a few words that name the matter or the request it answers.
+Placing and lifting are rows of the audit trail, with who, when and the reason. A member is
+told that a hold exists, since it is their sessions it keeps, and not who placed it or why.
+Only an admin places or lifts one.
+
+**Where it stops short.** A hold is a flag the server respects. It does not make the store
+write-once: someone with access to the database or the folder can still delete there, and a
+backup's own retention is whoever runs it's to set. There is no hold on one person or one
+session; the smallest thing held is a project. A hold does not stop a person being removed
+from the workspace, and it does not stop an admin opening a private session to nobody (their
+sessions stay as they were, held).
+
 ## Routes
 
 ```
 GET  /api/governance/:org                    what the caller may do here
 GET  /api/governance/:org/audit              a page of the trail
-GET  /api/governance/:org/audit.csv          the whole query as CSV
-GET  /api/governance/:org/audit.json         the whole query as JSON
+GET  /api/governance/:org/audit.csv          the whole query as CSV; with limit and offset, a page
+GET  /api/governance/:org/audit.json         the whole query as JSON; with limit and offset, a page
 GET  /api/governance/:org/verify?session=    hash one session's log again
 GET  /api/governance/:org/verify?all=1       the same for every session in the query
 GET  /api/governance/:org/spend              the limits and this period's use
 PUT  /api/governance/:org/spend              set the limits (admin)
 GET  /api/governance/:org/retention          the setting and the next sweep
 PUT  /api/governance/:org/retention          { days } (admin)
+GET  /api/governance/:org/hold               the holds on the workspace and its projects
+PUT  /api/governance/:org/hold               { project?, on, reason } (admin)
 GET  /api/governance/:org/export.zip         the workspace archive (admin)
 POST /api/governance/:org/sessions/:id/delete   { confirm: <id> } (admin)
 ```
 
 Outside the workspace, 404 on every one. Inside it: the trail, its exports and verify are
 403 for anyone who is neither an admin nor a lead; the export and every change are 403 for
-anyone who is not an admin; a person reads their own spend and the retention setting as a
-member.
+anyone who is not an admin; a person reads their own spend, the retention setting and
+whether a hold exists as a member.

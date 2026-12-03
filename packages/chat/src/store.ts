@@ -168,6 +168,8 @@ export class Chat {
   private readonly listeners = new Set<ChatListener>();
   private readonly directory: ChatDirectory;
   private readonly now: () => number;
+  /** How many member models one council may convene here; whoever hosts the chat may set it. */
+  councilMembersMax = MAX_COUNCIL_MEMBERS;
 
   constructor(log: ChatLog = new ChatLog(), opts: ChatOptions = {}) {
     this.log = log;
@@ -462,10 +464,10 @@ export class Chat {
       if (!members.some((x) => sameCouncilMember(x, m))) members.push(m);
     }
     if (members.length === 0) throw new KernelError("invalid", "a council needs a member model");
-    if (members.length > MAX_COUNCIL_MEMBERS)
+    if (members.length > this.councilMembersMax)
       throw new KernelError(
         "invalid",
-        `A council has at most ${MAX_COUNCIL_MEMBERS} member models.`,
+        `A council holds at most ${this.councilMembersMax} member models and this one names ${members.length}. Take some out and convene again.`,
       );
     const chair = input.chair
       ? this.resolveModel(input.chair)

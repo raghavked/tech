@@ -6,8 +6,9 @@
  *
  * - a turn of a session's agent, from the session's own hash-chained log;
  * - a council member's answer, from the organisation's chat log;
- * - a desk answer, a skill draft, a guard screen, a workspace export, a deleted session: runs
- *   and acts that have no log of their own and are recorded as they happen (governance.ts).
+ * - a desk answer, a skill draft, a guard screen, a workspace export, a deleted session, a
+ *   setting changed, an admin's act (a role, an invitation, a key, a hold): runs and acts that
+ *   have no log of their own and are recorded as they happen (governance.ts).
  *
  * A row holds names and counts, never content: which files, which hosts, which connectors,
  * how many lines; not what a file says, not what a tool returned, not what the model wrote.
@@ -30,7 +31,8 @@ export type AuditKind =
   | "guard"
   | "export"
   | "delete"
-  | "policy";
+  | "policy"
+  | "admin";
 export const AUDIT_KINDS: readonly AuditKind[] = [
   "turn",
   "council",
@@ -40,6 +42,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   "export",
   "delete",
   "policy",
+  "admin",
 ];
 
 /** What a run did, as the "kind of action" filter names it. */
@@ -708,6 +711,7 @@ export function changedSomething(r: AuditRow): boolean {
     r.kind === "export" ||
     r.kind === "delete" ||
     r.kind === "policy" ||
+    r.kind === "admin" ||
     c.filesChanged + c.commands + c.sends + c.memoryWritten + c.planSteps > 0
   );
 }

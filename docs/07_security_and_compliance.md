@@ -96,10 +96,48 @@ A plain id grants `member`; the object form carries a role (`admin` for an org, 
 the same org, team or project, `users.json` wins, so a lead can still raise someone by hand.
 A person neither names is an observer everywhere until a lead adds them (`/api/me` lists no
 projects for them, and the sign-in step says so). The merged user is recomputed on every
-verified request and never written to disk, so a group change reaches the next join;
-session roles then derive exactly as in dev mode (`deriveSessionRole` in
-`packages/fleet/src/identity.ts`). Lead rank has no directory counterpart, which is why the
-mapping carries roles: the convention is the customer's (`<org>-<team>-leads`), not ours.
+verified request, so a group change reaches the next join; session roles then derive exactly
+as in dev mode (`deriveSessionRole` in `packages/fleet/src/identity.ts`). Lead rank has no
+directory counterpart, which is why the mapping carries roles: the convention is the
+customer's (`<org>-<team>-leads`), not ours.
+
+**People are kept across a restart.** In oidc mode the server writes down who each verified
+token named: the person's name, their address when the provider proved it, and the
+memberships their groups gave them (store documents `sso-users.<xx>`, 256 small documents
+keyed by a hash of the person's id, each written only when something about one of its people
+changed). After a restart the member lists, the pickers and a lead's standing are there
+before anyone signs in again. What is kept is what the directory said, never the merged
+person: it is merged with `users.json` as that file stands at the start, so a role an admin
+changed since is not undone. A person who has left the directory stays listed, with the
+memberships of their last sign-in, until the mapping changes or SCIM arrives: nothing tells
+the server between sign-ins that somebody is gone.
+
+**Setting the mapping.** An admin of the organisation reads and sets the `sso` block over
+HTTP, in place of editing `orgs.json` by hand (which on Postgres is a row nobody can edit):
+
+```
+GET /api/sso                the mapping, or null
+PUT /api/sso  { "sso": { ... } }   set it; { "sso": null } removes it
+```
+
+Only an admin of an organisation on the server may (403 for anyone else, a team lead
+included); in dev mode with no `users.json` it is the owner's, behind the shared token. Under
+real sign-in nobody is an admin on trust, so the first admin comes from `users.json` or from
+a mapping written by hand once. Every id the mapping names must exist: "Group acme-growth
+maps to grwth, which is not a team here." A field the mapping does not have is refused by
+name. When the mapping changes, what the old one gave the people it placed is dropped at
+once, and each is placed again by their next request. The change is a row of the audit trail.
+A server of workspaces has no directory mapping (409): each workspace invites its own people
+and places them in its teams.
+
+**A sign-in that ends closes its sockets.** A socket is verified when it joins. Every thirty
+seconds the server verifies each open socket's token again (`ServerOptions.socketRecheckMs`),
+so a socket whose ID token has expired, or whose built-in account session was ended or timed
+out, is told `unauthorized: the token has expired` and closed within a minute. The web
+client does not re-dial on that message: it asks the person to sign in. Verification is
+local (the provider's keys are cached), and a provider that cannot be reached closes nothing.
+A token the provider revoked before its expiry is not known to be revoked until it expires:
+keep ID tokens short, as providers do by default.
 
 **What SCIM will add** (Enterprise, `docs/research/identity-sso-device-trust.md`). The
 mapping above is pull: memberships are read off the token at sign-in. SCIM is push: a
@@ -138,13 +176,67 @@ org), invites its people, and nothing of a workspace is visible to anyone outsid
   models of the workspace's own people and its own shared agents. A device subscribes to
   push only for the person signed in on it.
 - `HENOSIS_AUTO_JOIN` places nobody. A person is in a workspace because they made it or
-  accepted an invitation to it. One person can make five.
+  accepted an invitation to it. One person can make five (`HENOSIS_MAX_WORKSPACES_PER_PERSON`).
 
 **Roles.** A workspace has admins and members. An admin manages the members, the
 invitations, the model keys, the teams and the projects; a member sees the people, the
 projects and what the workspace runs on, and can leave. The person who
 makes a workspace is its admin, and a workspace keeps at least one: the last admin cannot be
 removed or made a member.
+
+**Teams and leads.** Inside a workspace a person can be placed in teams, as a member or as
+the team's lead (`packages/server/src/teamsApi.ts`; Settings, Workspace, "Teams and leads").
+
+- A team that **has members** is worked in by them: they start sessions in its projects and
+  contribute to each other's, and its lead owns those sessions as a lead does on a
+  one-organisation server (the same `deriveSessionRole`). Everyone else in the workspace
+  **reads** that team's projects: they open its sessions as observers, find them in search
+  and see them in the rail, and cannot start a session there, steer one, or write the team's
+  memory. Asked to, the server refuses with who can change it: "You read API: it is the
+  Payments team's. A lead of Payments or an admin of the workspace can add you to the team;
+  then you can start sessions here."
+- A team **nobody was placed in** is open to the whole workspace, as every team was before.
+  A small company that never places anyone changes nothing, and a larger one moves one team
+  at a time: naming the first lead of Payments takes nobody's work in Growth away.
+- An **admin** of the workspace owns everywhere, placed or not.
+- Sessions stay open by default and private sessions stay private: a private session is read
+  by its list alone, whatever anyone's team.
+
+Who places people: an admin, anyone; a team's lead, that team's people, as member or lead; a
+person, themselves out of a team. A member cannot make themselves a lead or put themselves in
+a team (403), a lead has no hand in another team, and a lead is not an admin of the workspace.
+A person must already be in the workspace: a team is not a way in. Making an admin a member
+again also makes them a plain member of their teams. Every change is a row of the audit
+trail. A role changes what a person may do from their next join; a session they are already
+in keeps the standing they joined with until they open it again.
+
+```
+GET    /api/workspaces/:org/people?q=&team=&limit=&offset=    people with their teams, 50 a page (200 at most)
+PUT    /api/workspaces/:org/teams/:team/members/:user { role }   member or lead
+DELETE /api/workspaces/:org/teams/:team/members/:user
+```
+
+**A workspace keeps a way back.** A workspace whose only admin leaves the company has nobody
+who can manage keys, people or limits, and nothing inside it can fix that. Three things
+answer it:
+
+- Once a workspace has three people and one admin, Settings asks its admin to name a second.
+- Whoever runs the server can make a person an admin: `henosis workspace admin <workspace>
+  <email or user id>` (`20_hosting.md`). The grant is a row of the audit trail, by "Operator",
+  and the workspace's admins and the person are told.
+- When a person is removed, their private sessions would be read by nobody. An admin sees
+  them listed in Settings (the project and whose they were, never a title) and can take one
+  over: it becomes that admin's to read, share or open, the people it was shared with keep
+  it, the record says whose it was, the audit trail gets a row and the other admins are told.
+  A private session whose owner is still in the workspace is not on the list and cannot be
+  taken: to an admin it does not exist. This is for a server of workspaces, where membership
+  is definite; a one-organisation server, where a person its files do not name still works
+  on trust, lists none.
+
+```
+GET  /api/workspaces/:org/orphans                    private sessions of people who left (admin)
+POST /api/workspaces/:org/orphans/:session/take      take one over (admin)
+```
 
 **Invitations.** An admin makes a link (`#/join/<token>`). The token is 24 random bytes, is
 answered once, to the admin who made it, and is stored only as its SHA-256 hash; no route

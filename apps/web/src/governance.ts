@@ -16,7 +16,8 @@ export type AuditKind =
   | "guard"
   | "export"
   | "delete"
-  | "policy";
+  | "policy"
+  | "admin";
 export const AUDIT_KINDS: readonly AuditKind[] = [
   "turn",
   "council",
@@ -26,6 +27,7 @@ export const AUDIT_KINDS: readonly AuditKind[] = [
   "export",
   "delete",
   "policy",
+  "admin",
 ];
 
 export type AuditAction =

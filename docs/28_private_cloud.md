@@ -51,6 +51,8 @@ whether keys can be connected.
 | `HENOSIS_TRUST_PROXY` | `1` by default | how many proxies stand in front of the server. The web front is one; add one for each load balancer in front of it, so sign-in limits count each person's own address |
 | `HENOSIS_SITE_ADDRESS` | `:80` by default | what the web front answers on. See "TLS" |
 | `HENOSIS_OFFLINE` | `0` by default; `1` | `1` blocks every call to a model provider: connected keys are kept and not used |
+| `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | optional | what one workspace and one person may hold; the defaults (200 teams, 1000 projects, 500 open invitations) suit a company of a few hundred (`docs/20_hosting.md`, "Limits") |
+| `HENOSIS_METRICS_TOKEN` | optional; a long random string | lets your monitoring read `GET /api/metrics` in the Prometheus text format (`docs/20_hosting.md`, "Metrics and request ids") |
 
 ### TLS
 
@@ -73,7 +75,12 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
   node packages/cli/dist/main.js account reset ana@example.com --store postgres \
   --app-url https://henosis.example.com/app
 
-# what the server is doing
+# make a person an admin of a workspace whose only admin is gone; the running server applies
+# it within a few seconds, writes the audit row and tells the workspace's admins
+docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
+  node packages/cli/dist/main.js workspace admin acme ana@example.com --store postgres
+
+# what the server is doing; a line about a request ends with req=<the response's x-request-id>
 docker compose -f deploy/compose.yaml --env-file deploy/.env logs -f server
 ```
 
@@ -127,6 +134,9 @@ these rules:
   the web front in front and let it do that, as the compose file does. `/ws` is a websocket:
   the ingress must allow upgrades and an idle timeout longer than a minute.
 - **Health:** `GET /api/health` on the server, port 7700.
+- **Metrics:** `GET /api/metrics` on the same port, with `Authorization: Bearer` and the
+  value of `HENOSIS_METRICS_TOKEN`. It reports memory, open sockets, hosted sessions, the
+  database queue and whether the database is away, and request counts and durations.
 - **A volume at `/data`** for the server, and the three settings every deployment needs:
   `HENOSIS_DATABASE_URL`, `HENOSIS_KEYS_SECRET`, and the sign-in mode.
 
@@ -155,7 +165,13 @@ for a registry mirror of the three base images.
   by the size of the organisation and watch it (`docs/17_performance.md`).
 - **No directory sync (SCIM), no keys held in your key-management service, no outbound
   proxy setting for the agents' own web requests, no per-region stores.** People are added
-  by sign-in and invitation; model keys are sealed with `HENOSIS_KEYS_SECRET`.
+  by sign-in and invitation; model keys are sealed with `HENOSIS_KEYS_SECRET`. Under `oidc`
+  the people who signed in are kept across a restart and a socket closes within a minute of
+  its token expiring, but a person removed from your directory stays listed until SCIM
+  exists (`docs/07_security_and_compliance.md`, "Identity").
+- **A legal hold is a flag, not write-once storage.** It stops the product's own retention
+  and deletes (`docs/26_governance.md`, "Legal hold"); it does not stop someone with access to
+  the database. Keep the database's own backups and access under your controls.
 - **The images are built from source by you.** Nothing is published to a registry.
 
 ## How this was checked

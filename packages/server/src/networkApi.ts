@@ -50,6 +50,8 @@ export interface NetworkApiContext {
   nameOf: (userId: string) => string | null;
   /** Read the shared documents again right before a change is written (workspaceApi.ts). */
   fresh?: (() => Promise<void>) | undefined;
+  /** An admin's act, for the audit trail (governance.ts `recordAdmin`): a word and a sentence. */
+  audit?: ((orgId: string, by: string | null, act: string, note: string) => void) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -157,10 +159,17 @@ export function handleNetworkApi(
         throw new NetworkError("invalid", "A mode or a guard is required.");
       if (b.mode !== undefined) {
         ctx.network.setMode(orgId, b.mode);
+        ctx.audit?.(
+          orgId,
+          userId,
+          "network policy set",
+          `Outbound access set to ${String(b.mode)}`,
+        );
         ctx.log?.(`network: ${userId} set ${orgId} to ${String(b.mode)}`);
       }
       if (b.guard !== undefined) {
         ctx.network.setGuard(orgId, b.guard);
+        ctx.audit?.(orgId, userId, "guard set", `The guard was set to ${String(b.guard)}`);
         ctx.log?.(`network: ${userId} set the guard of ${orgId} to ${String(b.guard)}`);
       }
       return view();
@@ -174,6 +183,7 @@ export function handleNetworkApi(
         if (!b) return true;
         const { entry } = ctx.network.allow(orgId, b.host);
         ctx.settle([allowTag(orgId, entry)]);
+        ctx.audit?.(orgId, userId, "host allowed", `${entry} added to the allowed hosts`);
         ctx.log?.(`network: ${userId} allowed ${entry} for ${orgId}`);
         return view(201, { entry });
       });
@@ -181,6 +191,7 @@ export function handleNetworkApi(
       return run(async () => {
         if (!(await body(true))) return true;
         ctx.network.remove(orgId, item);
+        ctx.audit?.(orgId, userId, "host removed", `${item} removed from the allowed hosts`);
         ctx.log?.(`network: ${userId} removed ${item} from ${orgId}`);
         return view();
       });

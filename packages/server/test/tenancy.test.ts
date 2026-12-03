@@ -636,13 +636,19 @@ describe("what one workspace may hold", () => {
       const org = orgs.createWorkspace({ userId: "ana", name: "Ana" }, "Hooli");
       for (let i = org.teams.length; i < MAX_TEAMS_PER_WORKSPACE; i++)
         orgs.createTeam(org.id, `Team ${i}`);
-      expect(() => orgs.createTeam(org.id, "One more")).toThrow(/This one is full\.$/);
+      expect(() => orgs.createTeam(org.id, "One more")).toThrow(
+        /holds 200 teams and this one is full\. Whoever runs the server can raise the limit \(HENOSIS_MAX_TEAMS\)\.$/,
+      );
       const have = org.teams.reduce((n, t) => n + t.projects.length, 0);
       for (let i = have; i < MAX_PROJECTS_PER_WORKSPACE; i++)
         orgs.createProject(org.id, `Project ${i}`);
-      expect(() => orgs.createProject(org.id, "One more")).toThrow(/This one is full\.$/);
+      expect(() => orgs.createProject(org.id, "One more")).toThrow(
+        /holds 1000 projects and this one is full\. .*HENOSIS_MAX_PROJECTS/,
+      );
       for (let i = 0; i < MAX_OPEN_INVITES_PER_WORKSPACE; i++) orgs.createInvite(org.id, "ana");
-      expect(() => orgs.createInvite(org.id, "ana")).toThrow(/Withdraw one first\.$/);
+      expect(() => orgs.createInvite(org.id, "ana")).toThrow(
+        /keeps 500 invitations open\. Withdraw one you no longer need\. .*HENOSIS_MAX_INVITES/,
+      );
       expect(existsSync(join(root, "invites.json"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -3849,6 +3849,7 @@ export const copy = {
       export: "Workspace export",
       delete: "Deletion",
       policy: "Setting changed",
+      admin: "Admin action",
     } as Record<string, string>,
     actions: {
       read: "Read files",
@@ -4361,5 +4362,161 @@ export const copy = {
     everywhere: "Sign out everywhere",
     everywhereLine: "Ends every session of your account, on every browser, this one included.",
     identityLine: "Signed in with your email and password",
+  },
+
+  // ---- a company's structure: teams and leads, limits by team and project, the legal hold,
+  // ---- and what keeps a workspace manageable when its people change (views/OrgCards.tsx) ----
+  org: {
+    // Teams and leads.
+    teamsTitle: "Teams and leads",
+    teamsIntro:
+      "A team with people in it is worked in by those people: they start sessions in its projects and its lead owns them. Everyone else in the workspace reads. A team with nobody placed in it is open to the whole workspace.",
+    teamsReading: "Reading the teams",
+    teamsLoadError: "The teams could not be read.",
+    retry: "Try again",
+    teamsList: "Teams",
+    teamOpen: "Open to the whole workspace",
+    teamPeople: (n: number) => (n === 1 ? "1 person" : `${n} people`),
+    teamLedBy: (names: string[]) =>
+      names.length === 0 ? "No lead yet" : `Led by ${names.join(", ")}`,
+    showTeam: (team: string) => `Show the people of ${team}`,
+    show: "Show",
+    showing: "Showing",
+    find: "Find a person",
+    findHint: "A name or an address",
+    filterTeam: "Team",
+    everyone: "Everyone",
+    inNoTeam: "In no team",
+    peopleList: "Who is in which team",
+    you: "you",
+    admin: "Admin",
+    noTeams: "In no team",
+    member: "Member",
+    lead: "Lead",
+    manager: "Manager",
+    roleIn: (person: string, team: string) => `${person}'s role in ${team}`,
+    takeOut: (person: string, team: string) => `Take ${person} out of ${team}`,
+    leaveTeam: (team: string) => `Leave ${team}`,
+    addTo: (person: string) => `Add ${person} to a team`,
+    addToTeam: "Add to a team",
+    nobodyMatches: "Nobody matches.",
+    range: (from: number, to: number, total: number) =>
+      total === 0 ? "Nobody" : `${from} to ${to} of ${total}`,
+    previous: "Previous",
+    next: "Next",
+    placed: (person: string, team: string, role: "member" | "lead") =>
+      role === "lead" ? `${person} leads ${team}.` : `${person} is in ${team}.`,
+    unplaced: (person: string, team: string) => `${person} is out of ${team}.`,
+
+    // One admin.
+    oneAdminTitle: "This workspace has one admin",
+    oneAdminLine:
+      "If that person leaves or loses access, nobody here can manage keys, people or limits. Make a second person an admin.",
+    secondAdmin: "Second admin",
+    choosePerson: "Choose a person",
+    makeAdmin: "Make admin",
+    madeAdmin: (person: string) => `${person} is an admin now.`,
+    oneAdminMore:
+      "The list shows the first 200 people. Anyone else can be made an admin under People.",
+
+    // A leaver's private sessions.
+    orphansTitle: "Private sessions of people who left",
+    orphansLine:
+      "Their owner is no longer in the workspace, so nobody here can read them. An admin can take one over. The other admins are told and the audit trail gets a row.",
+    orphanOf: (owner: string, project: string) => `A private session of ${owner} in ${project}`,
+    orphanShared: (n: number) =>
+      n === 0 ? "Shared with nobody" : n === 1 ? "Shared with 1 person" : `Shared with ${n} people`,
+    takeOver: "Take over",
+    takeOverOne: (owner: string, project: string) =>
+      `Take over the private session of ${owner} in ${project}`,
+    takeOverAsk: "Take this session over? It becomes yours to read, share or open.",
+    cancel: "Cancel",
+    tookOver: "The session is yours now.",
+    openSession: "Open it",
+
+    // Limits by team and project, with an estimated cost.
+    scopesTitle: "Limits by team and project",
+    scopesIntro:
+      "A team's limit counts every session in its projects together. A project's limit counts that project alone. At a limit, model calls there stop until the period ends or an admin raises it.",
+    scopesReading: "Reading the limits",
+    scopesLoadError: "The limits could not be read.",
+    noLimitTitle: "No spend limit is set",
+    noLimitLine: "No model call is refused for spend until an admin sets a limit.",
+    noLimitMember: "No spend limit is set in this workspace.",
+    suggest: (tokens: string, cost: string | null) =>
+      cost
+        ? `A place to start: ${tokens} tokens a month for the workspace, about ${cost} at this month's rate (estimate).`
+        : `A place to start: ${tokens} tokens a month for the workspace.`,
+    setSuggested: "Set this limit",
+    suggestedSet: (tokens: string) => `The workspace's limit is ${tokens} tokens a month.`,
+    thisMonth: (tokens: string, cost: string | null) =>
+      cost
+        ? `This month: ${tokens} tokens, about ${cost} (estimate).`
+        : `This month: ${tokens} tokens.`,
+    yourMonth: (tokens: string, cost: string | null) =>
+      cost
+        ? `Your use this month: ${tokens} tokens, about ${cost} (estimate).`
+        : `Your use this month: ${tokens} tokens.`,
+    estimateLine: (asOf: string) =>
+      `Cost is an estimate from the providers' list prices as of ${asOf}. It is not a bill: your own contract and discounts change it.`,
+    estimatePartial: (unpriced: string) =>
+      `${unpriced} tokens this month ran on a model with no known price and are not in the estimate.`,
+    estimateNone: "No price is known for the models used this month, so no cost is shown.",
+    rateLine: (cost: string) =>
+      `A million tokens cost about ${cost} at this month's rate (estimate).`,
+    teams: "Teams",
+    projects: "Projects",
+    perDay: "Per day",
+    perMonth: "Per month",
+    noLimit: "No limit",
+    limitLabel: (what: string, period: "day" | "month") =>
+      period === "day"
+        ? `Limit for ${what} per day, in tokens`
+        : `Limit for ${what} per month, in tokens`,
+    today: (use: string, cost: string | null) =>
+      cost ? `${use} today, about ${cost}` : `${use} today`,
+    month: (use: string, cost: string | null) =>
+      cost ? `${use} this month, about ${cost}` : `${use} this month`,
+    near: "Near the limit",
+    over: "At the limit",
+    inTeam: (team: string) => `In ${team}`,
+    noProjectLimits: "No project has a limit or has spent this month.",
+    addProject: "Add a limit for a project",
+    chooseProject: "Choose a project",
+    limitInvalid: "A limit is a number of tokens, like 2M or 150k. Leave it empty for no limit.",
+    save: "Save limits",
+    saving: "Saving",
+    saved: "Limits saved.",
+
+    // Legal hold.
+    holdTitle: "Legal hold",
+    holdIntro:
+      "A hold keeps everything under it: retention deletes nothing there and neither can an admin, until the hold is lifted. Placing and lifting are rows of the audit trail.",
+    holdReading: "Reading the holds",
+    holdLoadError: "The holds could not be read.",
+    holdNone: "No hold is placed.",
+    holdOnWorkspace: "On the whole workspace",
+    holdOnProject: (project: string) => `On the project ${project}`,
+    holdBy: (name: string, day: string, reason: string) => `Placed by ${name} on ${day}: ${reason}`,
+    holdSince: (day: string) => `Placed on ${day}`,
+    holdKeeps: (n: number) =>
+      n === 0
+        ? "No session is under a hold yet."
+        : n === 1
+          ? "1 session is kept by a hold."
+          : `${n} sessions are kept by a hold.`,
+    holdMember: "A legal hold is placed here. Sessions under it are not deleted.",
+    holdScope: "Hold",
+    wholeWorkspace: "The whole workspace",
+    holdReason: "Reason",
+    holdReasonHint: "The matter or the request it answers",
+    holdReasonNeeded: "Say why the hold is placed, in a few words.",
+    place: "Place hold",
+    lift: "Lift",
+    liftOne: (what: string) => `Lift the hold ${what}`,
+    liftAsk: "Lift this hold? Retention can delete what it kept from the next sweep on.",
+    liftYes: "Lift hold",
+    holdPlaced: "The hold is placed.",
+    holdLifted: "The hold is lifted.",
   },
 } as const;

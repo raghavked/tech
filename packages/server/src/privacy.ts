@@ -26,6 +26,8 @@ export interface PrivateRecord {
   /** The people it was shared with, by user id. */
   shared: string[];
   at: number;
+  /** An admin took it over from a person who left the workspace: who that was, and when. */
+  takenFrom?: { userId: string; at: number } | undefined;
 }
 
 /** How much of a session a person may read: all of it, that it exists and what it spends, or nothing. */
@@ -63,6 +65,11 @@ export class SessionPrivacy {
             ? r.shared.filter((x): x is string => typeof x === "string")
             : [],
           at: typeof r.at === "number" ? r.at : 0,
+          ...(isRecord(r.takenFrom) &&
+          typeof r.takenFrom.userId === "string" &&
+          typeof r.takenFrom.at === "number"
+            ? { takenFrom: { userId: r.takenFrom.userId, at: r.takenFrom.at } }
+            : {}),
         };
       }
     } catch {
@@ -119,6 +126,26 @@ export class SessionPrivacy {
       0,
       MAX_SESSION_SHARED_WITH,
     );
+    this.persist();
+    return r;
+  }
+
+  /** Every private session with its record. */
+  entries(): [string, PrivateRecord][] {
+    return Object.entries(this.file.sessions);
+  }
+
+  /**
+   * An admin takes over the private session of a person who left the workspace: it is the
+   * admin's now, to read, to share or to open. The people it was shared with keep it, and the
+   * record says whose it was. The caller decides who may (teamsApi.ts) and writes the audit row.
+   */
+  takeOver(sessionId: string, adminId: string, now: number = Date.now()): PrivateRecord {
+    const r = this.file.sessions[sessionId];
+    if (!r) throw new Error("That session is not private.");
+    r.takenFrom = { userId: r.ownerId, at: now };
+    r.ownerId = adminId;
+    r.shared = r.shared.filter((id) => id !== adminId);
     this.persist();
     return r;
   }

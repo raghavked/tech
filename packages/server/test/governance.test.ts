@@ -270,12 +270,16 @@ describe("the audit trail", () => {
     await h.workspace("Acme", "ana", ["bo", "cy", "dee"]);
     await h.workspace("Beta", "zed");
     named(h);
-    // Cy leads Acme's team (a workspace's API makes admins and members; a lead comes from identity).
+    // Cy leads Acme's team and Bo and Dee are in it: a team that has members is worked in by
+    // its members, so the people who run sessions here are placed in it.
     const users = h.server.store.readDoc("users") as {
       users: { id: string; teams: { teamId: string; role: string }[] }[];
     };
     const team = h.server.orgs.orgs.orgs.find((o) => o.id === "acme")?.teams[0]?.id as string;
-    for (const u of users.users) if (u.id === "cy") u.teams = [{ teamId: team, role: "lead" }];
+    for (const u of users.users) {
+      if (u.id === "cy") u.teams = [{ teamId: team, role: "lead" }];
+      if (u.id === "bo" || u.id === "dee") u.teams = [{ teamId: team, role: "member" }];
+    }
     h.server.store.writeDoc("users", users);
     h.server.orgs.reload();
     await turn(h, "bo", "Bo", "plan", "write the plan", "Launch plan");
@@ -353,9 +357,17 @@ describe("the audit trail", () => {
       "cy-notes#1",
       "plan#1",
     ]);
-    expect((await audit("ana", "?person=cy")).rows.map((r) => r.sessionId)).toEqual(["cy-notes"]);
+    // Cy's rows: her run, and the row of her joining (an admin's act is in the trail too).
+    const cys = (await audit("ana", "?person=cy")).rows;
+    expect(cys.filter((r) => r.kind === "turn").map((r) => r.sessionId)).toEqual(["cy-notes"]);
+    expect(cys.filter((r) => r.kind !== "turn").map((r) => r.outcome)).toEqual(["member joined"]);
     expect((await audit("ana", "?session=plan")).total).toBe(2);
-    expect((await audit("ana", "?changed=1")).rows.every((r) => r.sessionId === "plan")).toBe(true);
+    // Of the agent's runs, the ones that changed something. (An admin's act is a change too,
+    // so the trail now holds those rows beside the runs: the checks below ask for the runs.)
+    expect(
+      (await audit("ana", "?changed=1&agent=turn")).rows.every((r) => r.sessionId === "plan"),
+    ).toBe(true);
+    expect((await audit("ana", "?changed=1&agent=admin")).total).toBeGreaterThan(0);
     expect((await audit("ana", "?action=write")).total).toBe(2);
     expect((await audit("ana", "?action=command")).total).toBe(0);
     expect((await audit("ana", "?agent=turn")).total).toBe(3);
@@ -367,23 +379,25 @@ describe("the audit trail", () => {
     expect((await audit("ana", "?dest=elsewhere")).total).toBe(0);
     const from = new Date(Date.UTC(2026, 10, 30, 10, 1, 30)).toISOString();
     expect(
-      (await audit("ana", `?from=${from}`)).rows.map((r) => `${r.sessionId}#${r.turn}`),
+      (await audit("ana", `?agent=turn&from=${from}`)).rows.map((r) => `${r.sessionId}#${r.turn}`),
     ).toEqual(["plan#2"]);
     expect((await audit("ana", "?to=2026-11-29")).total).toBe(0);
-    expect((await audit("ana", "?to=2026-11-30")).total).toBe(3);
+    expect((await audit("ana", "?agent=turn&to=2026-11-30")).total).toBe(3);
     // The second write changed one line of three.
     const again = all.rows.find((r) => r.sessionId === "plan" && r.turn === 2) as AuditRow;
     expect(again.changed.files).toEqual([
       { path: "notes/plan.md", added: 1, removed: 1, deleted: false },
     ]);
     // Paging.
-    const one = await audit("ana", "?limit=2");
+    const one = await audit("ana", "?agent=turn&limit=2");
     expect(one.rows).toHaveLength(2);
     expect(one).toMatchObject({ total: 3, next: 2 });
-    const two = await audit("ana", "?limit=2&offset=2");
+    const two = await audit("ana", "?agent=turn&limit=2&offset=2");
     expect(two.rows.map((r) => r.id)).toEqual([turns[2]?.id]);
     expect(two.next).toBeNull();
-    expect(all.facets.people.map((p) => p.id).sort()).toEqual(["bo", "cy"]);
+    // The people filter offers everyone a row names: who ran an agent, and who made the
+    // workspace, invited or joined (an admin's act names its person).
+    expect(all.facets.people.map((p) => p.id).sort()).toEqual(["ana", "bo", "cy", "dee"]);
   });
 
   it("exports a query as CSV and as JSON", async () => {
@@ -398,7 +412,11 @@ describe("the audit trail", () => {
     const res = await fetch(`${h.base}${G("acme", "/audit.csv")}?user=ana`);
     expect(res.headers.get("content-disposition")).toContain('filename="audit-acme.csv"');
     const js = await h.call("GET", G("acme", "/audit.json?person=cy"), "ana");
-    expect((js.body as { rows: AuditRow[] }).rows.map((r) => r.sessionId)).toEqual(["cy-notes"]);
+    expect(
+      (js.body as { rows: AuditRow[] }).rows
+        .filter((r) => r.kind === "turn")
+        .map((r) => r.sessionId),
+    ).toEqual(["cy-notes"]);
   });
 
   it("is read by admins, by a lead for their projects, and by nobody else", async () => {
@@ -457,7 +475,9 @@ describe("the audit trail", () => {
     // Zed is Beta's admin: Beta's trail is Beta's rows only, and Acme's has none of Beta's.
     const beta = (await h.call("GET", G("beta", "/audit"), "zed")).body as Page;
     expect(beta.rows.every((r) => r.orgId === "beta")).toBe(true);
-    expect(beta.rows.map((r) => r.sessionId)).toEqual(["zed-work"]);
+    expect(beta.rows.filter((r) => r.kind === "turn").map((r) => r.sessionId)).toEqual([
+      "zed-work",
+    ]);
     const acme = await audit("ana");
     expect(acme.rows.every((r) => r.orgId === "acme")).toBe(true);
     expect(JSON.stringify(acme)).not.toContain("zed");
@@ -581,6 +601,8 @@ describe("spend limits", () => {
       person: { day: 300, month: null },
       people: { cy: { day: 5000, month: null } },
       providers: {},
+      teams: {},
+      projects: {},
     });
     // It lives in the policy document under its own field, beside the others.
     expect(h.server.store.readDoc("policy")).toMatchObject({
@@ -595,7 +617,8 @@ describe("spend limits", () => {
     // Bo's first turn fits: two calls of 120 tokens. It crosses 80 % of 300, which is told once.
     const bo = await turn(h, "bo", "Bo", "bo-work", "say hello");
     expect(ended(bo).at(-1)).toMatchObject({ reason: "done" });
-    expect((await spend("bo")).mine.day).toEqual({ limit: 300, used: 120 });
+    // The scripted model has no price, so there is no cost to estimate.
+    expect((await spend("bo")).mine.day).toEqual({ limit: 300, used: 120, cost: null });
     await turn(h, "bo", "Bo", "bo-work", "write the plan");
     expect((await spend("bo")).mine.day.used).toBe(360);
     expect(inbox("bo").map((n) => n.title)).toEqual([
@@ -649,9 +672,11 @@ describe("spend limits", () => {
     h.server.governance.reload();
     expect(h.server.governance.allRows("acme").map((r) => [r.id, r.at, r.tokens])).toEqual(before);
     expect(Object.keys(h.server.store.readDoc("audit") as object)).toEqual(["orgs"]);
-    expect(h.server.store.readDoc("audit-rows")).toMatchObject({
-      orgs: { acme: { rows: [{ kind: "policy" }], kept: [] } },
-    });
+    // Recorded rows live in documents of their own, 500 to a document, never dropped.
+    const kept = h.server.store.readDoc("audit-rows.acme.0") as { orgId: string; rows: AuditRow[] };
+    expect(kept.orgId).toBe("acme");
+    expect(kept.rows.map((r) => r.kind)).toContain("policy");
+    expect(h.server.store.readDoc("audit-rows")).toBeNull();
     const view = await spend("ana");
     expect(view.workspace.day.used).toBe(600);
     expect(view.people.find((p) => p.id === "bo")?.day.used).toBe(360);
@@ -676,7 +701,7 @@ describe("spend limits", () => {
     const next = await spend("ana");
     expect(next.day).toBe("2026-12-01");
     expect(next.workspace.day.used).toBe(0);
-    expect(next.workspace.month).toEqual({ limit: 100_000, used: 0 });
+    expect(next.workspace.month).toEqual({ limit: 100_000, used: 0, cost: null });
     await turn(h, "bo", "Bo", "bo-work", "a new day");
     expect(ended(await h.join("bo", "Bo", P, "bo-work")).at(-1)).toMatchObject({ reason: "done" });
     expect((await spend("bo")).mine.day.used).toBe(120);
@@ -821,8 +846,13 @@ describe("spend limits on a workspace's own key: councils, the desk and skill dr
     expect(view.providers).toEqual([
       {
         provider: "anthropic",
-        day: { limit: null, used: view.workspace.day.used },
-        month: { limit: null, used: view.workspace.month.used },
+        // The keyed model in this test has a list price, so its tokens carry an estimate.
+        day: { limit: null, used: view.workspace.day.used, cost: view.workspace.day.cost },
+        month: {
+          limit: null,
+          used: view.workspace.month.used,
+          cost: view.workspace.month.cost,
+        },
       },
     ]);
   });

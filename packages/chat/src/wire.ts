@@ -4,11 +4,11 @@ import {
   ChatEventBody,
   ChatMember,
   ChatScope,
+  COUNCIL_MEMBERS_CEILING,
   CouncilMember,
   CouncilRound,
   DEFAULT_COUNCIL_ROUNDS,
   GroupRole,
-  MAX_COUNCIL_MEMBERS,
   MAX_COUNCIL_ROUND_PLAN,
   MAX_DISCUSSION_ROUNDS,
 } from "./events.js";
@@ -57,7 +57,7 @@ export const ChatClientMessage = z.discriminatedUnion("type", [
     type: z.literal("chat.council.convene"),
     groupId: z.string().min(1),
     task: z.string().min(1).max(CHAT_TEXT_MAX),
-    members: z.array(CouncilMember).min(1).max(MAX_COUNCIL_MEMBERS),
+    members: z.array(CouncilMember).min(1).max(COUNCIL_MEMBERS_CEILING),
     /** Defaults to the convener's own model among the members, else the first member. */
     chair: CouncilMember.optional(),
     rounds: z

@@ -4,14 +4,18 @@
  *
  *   GET  /api/governance/:org                    what the caller may do here
  *   GET  /api/governance/:org/audit              a page of the trail (filters, `limit`, `offset`)
- *   GET  /api/governance/:org/audit.csv          the whole query as CSV
- *   GET  /api/governance/:org/audit.json         the whole query as JSON
+ *   GET  /api/governance/:org/audit.csv          the whole query as CSV, streamed
+ *   GET  /api/governance/:org/audit.json         the whole query as JSON, streamed; with
+ *                                                `limit` (and `offset`) either is one page of
+ *                                                it, and `x-henosis-next` names the next offset
  *   GET  /api/governance/:org/verify?session=    recompute one session's hash chain
  *   GET  /api/governance/:org/verify?all=1       the same for every session in the query
  *   GET  /api/governance/:org/spend              the limits and this period's use
  *   PUT  /api/governance/:org/spend              set the limits (admin)
  *   GET  /api/governance/:org/retention          the retention setting and the next sweep
  *   PUT  /api/governance/:org/retention { days } set it (admin)
+ *   GET  /api/governance/:org/hold               the legal holds on the workspace and its projects
+ *   PUT  /api/governance/:org/hold { project?, on, reason }   place or lift one (admin)
  *   GET  /api/governance/:org/export.zip         everything the workspace created (admin)
  *   POST /api/governance/:org/sessions/:id/delete { confirm }   delete one session now (admin)
  *
@@ -41,7 +45,7 @@ import { writeWorkspaceArchive } from "./workspaceExport.js";
 import { ZipWriter } from "./zip.js";
 
 export const GOVERNANCE_PATH =
-  /^\/api\/governance\/([^/]+)(?:\/(audit|audit\.csv|audit\.json|verify|spend|retention|export\.zip|sessions)(?:\/([^/]+)\/(delete))?)?$/;
+  /^\/api\/governance\/([^/]+)(?:\/(audit|audit\.csv|audit\.json|verify|spend|retention|hold|export\.zip|sessions)(?:\/([^/]+)\/(delete))?)?$/;
 
 export interface AuditApiContext {
   orgs: OrgRegistry;
@@ -190,9 +194,40 @@ export function handleAuditApi(
     if (part === "audit" || part === "audit.csv" || part === "audit.json") {
       if (method !== "GET") return json(405, { error: "GET" });
       const r = reader();
-      const rows = g.query(orgId, r, auditQueryOf(url.searchParams));
+      const matched = g.query(orgId, r, auditQueryOf(url.searchParams));
+      // An export is the whole query as a stream, or one page of it when `limit` is given.
+      const pageOf = (k: string): number | null => {
+        const raw = url.searchParams.get(k);
+        const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+        return Number.isInteger(n) && n >= 0 ? n : null;
+      };
+      const exportLimit = part === "audit" ? null : pageOf("limit");
+      const exportFrom = exportLimit === null ? 0 : (pageOf("offset") ?? 0);
+      const rows =
+        exportLimit === null
+          ? matched
+          : matched.slice(exportFrom, exportFrom + Math.min(Math.max(1, exportLimit), 10_000));
+      const paging: Record<string, string> =
+        exportLimit === null
+          ? {}
+          : {
+              "x-henosis-total": String(matched.length),
+              "x-henosis-next":
+                exportFrom + rows.length < matched.length ? String(exportFrom + rows.length) : "",
+              "access-control-expose-headers": "x-henosis-total, x-henosis-next",
+            };
+      if (part !== "audit")
+        g.recordAdmin(
+          orgId,
+          userId,
+          "trail exported",
+          `Exported ${rows.length} rows of the audit trail as ${part === "audit.csv" ? "CSV" : "JSON"}`,
+        );
       if (part === "audit.csv") {
-        res.writeHead(200, download(`audit-${orgId}.csv`, "text/csv; charset=utf-8"));
+        res.writeHead(200, {
+          ...download(`audit-${orgId}.csv`, "text/csv; charset=utf-8"),
+          ...paging,
+        });
         await send(res, `${AUDIT_CSV_COLUMNS.join(",")}\r\n`);
         for (let i = 0; i < rows.length; i += 500)
           await send(
@@ -206,7 +241,10 @@ export function handleAuditApi(
         return true;
       }
       if (part === "audit.json") {
-        res.writeHead(200, download(`audit-${orgId}.json`, "application/json; charset=utf-8"));
+        res.writeHead(200, {
+          ...download(`audit-${orgId}.json`, "application/json; charset=utf-8"),
+          ...paging,
+        });
         await send(res, '{"rows":[');
         for (let i = 0; i < rows.length; i += 500)
           await send(
@@ -315,6 +353,35 @@ export function handleAuditApi(
         ctx.log?.(`retention: ${userId} set ${orgId} to ${next.days ?? "keep everything"}`);
       } else if (method !== "GET") return json(405, { error: "GET or PUT" });
       return json(200, { retention: g.retentionView(orgId, standing() === "admin") });
+    }
+
+    if (part === "hold") {
+      const admin = standing() === "admin";
+      if (method === "PUT") {
+        const body = await bodyAsAdmin("place or lift a legal hold");
+        for (const key of Object.keys(body))
+          if (key !== "project" && key !== "on" && key !== "reason")
+            throw new GovernanceError(
+              "invalid",
+              `"${key}" is not part of a hold. A request names project (or none for the workspace), on and reason.`,
+            );
+        if (typeof body.on !== "boolean")
+          throw new GovernanceError("invalid", "Say whether the hold is on: true or false.");
+        const project = typeof body.project === "string" && body.project ? body.project : null;
+        return json(200, { hold: g.setHold(orgId, project, body.on, userId, body.reason) });
+      }
+      if (method !== "GET") return json(405, { error: "GET or PUT" });
+      // Whether a hold exists is the workspace's to know; who placed it and why, its admins'.
+      const view = g.holdView(orgId, admin);
+      const hide = <T extends { by: string; byName: string; reason: string }>(m: T): T =>
+        admin ? m : { ...m, by: "", byName: "", reason: "" };
+      return json(200, {
+        hold: {
+          ...view,
+          workspace: view.workspace ? hide(view.workspace) : null,
+          projects: view.projects.map((p) => ({ ...p, hold: hide(p.hold) })),
+        },
+      });
     }
 
     if (part === "export.zip") {

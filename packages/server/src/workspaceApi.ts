@@ -69,6 +69,13 @@ export interface WorkspaceApiContext {
    * when it arrived. Absent on a store one process owns.
    */
   fresh?: (() => Promise<void>) | undefined;
+  /**
+   * An admin's act, for the audit trail (governance.ts `recordAdmin`): a short word for what
+   * was done and one sentence that says it. Never a key, a token or an invitation's link.
+   */
+  audit?: ((orgId: string, by: string | null, act: string, note: string) => void) | undefined;
+  /** Called after a workspace connected a model key (governance.ts says so when no limit is set). */
+  onKey?: ((orgId: string) => void) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -186,13 +193,22 @@ export function handleWorkspaceApi(
       return fail(json, err);
     }
   };
+  const personName = (id: string): string => ctx.orgs.user(id)?.name ?? ctx.nameOf(id) ?? id;
 
   if (inv) {
     const token = decodeURIComponent(inv[1] as string);
     return run(() => {
       if (inv[2] === "accept") {
         if (method !== "POST") return json(405, { error: "POST" });
+        const was = ctx.orgs.isMember(userId, ctx.orgs.inviteByToken(token)?.workspace.id ?? "");
         const workspace = ctx.orgs.acceptInvite(token, seed);
+        if (!was)
+          ctx.audit?.(
+            workspace.id,
+            userId,
+            "member joined",
+            `${personName(userId)} joined by invitation`,
+          );
         ctx.onCreated?.(workspace.id);
         return json(200, { workspace: workspaceView(ctx, workspace.id, userId) });
       }
@@ -225,6 +241,7 @@ export function handleWorkspaceApi(
         const body = await readJson(req);
         await fresh();
         const org = ctx.orgs.createWorkspace(seed, typeof body.name === "string" ? body.name : "");
+        ctx.audit?.(org.id, userId, "workspace made", `${personName(userId)} made the workspace`);
         ctx.onCreated?.(org.id);
         ctx.log?.(`workspaces: ${userId} made ${org.id}`);
         return json(201, { workspace: workspaceView(ctx, org.id, userId) });
@@ -268,6 +285,7 @@ export function handleWorkspaceApi(
         needAdmin("rename it");
         const body = await bodyThenFresh("rename it");
         ctx.orgs.renameWorkspace(orgId, typeof body.name === "string" ? body.name : "");
+        ctx.audit?.(orgId, userId, "workspace renamed", "The workspace was renamed");
       } else if (method !== "GET") return json(405, { error: "GET or PUT" });
       return json(200, { workspace: workspaceView(ctx, orgId, userId) });
     }
@@ -287,13 +305,28 @@ export function handleWorkspaceApi(
         const body = await bodyThenFresh("change a role");
         if (body.role !== "admin" && body.role !== "member")
           throw new WorkspaceError("invalid", "A role is admin or member.");
+        const before = ctx.orgs.orgRole(item, orgId);
         ctx.orgs.setOrgRole(orgId, item, body.role as WorkspaceRole);
+        if (before !== body.role)
+          ctx.audit?.(
+            orgId,
+            userId,
+            "role changed",
+            `${personName(item)} made ${body.role === "admin" ? "an admin" : "a member"} of the workspace`,
+          );
         ctx.onRole?.(orgId, item);
         return answer();
       }
       if (method === "DELETE") {
         if (item !== userId) needAdmin("remove a member");
+        const gone = personName(item);
         ctx.orgs.removeMember(orgId, item);
+        ctx.audit?.(
+          orgId,
+          userId,
+          item === userId ? "member left" : "member removed",
+          item === userId ? `${gone} left the workspace` : `${gone} removed from the workspace`,
+        );
         ctx.onRemoved?.(orgId, item);
         ctx.log?.(`workspaces: ${item} is out of ${orgId} (by ${userId})`);
         if (item === userId) return json(200, { left: true });
@@ -309,11 +342,18 @@ export function handleWorkspaceApi(
         const role = body.role === "admin" ? "admin" : "member";
         const email = typeof body.email === "string" && body.email.trim() ? body.email : undefined;
         const made = ctx.orgs.createInvite(orgId, userId, { role, email });
+        ctx.audit?.(
+          orgId,
+          userId,
+          "invitation made",
+          `Invitation made for ${role === "admin" ? "an admin" : "a member"}${email ? ", for one address" : ", open to anyone with the link"}`,
+        );
         return json(201, { invite: made.invite, token: made.token });
       }
       if (method === "DELETE" && item) {
         if (!ctx.orgs.revokeInvite(orgId, item))
           throw new WorkspaceError("not_found", "That invitation does not exist.");
+        ctx.audit?.(orgId, userId, "invitation withdrawn", "An invitation was withdrawn");
         return json(200, { invites: ctx.orgs.invitesOf(orgId) });
       }
       if (method === "GET" && !item) return json(200, { invites: ctx.orgs.invitesOf(orgId) });
@@ -326,9 +366,17 @@ export function handleWorkspaceApi(
       needAdmin(what);
       const body = await bodyThenFresh(what);
       const name = typeof body.name === "string" ? body.name : "";
-      if (part === "teams") ctx.orgs.createTeam(orgId, name);
-      else
-        ctx.orgs.createProject(orgId, name, typeof body.teamId === "string" ? body.teamId : null);
+      if (part === "teams") {
+        const made = ctx.orgs.createTeam(orgId, name);
+        ctx.audit?.(orgId, userId, "team added", `Team ${made.name} added`);
+      } else {
+        const made = ctx.orgs.createProject(
+          orgId,
+          name,
+          typeof body.teamId === "string" ? body.teamId : null,
+        );
+        ctx.audit?.(orgId, userId, "project added", `Project ${made.name} added`);
+      }
       return json(201, { workspace: workspaceView(ctx, orgId, userId) });
     }
 
@@ -370,6 +418,7 @@ export function handleWorkspaceApi(
     if (method === "DELETE") {
       needAdmin("disconnect its key");
       ctx.vault.remove(orgId);
+      ctx.audit?.(orgId, userId, "key disconnected", "The model key was disconnected");
       ctx.log?.(`keys: ${userId} disconnected the key of ${orgId}`);
       return view();
     }
@@ -395,6 +444,12 @@ export function handleWorkspaceApi(
       await fresh();
       needAdmin("connect a key");
       ctx.vault.setModel(orgId, model);
+      ctx.audit?.(
+        orgId,
+        userId,
+        "model changed",
+        `The default model was set to ${model || "the provider's default"}`,
+      );
       return view();
     }
     const key = cleanKey(body.key);
@@ -413,6 +468,8 @@ export function handleWorkspaceApi(
     await fresh();
     needAdmin("connect a key");
     ctx.vault.set(orgId, key, { userId, ...(model !== undefined ? { model } : {}) });
+    ctx.audit?.(orgId, userId, "key connected", "A model key was connected");
+    ctx.onKey?.(orgId);
     ctx.log?.(`keys: ${userId} connected a key for ${orgId}`);
     return view();
   });

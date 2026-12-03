@@ -11,6 +11,7 @@ import {
   canManageAgents,
   canStyleTeam,
   DEFAULT_ORGS,
+  deriveProjectRole,
   deriveSessionRole,
   findProject,
   findTeam,
@@ -24,14 +25,15 @@ import {
   personalAgentProfile,
   resolveAgentProfile,
   type SharedAgentInput,
-  type SsoMapping,
+  SsoMapping,
   type TeamTheme,
-  type User,
+  User,
   UsersFile,
 } from "@henosis/fleet";
 import type { Role } from "@henosis/protocol";
 import { z } from "zod";
 import type { Principal } from "./auth.js";
+import { DEFAULT_LIMITS, type ServerLimits } from "./limits.js";
 import { FileStore, type LiveStore } from "./store/index.js";
 
 /**
@@ -62,12 +64,38 @@ export type WorkspaceRole = "admin" | "member";
 export const INVITES_DOC = "invites";
 /** How long an invitation link works. */
 export const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-/** How many workspaces one person may make; a guard against a script making thousands. */
-export const MAX_WORKSPACES_PER_PERSON = 5;
-/** How many teams, projects and open invitations one workspace holds. */
-export const MAX_TEAMS_PER_WORKSPACE = 50;
-export const MAX_PROJECTS_PER_WORKSPACE = 200;
-export const MAX_OPEN_INVITES_PER_WORKSPACE = 100;
+/**
+ * How many workspaces one person may make, and how many teams, projects and open invitations
+ * one workspace holds, when whoever runs the server set nothing else (limits.ts).
+ */
+export const MAX_WORKSPACES_PER_PERSON = DEFAULT_LIMITS.workspacesPerPerson;
+export const MAX_TEAMS_PER_WORKSPACE = DEFAULT_LIMITS.teams;
+export const MAX_PROJECTS_PER_WORKSPACE = DEFAULT_LIMITS.projects;
+export const MAX_OPEN_INVITES_PER_WORKSPACE = DEFAULT_LIMITS.invites;
+/** What a refusal at a limit ends with: who can change it, and by which name. */
+const raise = (variable: string) => `Whoever runs the server can raise the limit (${variable}).`;
+
+/**
+ * People a verified token named (oidc): kept so a restart still knows their names and the
+ * memberships their directory groups gave them. One document per first two characters of the
+ * hash of the person's id, so one sign-in rewrites a small document, never everyone.
+ */
+export const SSO_USERS_PREFIX = "sso-users.";
+const ssoUsersDoc = (userId: string): string =>
+  `${SSO_USERS_PREFIX}${createHash("sha256").update(userId).digest("hex").slice(0, 2)}`;
+const SsoUsersFile = z.object({ users: z.array(User).default([]) });
+
+/** A team role an admin or the team's lead sets on a server of workspaces. */
+export type TeamPlace = "member" | "lead";
+
+/** A person of a workspace with where they are placed in it. */
+export interface PersonPlace {
+  id: string;
+  name: string;
+  email: string | null;
+  role: WorkspaceRole;
+  teams: { teamId: string; role: "member" | "lead" | "manager" }[];
+}
 
 const Invite = z.object({
   id: z.string(),
@@ -201,6 +229,17 @@ export class OrgRegistry {
   autoJoin: readonly AutoJoinRule[] = [];
   /** How this server holds organisations (see `Tenancy`); the server sets it. */
   tenancy: Tenancy = "shared";
+  /** How much a workspace and a person may hold (limits.ts); the server sets it. */
+  limits: ServerLimits = { ...DEFAULT_LIMITS };
+  /**
+   * Whether the people a verified token names are kept in the store (`sso-users.*`): the
+   * server turns it on in oidc mode, where nothing else holds them across a restart.
+   */
+  keepResolved = false;
+  /** The teams that have members, worked out once per change of anyone's row. */
+  private placing: Set<string> | null = null;
+  /** What the directory alone said of each person a token named: their name and what their groups grant. */
+  private readonly directory = new Map<string, User>();
   /** Invitation links to workspaces: the `invites` document. */
   private readonly invites: Invite[];
   /** Who was taken out of which workspace, and when: kept in the `invites` document too. */
@@ -224,12 +263,46 @@ export class OrgRegistry {
     const invites = invitesDoc ? InvitesFile.parse(invitesDoc) : { invites: [], removed: [] };
     this.invites = invites.invites;
     this.removals = invites.removed;
+    this.loadResolved();
+  }
+
+  /**
+   * The people earlier verified requests named, as the store kept them: each is who the
+   * directory said they were, merged with their users.json row as it is now, so a role an
+   * admin changed since is never undone by what was kept.
+   */
+  private loadResolved(): void {
+    this.directory.clear();
+    for (const name of this.store.listDocs()) {
+      if (!name.startsWith(SSO_USERS_PREFIX)) continue;
+      const parsed = SsoUsersFile.safeParse(this.store.readDoc(name));
+      if (!parsed.success) continue;
+      for (const seen of parsed.data.users) {
+        this.directory.set(seen.id, seen);
+        this.resolved.set(
+          seen.id,
+          mergeSsoUser(
+            this.users.get(seen.id) ?? null,
+            { userId: seen.id, name: seen.name, email: seen.email ?? null },
+            { orgs: seen.orgs, teams: seen.teams, projects: seen.projects },
+          ),
+        );
+      }
+    }
+  }
+
+  /** Write the document one person the directory named is kept in. */
+  private persistDirectory(userId: string): void {
+    const doc = ssoUsersDoc(userId);
+    const users = [...this.directory.values()].filter((u) => ssoUsersDoc(u.id) === doc);
+    this.store.writeDoc(doc, { users });
   }
 
   /**
    * Read the registry's documents again from the store, in place (another instance of the
    * server may have made a workspace, placed a person or written an invitation). What a
-   * verified request remembered of a person is dropped; the next request resolves them again.
+   * verified request remembered of a person is dropped; the next request resolves them again
+   * (where they are kept in the store, they are read from it again instead).
    */
   reload(): void {
     const orgsDoc = this.store.readDoc("orgs");
@@ -254,6 +327,8 @@ export class OrgRegistry {
       this.removals.splice(0, this.removals.length, ...next.removed);
     }
     this.resolved.clear();
+    this.placing = null;
+    this.loadResolved();
   }
 
   /** True on a server of separate workspaces: membership decides everything a person can see. */
@@ -516,8 +591,144 @@ export class OrgRegistry {
           granted.projects.push({ projectId: rule.projectId, role: rule.role });
       }
     const u = mergeSsoUser(known, principal, granted);
+    const earlier = this.resolved.get(u.id);
     this.resolved.set(u.id, u);
+    if (JSON.stringify(earlier?.teams ?? []) !== JSON.stringify(u.teams)) this.placing = null;
+    if (this.keepResolved) {
+      // Kept across a restart, and written only when something changed: a name, a group.
+      const seen: User = {
+        id: u.id,
+        name: principal.name ?? principal.email ?? u.id,
+        ...(principal.email ? { email: principal.email } : {}),
+        ...granted,
+      };
+      const before = this.directory.get(u.id);
+      if (!before || JSON.stringify(before) !== JSON.stringify(seen)) {
+        this.directory.set(u.id, seen);
+        this.persistDirectory(u.id);
+      }
+    }
     return u;
+  }
+
+  /**
+   * Set the SSO group mapping (a one-organisation server's admin does, in place of editing
+   * orgs.json by hand); null removes it. Every id the mapping names must exist, so a typing
+   * mistake is refused with the group and the id named, never kept as a mapping to nowhere.
+   */
+  setSso(raw: unknown): SsoMapping | null {
+    if (raw === null) {
+      delete this.orgs.sso;
+      this.persistOrgs();
+      this.forgetGranted();
+      return null;
+    }
+    const parsed = SsoMapping.strict().safeParse(raw);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const at = issue?.path.join(".") ?? "";
+      const unknown =
+        issue?.code === "unrecognized_keys"
+          ? `"${issue.keys.join('", "')}" is not a field of it`
+          : "";
+      throw new WorkspaceError(
+        "invalid",
+        `The mapping is not valid${at ? ` at ${at}` : ""}${unknown ? `: ${unknown}` : ""}. It has name, userIdClaim, groupsClaim, and orgs, teams and projects by group.`,
+      );
+    }
+    const sso = parsed.data;
+    const refuse = (group: string, id: string, what: string): never => {
+      throw new WorkspaceError(
+        "invalid",
+        `Group ${group} maps to ${id}, which is not ${what} here.`,
+      );
+    };
+    for (const [group, to] of Object.entries(sso.orgs)) {
+      const id = typeof to === "string" ? to : to.orgId;
+      if (!this.orgs.orgs.some((o) => o.id === id)) refuse(group, id, "an organisation");
+    }
+    for (const [group, to] of Object.entries(sso.teams)) {
+      const id = typeof to === "string" ? to : to.teamId;
+      if (!findTeam(this.orgs, id)) refuse(group, id, "a team");
+    }
+    for (const [group, to] of Object.entries(sso.projects)) {
+      const id = typeof to === "string" ? to : to.projectId;
+      if (!findProject(this.orgs, id)) refuse(group, id, "a project");
+    }
+    this.orgs.sso = sso;
+    this.persistOrgs();
+    this.forgetGranted();
+    return sso;
+  }
+
+  /**
+   * The mapping changed: what it gave the people it placed is theirs no longer. Each is
+   * resolved again by their next request; until then they are who users.json says they are.
+   */
+  private forgetGranted(): void {
+    const nothing = { orgs: [], teams: [], projects: [] };
+    for (const [id, kept] of [...this.resolved]) {
+      const who = { userId: id, name: kept.name, email: kept.email ?? null };
+      this.resolved.set(id, mergeSsoUser(this.users.get(id) ?? null, who, nothing));
+    }
+    this.placing = null;
+    const docs = new Set<string>();
+    for (const [id, seen] of [...this.directory]) {
+      if (seen.orgs.length + seen.teams.length + seen.projects.length === 0) continue;
+      this.directory.set(id, { ...seen, ...nothing });
+      docs.add(ssoUsersDoc(id));
+    }
+    for (const doc of docs)
+      this.store.writeDoc(doc, {
+        users: [...this.directory.values()].filter((u) => ssoUsersDoc(u.id) === doc),
+      });
+  }
+
+  /**
+   * Whether a team places people. On a server of workspaces, once a team has a member, the
+   * people in it contribute in its projects (a lead owns there) and everyone else in the
+   * workspace reads them. A team nobody was placed in is open to the whole workspace, as every
+   * team of a small company is; so a company moves to teams one team at a time, and nobody
+   * loses their work the moment the first lead is named. A one-organisation server places
+   * people as its files say.
+   */
+  teamPlaces(teamId: string): boolean {
+    if (!this.strict) return false;
+    if (!this.placing) {
+      const placing = new Set<string>();
+      for (const u of [...this.users.values(), ...this.resolved.values()])
+        for (const m of u.teams) placing.add(m.teamId);
+      this.placing = placing;
+    }
+    return this.placing.has(teamId);
+  }
+
+  /** Whether any team of a workspace places people yet. */
+  teamsPlace(orgId: string): boolean {
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    return Boolean(org?.teams.some((t) => this.teamPlaces(t.id)));
+  }
+
+  /**
+   * A person's role in a project as identity says now: `lead` or `admin` own its sessions,
+   * `member` contributes, null reads (a member of the workspace who is not in the project's
+   * team, once that team has members) or is not in the organisation at all.
+   */
+  projectRole(user: User, ref: ProjectRef): ProjectRole | null {
+    const role = deriveProjectRole(user, ref);
+    if (role !== "member" || !this.teamPlaces(ref.teamId)) return role;
+    const placed =
+      user.projects.some((p) => p.projectId === ref.projectId) ||
+      user.teams.some((t) => t.teamId === ref.teamId);
+    return placed ? role : null;
+  }
+
+  /** Whether a person may start a session in a project: an owner or a contributor there. */
+  contributes(userId: string | null | undefined, ref: ProjectRef): boolean {
+    const u = this.user(userId);
+    if (!u) return !this.strict;
+    if (!this.strict) return true;
+    return this.projectRole(u, ref) !== null;
   }
 
   /** Session role for a user in a project, or null when identity is unknown (fall back to first-in-owns). */
@@ -527,7 +738,12 @@ export class OrgRegistry {
     sessionOwnerId: string | null,
   ): Role | null {
     const u = this.user(userId);
-    return u ? deriveSessionRole(u, ref, sessionOwnerId) : null;
+    if (!u) return null;
+    if (!this.teamPlaces(ref.teamId)) return deriveSessionRole(u, ref, sessionOwnerId);
+    // A team that has members: a person of the workspace outside it reads its projects.
+    if (sessionOwnerId && sessionOwnerId === u.id) return "owner";
+    const role = this.projectRole(u, ref);
+    return role === "lead" || role === "admin" ? "owner" : role ? "contributor" : "observer";
   }
 
   /**
@@ -553,7 +769,7 @@ export class OrgRegistry {
           : "observer";
     const ofProject = (projectId: string): Role | null => {
       const ref = findProject(this.orgs, projectId);
-      return ref && ref.orgId === orgId ? deriveSessionRole(u, ref, null) : null;
+      return ref && ref.orgId === orgId ? this.sessionRole(u.id, ref, null) : null;
     };
     const ofTeam = (teamId: string): Role | null => {
       const found = findTeam(this.orgs, teamId);
@@ -561,7 +777,9 @@ export class OrgRegistry {
       const t = u.teams.find((m) => m.teamId === teamId);
       if (t) return t.role === "member" ? "contributor" : "owner";
       const o = u.orgs.find((m) => m.orgId === orgId);
-      if (o) return o.role === "admin" ? "owner" : "contributor";
+      if (o?.role === "admin") return "owner";
+      // A team that has members: its memory is read, not written, by the rest of the workspace.
+      if (o) return this.teamPlaces(teamId) ? "observer" : "contributor";
       return "observer";
     };
     // A project or team the registry knows decides; one it does not falls back to the org.
@@ -589,12 +807,20 @@ export class OrgRegistry {
       teamName: string;
       projectId: string;
       name: string;
+      /** What the person may do in the project's sessions: `observer` reads. */
+      role: Role;
     }[] = [];
     for (const o of this.orgs.orgs)
       for (const t of o.teams)
         for (const p of t.projects) {
           const ref = { orgId: o.id, teamId: t.id, projectId: p.id };
-          const placed = u ? deriveSessionRole(u, ref, null) !== "observer" : false;
+          // On a server of workspaces a member sees every project of the workspace: the ones
+          // of their own teams to work in, the rest to read.
+          const placed = u
+            ? this.strict
+              ? this.isMember(u.id, o.id)
+              : deriveSessionRole(u, ref, null) !== "observer"
+            : false;
           if (this.strict ? placed : !u || placed || this.users.size === 0) {
             out.push({
               orgId: o.id,
@@ -603,6 +829,7 @@ export class OrgRegistry {
               teamName: t.name,
               projectId: p.id,
               name: p.name,
+              role: u ? (this.sessionRole(u.id, ref, null) ?? "observer") : "contributor",
             });
           }
         }
@@ -686,10 +913,10 @@ export class OrgRegistry {
     if (name.length < 2 || name.length > 60)
       throw new WorkspaceError("invalid", "A workspace name is 2 to 60 characters.");
     const made = this.orgs.orgs.filter((o) => o.createdBy === by.userId).length;
-    if (made >= MAX_WORKSPACES_PER_PERSON)
+    if (made >= this.limits.workspacesPerPerson)
       throw new WorkspaceError(
         "conflict",
-        `One person can make ${MAX_WORKSPACES_PER_PERSON} workspaces. Ask for an invitation to another.`,
+        `One person can make ${this.limits.workspacesPerPerson} workspaces. Ask for an invitation to another, or ask whoever runs the server to raise the limit (HENOSIS_MAX_WORKSPACES_PER_PERSON).`,
       );
     const id = this.freeId(slugOf(name), this.orgTaken);
     const teamId = this.freeId(`${id}-team`.slice(0, 32), this.teamTaken);
@@ -727,10 +954,10 @@ export class OrgRegistry {
       throw new WorkspaceError("invalid", "A team name is 1 to 60 characters.");
     if (org.teams.some((t) => t.name.toLowerCase() === name.toLowerCase()))
       throw new WorkspaceError("conflict", `There is already a team called ${name}.`);
-    if (org.teams.length >= MAX_TEAMS_PER_WORKSPACE)
+    if (org.teams.length >= this.limits.teams)
       throw new WorkspaceError(
         "conflict",
-        `A workspace holds ${MAX_TEAMS_PER_WORKSPACE} teams. This one is full.`,
+        `A workspace holds ${this.limits.teams} teams and this one is full. ${raise("HENOSIS_MAX_TEAMS")}`,
       );
     const id = this.freeId(
       `${orgId}-${slugOf(name)}`.slice(0, 32).replace(/-+$/, ""),
@@ -759,10 +986,10 @@ export class OrgRegistry {
       throw new WorkspaceError("invalid", "A project name is 1 to 60 characters.");
     if (team.projects.some((p) => p.name.toLowerCase() === name.toLowerCase()))
       throw new WorkspaceError("conflict", `${team.name} already has a project called ${name}.`);
-    if (org.teams.reduce((n, t) => n + t.projects.length, 0) >= MAX_PROJECTS_PER_WORKSPACE)
+    if (org.teams.reduce((n, t) => n + t.projects.length, 0) >= this.limits.projects)
       throw new WorkspaceError(
         "conflict",
-        `A workspace holds ${MAX_PROJECTS_PER_WORKSPACE} projects. This one is full.`,
+        `A workspace holds ${this.limits.projects} projects and this one is full. ${raise("HENOSIS_MAX_PROJECTS")}`,
       );
     const id = this.freeId(
       `${orgId}-${slugOf(name)}`.slice(0, 32).replace(/-+$/, ""),
@@ -793,8 +1020,93 @@ export class OrgRegistry {
     change(row);
     this.users.set(row.id, row);
     if (resolved) change(resolved);
+    this.placing = null;
     this.store.writeDoc("users", { users: [...this.users.values()] });
     return row;
+  }
+
+  // ---- teams and leads on a server of workspaces --------------------------------------------
+
+  /** Whether a person leads a team: its lead or manager in their row. */
+  leadsTeam(userId: string | null | undefined, teamId: string): boolean {
+    const u = this.user(userId);
+    return Boolean(u?.teams.some((m) => m.teamId === teamId && m.role !== "member"));
+  }
+
+  /** The teams of a workspace a person leads. */
+  teamsLedBy(userId: string | null | undefined, orgId: string): string[] {
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    return (org?.teams ?? []).filter((t) => this.leadsTeam(userId, t.id)).map((t) => t.id);
+  }
+
+  /**
+   * Place a person of a workspace in one of its teams as a member or its lead, or (null) take
+   * them out of it. The person must already be in the workspace: a team is not a way in.
+   */
+  setTeamPlace(orgId: string, teamId: string, userId: string, role: TeamPlace | null): void {
+    const org = this.orgOr404(orgId);
+    if (!org.teams.some((t) => t.id === teamId))
+      throw new WorkspaceError("not_found", "That team is not in this workspace.");
+    if (!this.orgRole(userId, orgId))
+      throw new WorkspaceError("not_found", "That person is not in this workspace.");
+    this.place({ userId }, (u) => {
+      // Where the person stands in the workspace is kept whatever happens to the team: someone
+      // a team alone had placed stays a member of the workspace when they leave it.
+      if (!u.orgs.some((m) => m.orgId === orgId)) u.orgs = [...u.orgs, { orgId, role: "member" }];
+      u.teams = u.teams.filter((m) => m.teamId !== teamId);
+      if (role) u.teams = [...u.teams, { teamId, role }];
+    });
+  }
+
+  /** The people of a workspace with their teams in it, admins first, then by name. */
+  people(orgId: string): PersonPlace[] {
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    const teamIds = new Set(org?.teams.map((t) => t.id) ?? []);
+    return this.members(orgId).map((m) => ({
+      ...m,
+      teams: (this.user(m.id)?.teams ?? [])
+        .filter((t) => teamIds.has(t.teamId))
+        .map((t) => ({ teamId: t.teamId, role: t.role })),
+    }));
+  }
+
+  /**
+   * Make a person an admin of a workspace by the hand of whoever runs the server (`henosis
+   * workspace admin`): the way back for a workspace whose only admin is gone. The person is
+   * named by their id or by the address their row holds, and is added to the workspace when
+   * they were not in it.
+   */
+  grantAdmin(orgId: string, who: string): { id: string; name: string; was: WorkspaceRole | null } {
+    this.orgOr404(orgId);
+    const asked = who.trim();
+    const all = new Map<string, User>();
+    for (const u of [...this.resolved.values(), ...this.users.values()]) all.set(u.id, u);
+    const byId = all.get(asked);
+    const byEmail = [...all.values()].filter(
+      (u) => u.email !== undefined && u.email.toLowerCase() === asked.toLowerCase(),
+    );
+    if (!byId && byEmail.length > 1)
+      throw new WorkspaceError(
+        "conflict",
+        `${byEmail.length} people have the address ${asked}. Name the person by their user id.`,
+      );
+    const person = byId ?? byEmail[0];
+    if (!person)
+      throw new WorkspaceError(
+        "not_found",
+        `Nobody here has the id or the address ${asked}. The person signs in once first.`,
+      );
+    const was = this.orgRole(person.id, orgId);
+    this.place({ userId: person.id, name: person.name, email: person.email ?? null }, (u) => {
+      u.orgs = [...u.orgs.filter((m) => m.orgId !== orgId), { orgId, role: "admin" }];
+    });
+    // A removal no longer stands in the way of the invitations made before it.
+    const kept = this.removals.filter((r) => !(r.orgId === orgId && r.userId === person.id));
+    if (kept.length !== this.removals.length) {
+      this.removals.splice(0, this.removals.length, ...kept);
+      this.persistInvites();
+    }
+    return { id: person.id, name: person.name, was };
   }
 
   /** A person changed the name they go by (built-in accounts): their row follows. */
@@ -927,10 +1239,10 @@ export class OrgRegistry {
     const open = this.invites.filter(
       (i) => i.orgId === orgId && this.inviteView(i, now).state === "open",
     ).length;
-    if (open >= MAX_OPEN_INVITES_PER_WORKSPACE)
+    if (open >= this.limits.invites)
       throw new WorkspaceError(
         "conflict",
-        `A workspace keeps ${MAX_OPEN_INVITES_PER_WORKSPACE} invitations open. Withdraw one first.`,
+        `A workspace keeps ${this.limits.invites} invitations open. Withdraw one you no longer need. ${raise("HENOSIS_MAX_INVITES")}`,
       );
     const token = randomBytes(24).toString("base64url");
     const invite: Invite = {

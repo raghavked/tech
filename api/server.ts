@@ -28,6 +28,12 @@
  *   HENOSIS_TRUST_PROXY                              proxies in front that write x-forwarded-for;
  *                                                    1 here, the platform's own edge
  *   HENOSIS_TOKEN                                    the dev-mode shared token instead
+ *   HENOSIS_MAX_TEAMS, HENOSIS_MAX_PROJECTS, HENOSIS_MAX_INVITES,
+ *   HENOSIS_MAX_WORKSPACES_PER_PERSON, HENOSIS_MAX_CONNECTORS,
+ *   HENOSIS_MAX_PERSONAL_CONNECTORS, HENOSIS_MAX_COUNCIL_MEMBERS
+ *                                                    what a workspace and a person may hold
+ *   HENOSIS_METRICS_TOKEN                            the operator's token for GET /api/metrics;
+ *                                                    without it the route does not exist here
  *
  * Models: the hosted service has no provider key of its own and reads none from the
  * environment. Each workspace connects its own key in Settings (bring your own key) and its
@@ -47,6 +53,7 @@ import {
   authConfigFromEnv,
   HenosisServer,
   keysSecretFrom,
+  limitsFromEnv,
   openLiveStore,
   refuseUpgradeLoading,
   StoreBusyError,
@@ -133,6 +140,8 @@ async function build(): Promise<HenosisServer> {
       ? { mail: { mailer: new SmtpMailer(parseSmtpUrl(smtp)), from: mailFrom } }
       : {}),
     trustProxy: trustProxyFromEnv(process.env, 1),
+    limits: limitsFromEnv(process.env),
+    metricsToken: process.env.HENOSIS_METRICS_TOKEN?.trim() || null,
     log,
   });
   server.attach(http, { wsPath: null, apiPrefix: API_PREFIX });

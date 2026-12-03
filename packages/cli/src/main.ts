@@ -19,14 +19,19 @@ import {
   authConfigFromEnv,
   HenosisServer,
   keysSecretFrom,
+  limitsFromEnv,
   listenFirst,
   migrateStore,
+  OrgRegistry,
   openLiveStore,
   openStoreEnd,
+  parsePrices,
+  queueAdminGrant,
   renderMigrateTable,
   storeKindOf,
   tenancyFromEnv,
   trustProxyFromEnv,
+  WorkspaceError,
 } from "@henosis/server";
 import {
   councilSection,
@@ -60,6 +65,8 @@ const USAGE = `henosis <command> [options]
   slack    --config slack.json [--port 7700] [--host ...] [--dir ./store] [--model ...]    serve plus the Slack adapter (socket mode)
   github   --config github.json [--port 7700] [--host ...] [--dir ./store] [--model ...]   serve plus the GitHub adapter (one comment per pull request)
   account  reset <email> [--dir ./store] [--store ...] [--app-url URL]          built-in accounts: print a one-time link that sets a new password
+  workspace admin <workspace> <email or user id> [--dir ./store] [--store ...]  make a person an admin of a workspace (the way back when
+                                                                                its only admin is gone); a running server applies it
   digest   [--dir ./store] [--out ./digests | --smtp smtp://u:p@host:587]      the leads' digests: .eml files, SMTP, or the text to stdout
            [--from "Henosis <digest@example.com>"] [--cadence weekly|daily] [--to <user>] [--app-url URL]
 
@@ -83,6 +90,10 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              reverse proxy, so limits count the real client address; with HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM
              emails are proven and passwords reset by a mailed code).
              HENOSIS_DATABASE_URL is the postgres store's connection string (or --database-url).
+             HENOSIS_MAX_TEAMS, HENOSIS_MAX_PROJECTS, HENOSIS_MAX_INVITES, HENOSIS_MAX_WORKSPACES_PER_PERSON,
+             HENOSIS_MAX_CONNECTORS, HENOSIS_MAX_PERSONAL_CONNECTORS and HENOSIS_MAX_COUNCIL_MEMBERS set what a
+             workspace and a person may hold (docs/20, "Limits"). HENOSIS_METRICS_TOKEN lets a scraper read
+             GET /api/metrics; HENOSIS_PRICES_FILE names a JSON list of your own model prices for the cost estimate.
              HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM are what the digest command sends through when --smtp and --from are absent.
 Exit codes: 0 ok, 2 usage, 3 verification failed, 4 network.`;
 
@@ -260,6 +271,7 @@ async function main(): Promise<number> {
         throw err;
       });
       const tenancy = tenancyFromEnv(process.env);
+      const pricesFile = process.env.HENOSIS_PRICES_FILE?.trim();
       const server = new HenosisServer({
         root,
         store,
@@ -268,6 +280,13 @@ async function main(): Promise<number> {
         token,
         auth,
         tenancy,
+        // What a workspace and a person may hold, the operator's metrics token, and the
+        // operator's own prices for the cost estimate (docs/20_hosting.md).
+        limits: limitsFromEnv(process.env),
+        metricsToken: process.env.HENOSIS_METRICS_TOKEN?.trim() || null,
+        ...(pricesFile
+          ? { prices: parsePrices(JSON.parse(readFileSync(resolve(pricesFile), "utf8"))) }
+          : {}),
         ...(auth.mode === "accounts"
           ? { mail: await accountMail(process.env), trustProxy: trustProxyFromEnv(process.env) }
           : {}),
@@ -467,6 +486,32 @@ async function main(): Promise<number> {
           `${app || "<where the app is served>"}/#/reset/${token}\nThe link works once, for one hour. Opening it ends every session of the account.\n`,
         );
         return 0;
+      } finally {
+        await store.close();
+      }
+    }
+    case "workspace": {
+      // The way back for a workspace whose only admin is gone (docs/20_hosting.md). It writes
+      // one document of its own beside a running server, which makes the person an admin,
+      // writes the audit row and tells the workspace's admins.
+      const [sub, workspace, who] = positional;
+      if (sub !== "admin" || !workspace || !who) return usage();
+      const root = resolve(flag(flags, "dir", "./store"));
+      const { store } = await pickStore(flags, root, false);
+      try {
+        const orgs = new OrgRegistry(store);
+        const made = queueAdminGrant(store, orgs, workspace, who);
+        await store.flush();
+        process.stdout.write(
+          made.already
+            ? `${made.name} is already an admin of ${made.orgName}. Nothing was changed.\n`
+            : `${made.name} (${made.userId}) will be an admin of ${made.orgName}.\nA running server applies it within a few seconds; one that is stopped applies it when it starts. The audit trail gets a row, and the workspace's admins are told.\n`,
+        );
+        return 0;
+      } catch (err) {
+        if (!(err instanceof WorkspaceError)) throw err;
+        process.stderr.write(`workspace: ${err.message}\n`);
+        return 2;
       } finally {
         await store.close();
       }

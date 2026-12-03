@@ -21,6 +21,7 @@ import { FollowupsCard } from "./Desk.js";
 import { DataCard, SpendCard } from "./GovernanceCards.js";
 import { ModelKeys } from "./ModelKeys.js";
 import { NetworkCard } from "./NetworkCard.js";
+import { ContinuityCard, LegalHoldCard, ScopedLimitsCard, TeamsCard } from "./OrgCards.js";
 import { useAuthInfo } from "./SignIn.js";
 
 const c = copy.workspace;
@@ -131,8 +132,12 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
       <ConnectorsCard workspace={workspace} identity={identity} />
       <FollowupsCard workspace={workspace} identity={identity} />
       <SpendCard workspace={workspace} identity={identity} />
+      {workspace.role && <ScopedLimitsCard workspace={workspace} identity={identity} />}
       <DataCard workspace={workspace} identity={identity} />
+      {workspace.role && <LegalHoldCard workspace={workspace} identity={identity} />}
+      {workspace.role && <ContinuityCard workspace={workspace} identity={identity} />}
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
+      {workspace.role && <TeamsCard workspace={workspace} identity={identity} />}
       {workspace.role && <Projects workspace={workspace} identity={identity} admin={admin} />}
     </section>
   );

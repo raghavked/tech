@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  COUNCIL_MEMBERS_CEILING,
   type CouncilMember,
   MAX_COUNCIL_MEMBERS,
   MAX_COUNCIL_ROUND_PLAN,
@@ -155,7 +156,7 @@ describe("how large a council may be", () => {
     expect(
       ChatClientMessage.safeParse(
         convene({
-          members: Array.from({ length: MAX_COUNCIL_MEMBERS + 1 }, (_, i) => model(`m${i}`)),
+          members: Array.from({ length: COUNCIL_MEMBERS_CEILING + 1 }, (_, i) => model(`m${i}`)),
         }),
       ).success,
     ).toBe(false);

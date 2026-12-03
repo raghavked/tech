@@ -69,6 +69,8 @@ Set these on the Vercel project (Production, and Preview if previews should work
 | `HENOSIS_AUTO_JOIN` | optional, `shared` tenancy only; `default:default:default:contributor` by default | where a verified person users.json does not know is placed (`org:team:project:role`, comma-separated); the org, team and project are created on first use. A server of workspaces ignores it: nobody is placed, people make or join a workspace |
 | `HENOSIS_OFFLINE` | not set; `1` blocks every provider call | with it on, workspace keys are kept but not called, and every workspace runs the demo model. `0`, `false` and `no` mean off |
 | `HENOSIS_TOKEN` | not set | the dev-mode shared token; only meaningful without `HENOSIS_AUTH=supabase` |
+| `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | optional | what a workspace and a person may hold ("Limits" below) |
+| `HENOSIS_METRICS_TOKEN` | optional; a long random string | lets a scraper read `GET /api/metrics` ("Metrics and request ids" below). Without it the route does not exist on a server of workspaces |
 
 The function reads no provider key. `ANTHROPIC_API_KEY` in the project's environment does
 nothing here (`envKey: false` in `api/server.ts`); remove it if an earlier deployment set it.
@@ -88,7 +90,8 @@ are empty arrays, since the route is open to anyone.
 **Making a workspace.** A person signs in with the emailed code and, being in no workspace
 yet, is asked for one: a name for their company. The server makes an org with that name, a
 first team called General and a first project called Main, and the person is its admin. Ids
-are made from the name and are unique on the server. One person can make five workspaces.
+are made from the name and are unique on the server. One person can make five workspaces
+(`HENOSIS_MAX_WORKSPACES_PER_PERSON`).
 
 **Bringing people in.** An admin makes an invitation link in Settings, Workspace, and sends
 it themselves; the link is `/app/#/join/<token>`. The token is shown once, when the link is
@@ -98,6 +101,31 @@ can join until it expires or the admin withdraws it. The person who opens it see
 workspace it leads to and who invited them, and joins on one press. Admins change a person's
 role (admin or member), remove people, and add teams and projects; a member can leave; a
 workspace keeps at least one admin.
+
+**Teams and leads.** An admin places people in teams and names each team's lead, and a lead
+places people in their own team (Settings, Workspace, "Teams and leads";
+`07_security_and_compliance.md`, "Teams and leads"). A team that has members is worked in by
+them and read by everyone else in the workspace; a team nobody was placed in stays open to
+the whole workspace, so a small company changes nothing. The list of people is searched and
+paged, so it is the same card for twelve people and for three hundred.
+
+**When the only admin is gone.** A workspace with one admin and three or more people is asked
+in Settings to name a second. If it is too late for that, whoever runs the server makes a
+person an admin from the command line, beside the running server:
+
+```
+henosis workspace admin <workspace id> <email or user id> [--dir ./store] [--store postgres]
+```
+
+The command checks that the workspace and the person exist and writes one document of its
+own (`admin-grants`); it never writes the people or the workspaces themselves. The running
+server takes the grant in within a few seconds (a stopped one, when it starts), makes the
+person an admin, writes a row of the workspace's audit trail by "Operator", and tells the
+person and the workspace's admins. The person is named by their user id or by the address
+their account holds; someone who has never signed in is not known yet. The command can also
+bring in a person who was not in the workspace, which is what a workspace with nobody left
+needs. On the hosted function, run it from any machine that can reach the database, with
+`--store postgres` and `HENOSIS_DATABASE_URL`.
 
 **Isolation.** Membership decides everything a person can see. Every HTTP route and every
 websocket join and subscription checks it, and a workspace answers anyone outside it with 404,
@@ -356,6 +384,9 @@ everything a person would miss:
 | Each person's inbox | `docs`, one document per person named `inbox-<hash of their id>` | the newest 200 items per person |
 | Saved searches | `docs`, document `searches` | |
 | Tokens per person per day | `docs`, document `usage-days` | fourteen days |
+| Recorded audit rows (an admin's acts, exports, deletes, desk answers, guard screens) | `docs`, documents `audit-rows.<workspace>.<n>` | 500 rows to a document, added to and never dropped (`26_governance.md`) |
+| People a single sign-on token named | `docs`, documents `sso-users.<xx>` | under `oidc` only: names and what their directory groups gave them, so a restart keeps them |
+| Admin grants from the command line | `docs`, document `admin-grants` | written by `henosis workspace admin`, emptied by the server once applied |
 | Workspaces, people, invitations, sealed keys, policy and the rest | `docs` | as before |
 
 `HENOSIS_DIR` then holds only a copy of file contents, written as sessions open, for the
@@ -373,6 +404,84 @@ is new there too: `inbox-<hash>.json` beside them, one per person, so it survive
 `henosis migrate` copies logs and documents (the inbox, saved searches and usage days are
 documents). It does not copy file contents: start the server on the database once with the
 old folder as `--dir`, and they are taken in as described above.
+
+## Limits
+
+How much one workspace and one person may hold is the server's to set. Each limit is an
+option of `HenosisServer` (`limits`) with an environment variable; a value that is not a
+whole number of 1 or more stops the server at start with the variable named.
+
+| Variable | Default | What it limits |
+| --- | --- | --- |
+| `HENOSIS_MAX_TEAMS` | 200 | teams in one workspace |
+| `HENOSIS_MAX_PROJECTS` | 1000 | projects in one workspace |
+| `HENOSIS_MAX_INVITES` | 500 | invitations one workspace keeps open at once |
+| `HENOSIS_MAX_WORKSPACES_PER_PERSON` | 5 | workspaces one person may make |
+| `HENOSIS_MAX_CONNECTORS` | 100 | connectors a workspace holds for everyone |
+| `HENOSIS_MAX_PERSONAL_CONNECTORS` | 5 | connectors one person holds of their own in a workspace |
+| `HENOSIS_MAX_COUNCIL_MEMBERS` | 8 | member models one council convenes (24 at most) |
+
+Teams, projects and invitations were 50, 200 and 100. They were that low while a first page
+opened every project and a refresh read every document whole; neither is so now
+(`17_performance.md`), so the defaults are what a company of a few hundred needs with room to
+spare. Connectors were 40 for the whole workspace with people's own counted in, so the
+fortieth person to add their own tracker was refused; a person's own connectors now count
+against that person alone. A council stays at 8 by default because every member is a model
+call in every round, on the workspace's own key.
+
+A refusal at a limit says the limit and what to do: "A workspace holds 200 teams and this one
+is full. Whoever runs the server can raise the limit (HENOSIS_MAX_TEAMS)." "One person holds
+5 connectors of their own in a workspace. Remove one of yours first, or ask an admin to add
+it for everyone." "A council holds at most 8 member models and this one names 9. Take one out
+and convene again."
+
+What these do not lift: every team and project of every workspace is still one `orgs`
+document, written whole when one is added, and every person one `users` document. A server
+with tens of thousands of people or projects pays for that on each change.
+
+## Metrics and request ids
+
+`GET /api/metrics` answers the Prometheus text format (`packages/server/src/metrics.ts`):
+
+| Metric | What it is |
+| --- | --- |
+| `process_resident_memory_bytes`, `henosis_heap_used_bytes`, `henosis_uptime_seconds` | the process |
+| `henosis_event_loop_delay_seconds{stat="mean"\|"max"}` | how long the one thread kept work waiting since the last scrape |
+| `henosis_open_sockets`, `henosis_hosted_sessions`, `henosis_open_projects` | what is held in memory now |
+| `henosis_events_appended_total{log}` | events appended since start, for `session`, `ledger` and `chat` |
+| `henosis_model_calls_total{provider}`, `henosis_model_tokens_total{provider,direction}` | model calls answered and their tokens (`input`, `output`, `cache_read`, `cache_write`) |
+| `henosis_store_queue_depth` | writes waiting to reach the database; 0 on a folder store |
+| `henosis_database_away` | 1 while the database is not answering |
+| `henosis_http_requests_total{class,method,status}` | requests answered |
+| `henosis_http_request_duration_seconds{class}` | a histogram of how long they took |
+
+No label names a workspace, a person, a session or a path. A route class is the word after
+`/api/` from a fixed list (`projects`, `governance`, `workspaces` and so on); anything else is
+`other`. Counters start at zero with the process.
+
+**Who reads it.** The numbers are of the whole server, so on a server of workspaces no
+workspace's admin is shown them: the route answers only a request that carries the operator's
+token, `Authorization: Bearer <HENOSIS_METRICS_TOKEN>`, and without that variable set the
+route does not exist (404). On a one-organisation server an admin of the organisation reads
+it signed in, and the token works there too. With the token the route answers before the
+store is asked anything, so it still answers while the database is away, which is when the
+gauge that says so matters.
+
+```
+scrape_configs:
+  - job_name: henosis
+    metrics_path: /api/metrics
+    authorization: { credentials: <HENOSIS_METRICS_TOKEN> }
+    static_configs: [{ targets: ["henosis.example.com"] }]
+```
+
+**Request ids.** Every response carries `x-request-id`, and every line the server logs while
+it answers that request ends with `req=<id>`: `workspaces: ana made acme req=5f0c2a9e41d7b3aa`.
+A caller's own `x-request-id` is kept when it is 8 to 64 letters, digits, dots, dashes or
+underscores, so a trace that starts at a load balancer runs through; anything else is
+replaced. Lines that belong to no request (a timer's sweep, a turn that runs after its
+request was answered) carry none. There are no traces and no structured log format: a line
+is text.
 
 ## Known limits (a demo-grade deployment)
 

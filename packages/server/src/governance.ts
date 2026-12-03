@@ -2,18 +2,25 @@
  * Governance (docs/26_governance.md): what a workspace can show an auditor, kept in one place.
  *
  * - The audit trail: rows derived from the session logs and the chat log (audit.ts), with the
- *   few things a log does not hold kept in the store document `audit`: the wall-clock time of
- *   every agent turn and council answer (a log's own clock is logical), the runs that have no
- *   log of their own (a desk answer, a skill draft, a guard screen, an export, a delete), and
- *   the rows of sessions that were deleted, with their content fields emptied.
+ *   few things a log does not hold kept in the store: the wall-clock time of every agent turn
+ *   and council answer (a log's own clock is logical) in the document `audit`, and the rows
+ *   that have no log of their own (a desk answer, a skill draft, a guard screen, an export, a
+ *   delete, an admin's act, the emptied rows of a deleted session) in `audit-rows.<org>.<n>`:
+ *   documents of 500 rows each, added to and never dropped, so the trail has no cap and one
+ *   more row rewrites one small document.
  * - Spend caps: `policy.spend[orgId]`, enforced before every model call (models.ts calls
  *   `admit` and `record`). The totals of the day and the month are running counters per
- *   workspace, person and provider, rebuilt from the audit rows the first time they are needed.
+ *   workspace, person, provider, team and project, rebuilt from the audit rows the first time
+ *   they are needed, each with an estimated cost where the model's price is known (prices.ts).
  * - Retention: `policy.retention[orgId]`, a sweep that deletes session logs past their time,
  *   and an admin's delete of one session. Either leaves the audit row, emptied.
+ * - Legal hold: `policy.hold[orgId]`, on the workspace or on a project. Nothing under a hold
+ *   is deleted, by the sweep or by an admin, until the hold is lifted.
  *
  * Days and months are UTC, as the glance's "tokens today" is.
  */
+
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { ChatEvent, SerializedChat } from "@henosis/chat";
 import { Chat } from "@henosis/chat";
@@ -37,6 +44,7 @@ import type { ModelMeter, ModelUse } from "./models.js";
 import { POLICY_DOC } from "./network.js";
 import type { NotificationInput } from "./notify.js";
 import type { OrgRegistry } from "./orgs.js";
+import { PriceTable } from "./prices.js";
 import type { SessionPrivacy } from "./privacy.js";
 import type { ProjectHost } from "./projectHost.js";
 import { readBlob, sessionDir } from "./storage.js";
@@ -50,8 +58,15 @@ export const AUDIT_ROWS_DOC = "audit-rows";
 const CLOCK_WRITE_MS = 1000;
 /** The retention sweep looks at the settings at most this often, however many requests ask. */
 const SWEEP_LOOK_MS = 60_000;
-/** How many recorded rows (runs without a log of their own) a workspace keeps; the oldest go first. */
-export const MAX_RECORDED_ROWS = 20_000;
+/** Recorded rows are kept in documents of this many: one more row rewrites one of them. */
+export const AUDIT_ROWS_CHUNK = 500;
+/** `audit-rows.<workspace>.<n>`: the nth document of a workspace's recorded rows. */
+export const AUDIT_ROWS_PREFIX = `${AUDIT_ROWS_DOC}.`;
+/** The part of a row document's name that stands for the workspace: its id, or a hash of one that is no name. */
+const rowsKey = (orgId: string): string =>
+  /^[a-zA-Z0-9_-]{1,40}$/.test(orgId)
+    ? orgId
+    : createHash("sha256").update(orgId).digest("hex").slice(0, 24);
 /** How often the retention sweep looks at a workspace. */
 export const RETENTION_SWEEP_MS = 60 * 60 * 1000;
 export const DAY_MS = 86_400_000;
@@ -74,6 +89,10 @@ export interface SpendPolicy {
   people: Record<string, Cap>;
   /** Per provider (`anthropic`, `openai`, `google`, `custom`, `demo`). */
   providers: Record<string, Cap>;
+  /** Per team, by team id: what every session in the team's projects spends together. */
+  teams: Record<string, Cap>;
+  /** Per project, by project id. */
+  projects: Record<string, Cap>;
 }
 
 export const NO_CAP: Cap = { day: null, month: null };
@@ -82,7 +101,39 @@ export const NO_SPEND_POLICY: SpendPolicy = {
   person: NO_CAP,
   people: {},
   providers: {},
+  teams: {},
+  projects: {},
 };
+/** The parts of the limits a request may set; anything else in it is refused by name. */
+export const SPEND_KEYS = [
+  "workspace",
+  "person",
+  "people",
+  "providers",
+  "teams",
+  "projects",
+] as const;
+
+/** A legal hold: who placed it, when, and the reason they gave. */
+export interface HoldMark {
+  by: string;
+  byName: string;
+  at: number;
+  reason: string;
+}
+
+/** The holds of a workspace: one on all of it, and one per project. */
+export interface HoldView {
+  workspace: HoldMark | null;
+  projects: { id: string; name: string; hold: HoldMark }[];
+  canManage: boolean;
+  /** Sessions the holds keep, whatever retention says. */
+  sessions: number;
+}
+
+/** What the limit suggested to a workspace that has none is made of. */
+export const SUGGESTED_TOKENS_PER_PERSON_MONTH = 2_000_000;
+export const SUGGESTED_MIN_WORKSPACE_MONTH = 5_000_000;
 
 export interface RetentionPolicy {
   /** Keep a session this many days after its last event; null keeps everything. */
@@ -117,17 +168,31 @@ interface OrgAudit {
   seen: Record<string, number>;
   /** Wall clock of a `council.said`, by its seq in the chat log. */
   council: Record<string, number>;
+  /** Recorded rows and the emptied rows of deleted sessions, in the order they were recorded. */
   rows: AuditRow[];
-  kept: AuditRow[];
   /** Notices already sent, by `<period>|<scope>|<level>`. */
   marks: Record<string, number>;
   sweptAt: number;
+}
+
+/** Tokens, and the estimated dollars of the part of them whose model has a known price. */
+interface Tally {
+  tokens: number;
+  usd: number;
 }
 
 interface Bucket {
   total: number;
   users: Map<string, number>;
   providers: Map<string, number>;
+  teams: Map<string, number>;
+  projects: Map<string, number>;
+  /** Estimated cost, by the same keys (`*` is the workspace). */
+  usd: Map<string, number>;
+  /** Tokens whose model had a price, and the estimated dollars they cost. */
+  priced: Tally;
+  /** The oldest price date used; the estimate is no fresher than this. */
+  asOf: string | null;
 }
 
 interface Counters {
@@ -148,6 +213,8 @@ export interface GovernanceDeps {
   notify: (userId: string, input: NotificationInput) => void;
   /** Close a session wherever it is open (its host, its sockets, its notifications). */
   removeSession: (projectId: string, sessionId: string) => void;
+  /** What models cost, for the estimate beside tokens; the list prices when absent. */
+  prices?: PriceTable | undefined;
   now?: (() => number) | undefined;
   log?: ((line: string) => void) | undefined;
 }
@@ -156,6 +223,19 @@ export interface GovernanceDeps {
 export interface CapUse {
   limit: number | null;
   used: number;
+  /** Estimated US dollars of `used` at list price; null when none of it has a known price. */
+  cost: number | null;
+}
+
+/** What the estimate rests on, so the page can say so. */
+export interface SpendEstimate {
+  /** US dollars per million tokens this month, over the tokens that have a price; null when none has. */
+  rate: number | null;
+  /** The oldest price date in the estimate. */
+  asOf: string | null;
+  /** This month's tokens with a known price, and without. */
+  priced: number;
+  unpriced: number;
 }
 
 export interface SpendView {
@@ -169,6 +249,14 @@ export interface SpendView {
   /** For an admin: every person who used tokens this month or has a limit of their own. */
   people: { id: string; name: string; day: CapUse; month: CapUse; own: boolean }[];
   providers: { provider: string; day: CapUse; month: CapUse }[];
+  /** For an admin: every team, and the projects that spent this month or have a limit. */
+  teams: { id: string; name: string; day: CapUse; month: CapUse }[];
+  projects: { id: string; name: string; teamId: string; day: CapUse; month: CapUse }[];
+  estimate: SpendEstimate;
+  /** True while no limit of any kind is set: no model call is refused for spend. */
+  unset: boolean;
+  /** For an admin of a workspace with no limit: one to start from. */
+  suggested: { workspaceMonth: number; cost: number | null } | null;
 }
 
 export interface RetentionView {
@@ -181,12 +269,23 @@ export interface RetentionView {
   due: number;
   /** Sessions past their time that are kept because something in them still waits. */
   exempt: number;
+  /** Sessions past their time that a legal hold keeps. */
+  held: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
-const emptyBucket = (): Bucket => ({ total: 0, users: new Map(), providers: new Map() });
+const emptyBucket = (): Bucket => ({
+  total: 0,
+  users: new Map(),
+  providers: new Map(),
+  teams: new Map(),
+  projects: new Map(),
+  usd: new Map(),
+  priced: { tokens: 0, usd: 0 },
+  asOf: null,
+});
 
 function capOf(v: unknown): Cap {
   const n = (x: unknown) =>
@@ -198,11 +297,18 @@ const hasCap = (c: Cap) => c.day !== null || c.month !== null;
 
 export function normalizeSpend(raw: unknown): SpendPolicy {
   if (!isRecord(raw))
-    return { workspace: { ...NO_CAP }, person: { ...NO_CAP }, people: {}, providers: {} };
+    return {
+      workspace: { ...NO_CAP },
+      person: { ...NO_CAP },
+      people: {},
+      providers: {},
+      teams: {},
+      projects: {},
+    };
   const map = (v: unknown): Record<string, Cap> => {
     const out: Record<string, Cap> = {};
     if (!isRecord(v)) return out;
-    for (const [k, c] of Object.entries(v).slice(0, 500)) {
+    for (const [k, c] of Object.entries(v).slice(0, 5000)) {
       const cap = capOf(c);
       if (k && k.length <= 128 && hasCap(cap)) out[k] = cap;
     }
@@ -213,7 +319,27 @@ export function normalizeSpend(raw: unknown): SpendPolicy {
     person: capOf(raw.person),
     people: map(raw.people),
     providers: map(raw.providers),
+    teams: map(raw.teams),
+    projects: map(raw.projects),
   };
+}
+
+/** Whether a policy limits anything at all. */
+export function spendUnset(p: SpendPolicy): boolean {
+  return (
+    !hasCap(p.workspace) &&
+    !hasCap(p.person) &&
+    [p.people, p.providers, p.teams, p.projects].every((m) => Object.keys(m).length === 0)
+  );
+}
+
+/** "$12.40", "$0.03", "$1,250": an estimate as a sentence says it. */
+export function usdText(n: number): string {
+  if (n > 0 && n < 0.01) return "under $0.01";
+  return `$${n.toLocaleString("en-US", {
+    minimumFractionDigits: n >= 100 ? 0 : 2,
+    maximumFractionDigits: n >= 100 ? 0 : 2,
+  })}`;
 }
 
 /** "2M", "150k": a limit as a sentence says it. */
@@ -232,6 +358,7 @@ export class Governance {
   private counter = 0;
 
   constructor(private readonly deps: GovernanceDeps) {
+    this.prices = deps.prices ?? new PriceTable();
     this.reload();
   }
 
@@ -245,8 +372,10 @@ export class Governance {
     this.flush();
     const doc = this.deps.store.readDoc(AUDIT_DOC);
     const orgs = isRecord(doc) && isRecord(doc.orgs) ? doc.orgs : {};
+    // Rows from before they were kept in documents of their own: taken in below, once.
     const rowsDoc = this.deps.store.readDoc(AUDIT_ROWS_DOC);
     const rowsOf = isRecord(rowsDoc) && isRecord(rowsDoc.orgs) ? rowsDoc.orgs : {};
+    const chunks = this.readChunks();
     const file: Record<string, OrgAudit> = {};
     const nums = (v: unknown): Record<string, number> => {
       const out: Record<string, number> = {};
@@ -254,9 +383,15 @@ export class Governance {
         for (const [k, n] of Object.entries(v)) if (typeof n === "number") out[k] = n;
       return out;
     };
-    for (const orgId of new Set([...Object.keys(orgs), ...Object.keys(rowsOf)])) {
+    const legacy: string[] = [];
+    for (const orgId of new Set([...Object.keys(orgs), ...Object.keys(rowsOf), ...chunks.keys()])) {
       const raw = isRecord(orgs[orgId]) ? (orgs[orgId] as Record<string, unknown>) : {};
       const kept = isRecord(rowsOf[orgId]) ? (rowsOf[orgId] as Record<string, unknown>) : {};
+      const old = [
+        ...(Array.isArray(kept.rows) ? (kept.rows as AuditRow[]) : []),
+        ...(Array.isArray(kept.kept) ? (kept.kept as AuditRow[]) : []),
+      ];
+      if (old.length) legacy.push(orgId);
       const stamps: Record<string, Record<string, number>> = {};
       if (isRecord(raw.stamps))
         for (const [id, v] of Object.entries(raw.stamps)) stamps[id] = nums(v);
@@ -264,20 +399,51 @@ export class Governance {
         stamps,
         seen: nums(raw.seen),
         council: nums(raw.council),
-        rows: Array.isArray(kept.rows) ? (kept.rows as AuditRow[]) : [],
-        kept: Array.isArray(kept.kept) ? (kept.kept as AuditRow[]) : [],
+        rows: [...old, ...(chunks.get(orgId) ?? [])],
         marks: nums(raw.marks),
         sweptAt: typeof raw.sweptAt === "number" ? raw.sweptAt : 0,
       };
     }
     this.file = file;
     this.counters.clear();
+    // The old document's rows move to documents of their own, then leave it: nothing is in both.
+    if (legacy.length) {
+      try {
+        for (const orgId of legacy) this.persistRows(orgId, 0);
+        this.deps.store.writeDoc(AUDIT_ROWS_DOC, { orgs: {}, moved: true });
+      } catch (err) {
+        this.deps.log?.(
+          `audit: rows not moved: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /** Every workspace's recorded rows as the store holds them, in the order they were recorded. */
+  private readChunks(): Map<string, AuditRow[]> {
+    const parts = new Map<string, { n: number; rows: AuditRow[] }[]>();
+    for (const name of this.deps.store.listDocs()) {
+      if (!name.startsWith(AUDIT_ROWS_PREFIX)) continue;
+      const doc = this.deps.store.readDoc(name);
+      if (!isRecord(doc) || typeof doc.orgId !== "string" || !Array.isArray(doc.rows)) continue;
+      const n = Number(name.slice(name.lastIndexOf(".") + 1));
+      const own = parts.get(doc.orgId) ?? [];
+      own.push({ n: Number.isFinite(n) ? n : 0, rows: doc.rows as AuditRow[] });
+      parts.set(doc.orgId, own);
+    }
+    const out = new Map<string, AuditRow[]>();
+    for (const [orgId, own] of parts)
+      out.set(
+        orgId,
+        own.sort((a, b) => a.n - b.n).flatMap((p) => p.rows),
+      );
+    return out;
   }
 
   private org(orgId: string): OrgAudit {
     let o = this.file[orgId];
     if (!o) {
-      o = { stamps: {}, seen: {}, council: {}, rows: [], kept: [], marks: {}, sweptAt: 0 };
+      o = { stamps: {}, seen: {}, council: {}, rows: [], marks: {}, sweptAt: 0 };
       this.file[orgId] = o;
     }
     return o;
@@ -307,9 +473,31 @@ export class Governance {
     }));
   }
 
-  /** The recorded rows and the rows kept of deleted sessions, now. */
-  private persistRows(): void {
-    this.write(AUDIT_ROWS_DOC, ({ rows, kept }) => ({ rows, kept }));
+  /**
+   * Write a workspace's recorded rows from the row at `from` on: the document that row is in
+   * and every later one. A new row rewrites the last document only; nothing is ever dropped.
+   */
+  private persistRows(orgId: string, from: number): void {
+    const rows = this.org(orgId).rows;
+    const key = rowsKey(orgId);
+    try {
+      for (
+        let n = Math.floor(Math.max(0, from) / AUDIT_ROWS_CHUNK);
+        n * AUDIT_ROWS_CHUNK < rows.length;
+        n++
+      )
+        this.deps.store.writeDoc(`${AUDIT_ROWS_PREFIX}${key}.${n}`, {
+          orgId,
+          rows: rows.slice(n * AUDIT_ROWS_CHUNK, (n + 1) * AUDIT_ROWS_CHUNK),
+        });
+    } catch (err) {
+      this.deps.log?.(`audit: not written: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** How many rows a workspace has recorded (the runs and acts with no log of their own). */
+  recorded(orgId: string): number {
+    return this.org(orgId).rows.length;
   }
 
   /** An event moved the clock: it is written within a moment, once for a burst of events. */
@@ -471,7 +659,7 @@ export class Governance {
     const o = this.org(orgId);
     const out: AuditRow[] = [];
     for (const ref of this.sessions(orgId)) out.push(...this.rowsOfSession(orgId, ref));
-    out.push(...this.councilRowsOf(orgId), ...o.rows, ...o.kept);
+    out.push(...this.councilRowsOf(orgId), ...o.rows);
     return out;
   }
 
@@ -515,9 +703,33 @@ export class Governance {
       at,
     });
     o.rows.push(row);
-    if (o.rows.length > MAX_RECORDED_ROWS) o.rows.splice(0, o.rows.length - MAX_RECORDED_ROWS);
-    this.persistRows();
+    this.persistRows(orgId, o.rows.length - 1);
     return row;
+  }
+
+  /**
+   * An admin's act, as a row of the trail: who did it, a short word for what (`role changed`,
+   * `key connected`, `hold placed`) and one sentence that says it whole. Never a secret, a
+   * key or an address: the sentence names people and things, not their contents.
+   */
+  recordAdmin(
+    orgId: string,
+    by: string | null,
+    act: string,
+    note: string,
+    more: { projectId?: string | null; sessionId?: string | null; agent?: string } = {},
+  ): AuditRow {
+    return this.record(orgId, {
+      kind: "admin",
+      askedBy: by ? [{ id: by, name: this.deps.nameOf(by) }] : [],
+      outcome: act,
+      note,
+      projectId: more.projectId ?? null,
+      sessionId: more.sessionId ?? null,
+      // An act on a session is listed by what was done, never by the session's title.
+      ...(more.sessionId ? { title: note } : {}),
+      agent: more.agent ?? "",
+    });
   }
 
   /**
@@ -538,7 +750,7 @@ export class Governance {
       if (r.kind !== kind || r.spender !== who || r.outcome !== "" || now - (r.at ?? 0) > 120_000)
         continue;
       o.rows[i] = { ...r, ...more, outcome: more.outcome || "answered" };
-      this.persistRows();
+      this.persistRows(orgId, i);
       return;
     }
     this.record(orgId, {
@@ -579,14 +791,14 @@ export class Governance {
 
   // ---- spend caps --------------------------------------------------------------------------
 
-  private policyField(field: "spend" | "retention", orgId: string): unknown {
+  private policyField(field: "spend" | "retention" | "hold", orgId: string): unknown {
     const doc = this.deps.store.readDoc(POLICY_DOC);
     const all = isRecord(doc) ? doc[field] : undefined;
     return isRecord(all) ? all[orgId] : undefined;
   }
 
   /** Write one of this module's fields for one workspace; every other part of the document stays. */
-  private writeField(field: "spend" | "retention", orgId: string, value: unknown): void {
+  private writeField(field: "spend" | "retention" | "hold", orgId: string, value: unknown): void {
     const raw = this.deps.store.readDoc(POLICY_DOC);
     const doc = isRecord(raw) ? raw : {};
     const own = isRecord(doc[field]) ? { ...(doc[field] as Record<string, unknown>) } : {};
@@ -601,6 +813,15 @@ export class Governance {
   /** Set the caps; a number is tokens, null or 0 lifts the limit. A body that is not caps is refused. */
   setSpend(orgId: string, raw: unknown): SpendPolicy {
     if (!isRecord(raw)) throw new GovernanceError("invalid", "Send the limits as an object.");
+    // A key the server does not know is refused by name, never dropped: a limit somebody
+    // believes they set and did not is worse than a refusal.
+    const known: readonly string[] = SPEND_KEYS;
+    for (const key of Object.keys(raw))
+      if (!known.includes(key))
+        throw new GovernanceError(
+          "invalid",
+          `"${key}" is not a spend limit. A request can set ${SPEND_KEYS.slice(0, -1).join(", ")} and ${SPEND_KEYS[SPEND_KEYS.length - 1]}.`,
+        );
     const bad = (v: unknown): boolean =>
       v !== undefined &&
       v !== null &&
@@ -612,15 +833,34 @@ export class Governance {
           "invalid",
           "A limit is a number of tokens, or empty for no limit.",
         );
+      for (const key of Object.keys(c))
+        if (key !== "day" && key !== "month")
+          throw new GovernanceError(
+            "invalid",
+            `"${key}" is not part of a limit. A limit has day and month, each a number of tokens.`,
+          );
     };
     check(raw.workspace);
     check(raw.person);
-    for (const group of [raw.people, raw.providers]) {
+    for (const group of [raw.people, raw.providers, raw.teams, raw.projects]) {
       if (group === undefined || group === null) continue;
       if (!isRecord(group))
-        throw new GovernanceError("invalid", "Limits per person and per provider are objects.");
+        throw new GovernanceError(
+          "invalid",
+          "Limits per person, provider, team and project are objects, by id.",
+        );
       for (const c of Object.values(group)) check(c);
     }
+    // A limit on a team or a project that is not this workspace's would limit nothing.
+    const org = this.deps.orgs.orgs.orgs.find((o) => o.id === orgId);
+    const teamIds = new Set(org?.teams.map((t) => t.id) ?? []);
+    const projectIds = this.projectIds(orgId);
+    for (const id of Object.keys(isRecord(raw.teams) ? raw.teams : {}))
+      if (!teamIds.has(id))
+        throw new GovernanceError("invalid", `There is no team ${id} in this workspace.`);
+    for (const id of Object.keys(isRecord(raw.projects) ? raw.projects : {}))
+      if (!projectIds.has(id))
+        throw new GovernanceError("invalid", `There is no project ${id} in this workspace.`);
     const next = normalizeSpend({ ...this.spendPolicy(orgId), ...raw });
     this.writeField("spend", orgId, next);
     return next;
@@ -638,19 +878,12 @@ export class Governance {
         const rowDay = dayOf(r.at);
         if (!rowDay.startsWith(month)) continue;
         const providers = r.provider ? r.provider.split(", ") : [];
-        this.addTo(
-          c.m,
-          r.spender,
-          providers.length === 1 ? (providers[0] as string) : null,
-          r.tokens,
-        );
-        if (rowDay === day)
-          this.addTo(
-            c.d,
-            r.spender,
-            providers.length === 1 ? (providers[0] as string) : null,
-            r.tokens,
-          );
+        const provider = providers.length === 1 ? (providers[0] as string) : null;
+        const cost = this.prices.cost(provider, r.model, r.usage);
+        const add = (b: Bucket) =>
+          this.addTo(b, orgId, r.spender, provider, r.projectId, r.tokens, cost);
+        add(c.m);
+        if (rowDay === day) add(c.d);
       }
       this.counters.set(orgId, c);
       return c;
@@ -666,10 +899,44 @@ export class Governance {
     return c;
   }
 
-  private addTo(b: Bucket, who: string | null, provider: string | null, tokens: number): void {
+  private readonly prices: PriceTable;
+
+  /** The team a project of this workspace belongs to, or null for a project that is not its own. */
+  private teamOf(orgId: string, projectId: string | null | undefined): string | null {
+    if (!projectId) return null;
+    const ref = this.deps.orgs.project(projectId);
+    return ref && ref.orgId === orgId ? ref.teamId : null;
+  }
+
+  private addTo(
+    b: Bucket,
+    orgId: string,
+    who: string | null,
+    provider: string | null,
+    projectId: string | null | undefined,
+    tokens: number,
+    cost: { usd: number; asOf: string } | null,
+  ): void {
+    const teamId = this.teamOf(orgId, projectId);
     b.total += tokens;
     if (who) b.users.set(who, (b.users.get(who) ?? 0) + tokens);
     if (provider) b.providers.set(provider, (b.providers.get(provider) ?? 0) + tokens);
+    if (teamId) {
+      b.teams.set(teamId, (b.teams.get(teamId) ?? 0) + tokens);
+      b.projects.set(projectId as string, (b.projects.get(projectId as string) ?? 0) + tokens);
+    }
+    if (!cost) return;
+    const usd = (key: string) => b.usd.set(key, (b.usd.get(key) ?? 0) + cost.usd);
+    usd("*");
+    if (who) usd(`person:${who}`);
+    if (provider) usd(`provider:${provider}`);
+    if (teamId) {
+      usd(`team:${teamId}`);
+      usd(`project:${projectId}`);
+    }
+    b.priced.tokens += tokens;
+    b.priced.usd += cost.usd;
+    if (!b.asOf || cost.asOf < b.asOf) b.asOf = cost.asOf;
   }
 
   private capFor(policy: SpendPolicy, who: string): Cap {
@@ -690,7 +957,11 @@ export class Governance {
     const providerCap = provider ? policy.providers[provider] : undefined;
     const who = a.who;
     const personCap = who ? this.capFor(policy, who) : NO_CAP;
-    if (!hasCap(policy.workspace) && !hasCap(personCap) && !providerCap) return;
+    const teamId = this.teamOf(orgId, a.projectId);
+    const teamCap = teamId ? policy.teams[teamId] : undefined;
+    const projectCap = teamId && a.projectId ? policy.projects[a.projectId] : undefined;
+    if (!hasCap(policy.workspace) && !hasCap(personCap) && !providerCap && !teamCap && !projectCap)
+      return;
     const c = this.countersFor(orgId);
     const name = who ? this.deps.nameOf(who) : "";
     const tail = "An admin can raise it in Settings, Workspace.";
@@ -737,6 +1008,40 @@ export class Governance {
         ],
       );
     }
+    if (teamId && teamCap) {
+      const label = `The ${this.deps.orgs.team(teamId)?.team.name ?? teamId} team`;
+      checks.push(
+        [
+          teamCap.day,
+          c.d.teams.get(teamId) ?? 0,
+          `${c.day}|team:${teamId}`,
+          `${label} has reached today's limit of`,
+        ],
+        [
+          teamCap.month,
+          c.m.teams.get(teamId) ?? 0,
+          `${c.month}|team:${teamId}`,
+          `${label} has reached this month's limit of`,
+        ],
+      );
+    }
+    if (a.projectId && projectCap) {
+      const label = `The project ${this.deps.orgs.project(a.projectId)?.name ?? a.projectId}`;
+      checks.push(
+        [
+          projectCap.day,
+          c.d.projects.get(a.projectId) ?? 0,
+          `${c.day}|project:${a.projectId}`,
+          `${label} has reached today's limit of`,
+        ],
+        [
+          projectCap.month,
+          c.m.projects.get(a.projectId) ?? 0,
+          `${c.month}|project:${a.projectId}`,
+          `${label} has reached this month's limit of`,
+        ],
+      );
+    }
     for (const [limit, used, key, lead] of checks) {
       if (limit === null || used < limit) continue;
       const sentence = `${lead} ${tokensText(limit)} tokens. ${tail}`;
@@ -744,25 +1049,38 @@ export class Governance {
         verb: "reached",
         what: `a spend limit of ${tokensText(limit)} tokens.`,
         body: sentence,
-        whoName: key.includes("|person:") ? name : "The workspace",
+        whoName: key.includes("|person:") ? name : lead.replace(/ has reached .*$/, ""),
       });
       throw new SpendLimitError(sentence);
     }
   }
 
   /** After a model call: its tokens count, and the first crossing of 80 % of a limit is told once. */
-  spent(orgId: string, a: Attribution, provider: string | null, usage: Usage | undefined): void {
+  spent(
+    orgId: string,
+    a: Attribution,
+    provider: string | null,
+    usage: Usage | undefined,
+    model: string | null = null,
+  ): void {
     const tokens = usageTotal(usage);
     if (tokens <= 0) return;
     const c = this.countersFor(orgId);
+    const teamId = this.teamOf(orgId, a.projectId);
+    const projectId = teamId ? (a.projectId as string) : null;
     const before = {
       du: a.who ? (c.d.users.get(a.who) ?? 0) : 0,
       mu: a.who ? (c.m.users.get(a.who) ?? 0) : 0,
       dt: c.d.total,
       mt: c.m.total,
+      dteam: teamId ? (c.d.teams.get(teamId) ?? 0) : 0,
+      mteam: teamId ? (c.m.teams.get(teamId) ?? 0) : 0,
+      dproject: projectId ? (c.d.projects.get(projectId) ?? 0) : 0,
+      mproject: projectId ? (c.m.projects.get(projectId) ?? 0) : 0,
     };
-    this.addTo(c.d, a.who, provider, tokens);
-    this.addTo(c.m, a.who, provider, tokens);
+    const cost = this.prices.cost(provider, model, usage);
+    this.addTo(c.d, orgId, a.who, provider, a.projectId, tokens, cost);
+    this.addTo(c.m, orgId, a.who, provider, a.projectId, tokens, cost);
     const policy = this.spendPolicy(orgId);
     const who = a.who;
     const personCap = who ? this.capFor(policy, who) : NO_CAP;
@@ -794,6 +1112,50 @@ export class Governance {
         "this month's",
       ],
     ];
+    const teamCap = teamId ? policy.teams[teamId] : undefined;
+    if (teamId && teamCap) {
+      const label = `The ${this.deps.orgs.team(teamId)?.team.name ?? teamId} team`;
+      crossings.push(
+        [
+          teamCap.day,
+          before.dteam,
+          before.dteam + tokens,
+          `${c.day}|team:${teamId}`,
+          label,
+          "today's",
+        ],
+        [
+          teamCap.month,
+          before.mteam,
+          before.mteam + tokens,
+          `${c.month}|team:${teamId}`,
+          label,
+          "this month's",
+        ],
+      );
+    }
+    const projectCap = projectId ? policy.projects[projectId] : undefined;
+    if (projectId && projectCap) {
+      const label = `The project ${this.deps.orgs.project(projectId)?.name ?? projectId}`;
+      crossings.push(
+        [
+          projectCap.day,
+          before.dproject,
+          before.dproject + tokens,
+          `${c.day}|project:${projectId}`,
+          label,
+          "today's",
+        ],
+        [
+          projectCap.month,
+          before.mproject,
+          before.mproject + tokens,
+          `${c.month}|project:${projectId}`,
+          label,
+          "this month's",
+        ],
+      );
+    }
     for (const [limit, was, is, key, whoName, period] of crossings) {
       if (limit === null) continue;
       const line = limit * SPEND_WARN;
@@ -824,7 +1186,18 @@ export class Governance {
     this.persistClock();
     const to = new Set<string>();
     if (who && mark.includes("|person:")) to.add(who);
-    for (const p of this.deps.orgs.members(orgId)) if (p.role === "admin") to.add(p.id);
+    // A team's limit, or a project's, is also its leads' to know.
+    const scoped = mark.match(/\|(team|project):([^|]+)/);
+    const teamId = scoped
+      ? scoped[1] === "team"
+        ? (scoped[2] as string)
+        : this.teamOf(orgId, scoped[2] as string)
+      : null;
+    for (const p of this.deps.orgs.people(orgId)) {
+      if (p.role === "admin") to.add(p.id);
+      else if (teamId && p.teams.some((t) => t.teamId === teamId && t.role !== "member"))
+        to.add(p.id);
+    }
     for (const userId of to)
       this.deps.notify(userId, {
         kind: "blocked",
@@ -842,7 +1215,7 @@ export class Governance {
   readonly meter: ModelMeter = {
     before: (orgId, use, provider) => this.admit(orgId, use, provider),
     after: (orgId, use, provider, model, usage) => {
-      this.spent(orgId, use, provider, usage);
+      this.spent(orgId, use, provider, usage, model);
       // A session's turn and a council's answer are in their logs; these have no log of their own.
       if (use.purpose === "session" || use.purpose === "council") return;
       const names = { desk: "Desk", "skill-draft": "Skill writer", guard: "Guard screen" } as const;
@@ -866,16 +1239,29 @@ export class Governance {
   spendView(orgId: string, userId: string, admin: boolean): SpendView {
     const policy = this.spendPolicy(orgId);
     const c = this.countersFor(orgId);
-    const use = (cap: Cap, d: number, m: number) => ({
-      day: { limit: cap.day, used: d },
-      month: { limit: cap.month, used: m },
+    const use = (cap: Cap, d: number, m: number, key: string) => ({
+      day: { limit: cap.day, used: d, cost: c.d.usd.get(key) ?? null },
+      month: { limit: cap.month, used: m, cost: c.m.usd.get(key) ?? null },
     });
     const of = (id: string) => ({
       id,
       name: this.deps.nameOf(id),
-      ...use(this.capFor(policy, id), c.d.users.get(id) ?? 0, c.m.users.get(id) ?? 0),
+      ...use(
+        this.capFor(policy, id),
+        c.d.users.get(id) ?? 0,
+        c.m.users.get(id) ?? 0,
+        `person:${id}`,
+      ),
       own: policy.people[id] !== undefined,
     });
+    const org = this.deps.orgs.orgs.orgs.find((o) => o.id === orgId);
+    const rate = c.m.priced.tokens > 0 ? (c.m.priced.usd / c.m.priced.tokens) * 1_000_000 : null;
+    const unset = spendUnset(policy);
+    const members = this.deps.orgs.members(orgId).length;
+    const suggestedMonth = Math.max(
+      SUGGESTED_MIN_WORKSPACE_MONTH,
+      members * SUGGESTED_TOKENS_PER_PERSON_MONTH,
+    );
     const ids = new Set<string>([...c.m.users.keys(), ...Object.keys(policy.people)]);
     for (const p of this.deps.orgs.members(orgId)) ids.add(p.id);
     const providers = new Set<string>([...c.m.providers.keys(), ...Object.keys(policy.providers)]);
@@ -886,7 +1272,7 @@ export class Governance {
       canManage: admin,
       day: c.day,
       month: c.month,
-      workspace: use(policy.workspace, c.d.total, c.m.total),
+      workspace: use(policy.workspace, c.d.total, c.m.total, "*"),
       mine: { day: mine.day, month: mine.month },
       people: admin
         ? [...ids]
@@ -900,10 +1286,186 @@ export class Governance {
               policy.providers[provider] ?? NO_CAP,
               c.d.providers.get(provider) ?? 0,
               c.m.providers.get(provider) ?? 0,
+              `provider:${provider}`,
             ),
           }))
         : [],
+      teams: admin
+        ? (org?.teams ?? []).map((t) => ({
+            id: t.id,
+            name: t.name,
+            ...use(
+              policy.teams[t.id] ?? NO_CAP,
+              c.d.teams.get(t.id) ?? 0,
+              c.m.teams.get(t.id) ?? 0,
+              `team:${t.id}`,
+            ),
+          }))
+        : [],
+      projects: admin
+        ? (org?.teams ?? []).flatMap((t) =>
+            t.projects
+              .filter(
+                (p) => policy.projects[p.id] !== undefined || (c.m.projects.get(p.id) ?? 0) > 0,
+              )
+              .map((p) => ({
+                id: p.id,
+                name: p.name,
+                teamId: t.id,
+                ...use(
+                  policy.projects[p.id] ?? NO_CAP,
+                  c.d.projects.get(p.id) ?? 0,
+                  c.m.projects.get(p.id) ?? 0,
+                  `project:${p.id}`,
+                ),
+              })),
+          )
+        : [],
+      estimate: {
+        rate,
+        asOf: c.m.asOf,
+        priced: c.m.priced.tokens,
+        unpriced: c.m.total - c.m.priced.tokens,
+      },
+      unset,
+      suggested:
+        admin && unset
+          ? {
+              workspaceMonth: suggestedMonth,
+              cost: rate === null ? null : (suggestedMonth * rate) / 1_000_000,
+            }
+          : null,
     };
+  }
+
+  /**
+   * A workspace connected a model key: from here its agents spend its own money. While no
+   * limit is set, its admins are told so once, plainly, with a limit to start from.
+   */
+  keyConnected(orgId: string): void {
+    if (!spendUnset(this.spendPolicy(orgId))) return;
+    const members = this.deps.orgs.members(orgId).length;
+    const suggested = Math.max(
+      SUGGESTED_MIN_WORKSPACE_MONTH,
+      members * SUGGESTED_TOKENS_PER_PERSON_MONTH,
+    );
+    const o = this.org(orgId);
+    if (o.marks.nolimit) return;
+    o.marks.nolimit = this.now();
+    this.persistClock();
+    for (const p of this.deps.orgs.members(orgId)) {
+      if (p.role !== "admin") continue;
+      this.deps.notify(p.id, {
+        kind: "blocked",
+        who: "The workspace",
+        verb: "has",
+        what: "no spend limit set.",
+        body: `No spend limit is set, so no model call is refused for spend. A limit of ${tokensText(suggested)} tokens a month for the workspace is a place to start; set it in Settings, Workspace.`,
+        link: "henosis://inbox",
+        route: `#/settings?workspace=${encodeURIComponent(orgId)}`,
+        tag: `spend:${orgId}:nolimit`,
+      });
+    }
+  }
+
+  // ---- legal hold ----------------------------------------------------------------------------
+
+  private holdsOf(orgId: string): {
+    workspace: HoldMark | null;
+    projects: Record<string, HoldMark>;
+  } {
+    const raw = this.policyField("hold", orgId);
+    const mark = (v: unknown): HoldMark | null =>
+      isRecord(v) && typeof v.by === "string" && typeof v.at === "number"
+        ? {
+            by: v.by,
+            byName: typeof v.byName === "string" ? v.byName : v.by,
+            at: v.at,
+            reason: typeof v.reason === "string" ? v.reason : "",
+          }
+        : null;
+    const projects: Record<string, HoldMark> = {};
+    if (isRecord(raw) && isRecord(raw.projects))
+      for (const [id, v] of Object.entries(raw.projects)) {
+        const m = mark(v);
+        if (m) projects[id] = m;
+      }
+    return { workspace: isRecord(raw) ? mark(raw.workspace) : null, projects };
+  }
+
+  /** What holds a project's sessions: the workspace's hold, the project's own, or nothing. */
+  heldBy(orgId: string, projectId: string): "workspace" | "project" | null {
+    const h = this.holdsOf(orgId);
+    return h.workspace ? "workspace" : h.projects[projectId] ? "project" : null;
+  }
+
+  holdView(orgId: string, admin: boolean): HoldView {
+    const h = this.holdsOf(orgId);
+    const any = h.workspace !== null || Object.keys(h.projects).length > 0;
+    return {
+      workspace: h.workspace,
+      projects: Object.entries(h.projects)
+        .map(([id, hold]) => ({ id, name: this.deps.orgs.project(id)?.name ?? id, hold }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      canManage: admin,
+      sessions: any
+        ? this.sessions(orgId).filter((r) => this.heldBy(orgId, r.projectId) !== null).length
+        : 0,
+    };
+  }
+
+  /**
+   * Place a legal hold on the workspace (`scope` null) or one of its projects, or lift it.
+   * Placing and lifting are both rows of the trail, with who and why.
+   */
+  setHold(
+    orgId: string,
+    scope: string | null,
+    on: boolean,
+    by: string,
+    rawReason: unknown,
+  ): HoldView {
+    const h = this.holdsOf(orgId);
+    const reason =
+      typeof rawReason === "string" ? rawReason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+    const ref = scope ? this.deps.orgs.project(scope) : null;
+    if (scope && (!ref || ref.orgId !== orgId))
+      throw new GovernanceError("not_found", `There is no project ${scope} in this workspace.`);
+    const where = ref ? `the project ${ref.name}` : "the workspace";
+    const held = scope ? h.projects[scope] : h.workspace;
+    if (on) {
+      if (held)
+        throw new GovernanceError(
+          "conflict",
+          `A hold is already on ${where}, placed by ${held.byName} on ${dayOf(held.at)}.`,
+        );
+      if (reason.length < 3)
+        throw new GovernanceError(
+          "invalid",
+          "Say why the hold is placed, in a few words: the matter or the request it answers.",
+        );
+      const mark: HoldMark = { by, byName: this.deps.nameOf(by), at: this.now(), reason };
+      if (scope) h.projects[scope] = mark;
+      else h.workspace = mark;
+    } else {
+      if (!held) throw new GovernanceError("not_found", `There is no hold on ${where}.`);
+      if (scope) delete h.projects[scope];
+      else h.workspace = null;
+    }
+    this.writeField("hold", orgId, h);
+    this.recordAdmin(
+      orgId,
+      by,
+      on ? "hold placed" : "hold lifted",
+      on
+        ? `Legal hold placed on ${where}: ${reason}`
+        : `Legal hold lifted from ${where}${reason ? `: ${reason}` : ""}`,
+      { projectId: scope },
+    );
+    this.deps.log?.(
+      `hold: ${by} ${on ? "placed a hold on" : "lifted the hold from"} ${scope ?? orgId}`,
+    );
+    return this.holdView(orgId, true);
   }
 
   // ---- retention ---------------------------------------------------------------------------
@@ -949,25 +1511,28 @@ export class Governance {
   private overdue(
     orgId: string,
     now: number,
-  ): { due: SessionRef[]; exempt: SessionRef[]; all: number } {
+  ): { due: SessionRef[]; exempt: SessionRef[]; held: SessionRef[]; all: number } {
     const { days } = this.retention(orgId);
     const refs = this.sessions(orgId);
     const due: SessionRef[] = [];
     const exempt: SessionRef[] = [];
-    if (days === null) return { due, exempt, all: refs.length };
+    const held: SessionRef[] = [];
+    if (days === null) return { due, exempt, held, all: refs.length };
     const o = this.org(orgId);
     for (const ref of refs) {
       const last = o.seen[ref.sessionId];
       if (last === undefined || now - last < days * DAY_MS) continue;
-      (this.waiting(ref) ? exempt : due).push(ref);
+      // A legal hold comes first: nothing under it is deleted, whatever else is true of it.
+      if (this.heldBy(orgId, ref.projectId)) held.push(ref);
+      else (this.waiting(ref) ? exempt : due).push(ref);
     }
-    return { due, exempt, all: refs.length };
+    return { due, exempt, held, all: refs.length };
   }
 
   retentionView(orgId: string, admin: boolean): RetentionView {
     const { days } = this.retention(orgId);
     const now = this.now();
-    const { due, exempt, all } = this.overdue(orgId, now);
+    const { due, exempt, held, all } = this.overdue(orgId, now);
     const swept = this.org(orgId).sweptAt;
     return {
       days,
@@ -976,6 +1541,7 @@ export class Governance {
       sessions: all,
       due: due.length,
       exempt: exempt.length,
+      held: held.length,
     };
   }
 
@@ -1024,6 +1590,12 @@ export class Governance {
   ): void {
     const ref = this.sessions(orgId).find((r) => r.sessionId === sessionId);
     if (!ref) throw new GovernanceError("not_found", "That session does not exist.");
+    const hold = this.heldBy(orgId, ref.projectId);
+    if (hold)
+      throw new GovernanceError(
+        "conflict",
+        `This session is under a legal hold on ${hold === "workspace" ? "the workspace" : "its project"}. Nothing under a hold is deleted; an admin lifts the hold first, in Settings, Workspace.`,
+      );
     const session = this.load(ref);
     if (how.reason === "admin" && session?.branches().some((b) => session.state(b).currentTurn))
       throw new GovernanceError(
@@ -1038,8 +1610,10 @@ export class Governance {
       byName: how.by ? this.deps.nameOf(how.by) : null,
       reason: how.reason,
     };
+    const first = o.rows.length;
     for (const row of this.rowsOfSession(orgId, ref))
-      o.kept.push({ ...emptiedRow(row, mark), id: `gone:${now.toString(36)}:${row.id}` });
+      o.rows.push({ ...emptiedRow(row, mark), id: `gone:${now.toString(36)}:${row.id}` });
+    this.persistRows(orgId, first);
     this.deps.removeSession(ref.projectId, sessionId);
     this.deps.store.deleteLog("session", sessionId);
     rmSync(sessionDir(this.deps.root, sessionId), { recursive: true, force: true });

@@ -69,6 +69,11 @@ export const DEFAULT_COUNCIL_ROUNDS: CouncilRound[] = [
  * bound what a single `convene` can spend on a workspace's key, whoever sends it.
  */
 export const MAX_COUNCIL_MEMBERS = 8;
+/**
+ * The most member models the wire accepts, whatever a server allows. A server sets its own
+ * limit at or under this (`MAX_COUNCIL_MEMBERS` when it sets none) and refuses with a sentence.
+ */
+export const COUNCIL_MEMBERS_CEILING = 24;
 export const MAX_DISCUSSION_ROUNDS = 5;
 export const MAX_COUNCIL_ROUND_PLAN = 6;
 

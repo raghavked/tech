@@ -56,14 +56,18 @@ import {
   type ToolImpl,
   wrapUntrusted,
 } from "@henosis/runner";
+import { DEFAULT_LIMITS, type ServerLimits } from "./limits.js";
 import { NetworkError, type WorkspaceNetwork } from "./network.js";
 import type { LiveStore } from "./store/index.js";
 
 export const CONNECTORS_DOC = "connectors";
 export const SECRETS_DOC = "secrets";
 
-/** How many connectors a workspace keeps, and how many people one is shared with. */
-export const MAX_CONNECTORS = 40;
+/**
+ * How many connectors a workspace keeps for everyone when whoever runs the server set nothing
+ * else (limits.ts), and how many people one is shared with.
+ */
+export const MAX_CONNECTORS = DEFAULT_LIMITS.connectors;
 export const MAX_SHARED_WITH = 50;
 /** How much of a connector's answer the model is handed, in characters. */
 export const CONNECTOR_TEXT_LIMIT = 20_000;
@@ -181,6 +185,11 @@ export interface ConnectorRegistryOptions {
   /** Whether a person may be in the workspace's conversations at all. */
   inWorkspace: (userId: string, orgId: string) => boolean;
   nameOf: (userId: string) => string;
+  /**
+   * How many connectors a workspace holds for everyone, and how many one person holds of
+   * their own in it (limits.ts); the defaults when absent.
+   */
+  limits?: (() => Pick<ServerLimits, "connectors" | "personalConnectors">) | undefined;
   now?: (() => Date) | undefined;
   log?: ((line: string) => void) | undefined;
 }
@@ -315,6 +324,11 @@ export class ConnectorRegistry {
   private counter = 0;
 
   constructor(private readonly opts: ConnectorRegistryOptions) {}
+
+  /** How many connectors a workspace holds for everyone, and one person of their own. */
+  get limits(): Pick<ServerLimits, "connectors" | "personalConnectors"> {
+    return this.opts.limits?.() ?? DEFAULT_LIMITS;
+  }
 
   private now(): Date {
     return this.opts.now?.() ?? new Date();
@@ -502,10 +516,22 @@ export class ConnectorRegistry {
       throw new ConnectorError("invalid", "Give the connector a name of 40 characters at most.");
     const url = this.cleanUrl(input.url);
     const list = this.list(orgId);
-    if (list.length >= MAX_CONNECTORS)
+    // A person's own connectors count against the person, never against the workspace: the
+    // fortieth person to add their own tracker is not refused because thirty-nine did.
+    const limits = this.limits;
+    if (scope === "workspace") {
+      if (list.filter((c) => c.scope === "workspace").length >= limits.connectors)
+        throw new ConnectorError(
+          "conflict",
+          `A workspace holds ${limits.connectors} connectors for everyone. Remove one first, or ask whoever runs the server to raise the limit (HENOSIS_MAX_CONNECTORS).`,
+        );
+    } else if (
+      list.filter((c) => c.scope === "personal" && c.owner === by.userId).length >=
+      limits.personalConnectors
+    )
       throw new ConnectorError(
         "conflict",
-        `A workspace holds ${MAX_CONNECTORS} connectors at most. Remove one first.`,
+        `One person holds ${limits.personalConnectors} connectors of their own in a workspace. Remove one of yours first, or ask an admin to add it for everyone.`,
       );
     const taken = list.some(
       (c) =>

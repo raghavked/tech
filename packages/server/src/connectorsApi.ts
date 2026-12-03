@@ -28,7 +28,6 @@ import {
   ConnectorError,
   type ConnectorRegistry,
   type ConnectorView,
-  MAX_CONNECTORS,
   type SessionConnectorsView,
 } from "./connectors.js";
 import { bearerOf, RequestError, readJson } from "./http.js";
@@ -47,6 +46,8 @@ export interface ConnectorsApiContext {
   nameOf: (userId: string) => string | null;
   /** Read the shared documents again right before a change is written (workspaceApi.ts). */
   fresh?: (() => Promise<void>) | undefined;
+  /** An admin's act, for the audit trail (governance.ts `recordAdmin`): a word and a sentence. */
+  audit?: ((orgId: string, by: string | null, act: string, note: string) => void) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -93,7 +94,8 @@ export function connectorsListing(
       .members(orgId)
       .filter((p) => p.id !== userId)
       .map((p) => ({ id: p.id, name: p.name })),
-    max: MAX_CONNECTORS,
+    // How many more the person may add: the workspace's for an admin, their own otherwise.
+    max: admin ? ctx.registry.limits.connectors : ctx.registry.limits.personalConnectors,
   };
 }
 
@@ -180,6 +182,14 @@ export function handleConnectorsApi(
         { userId, name, admin: admin() },
         b,
       );
+      ctx.audit?.(
+        orgId,
+        userId,
+        "connector added",
+        connector.scope === "workspace"
+          ? `Connector ${connector.name} added for the workspace`
+          : `${name} added a connector of their own`,
+      );
       return listing(201, {
         connector: ctx.registry.view(connector, userId, admin()),
         // The host that joined the workspace's allowed list in this step, when it was not there.
@@ -225,6 +235,8 @@ export function handleConnectorsApi(
         ctx.registry.setTools(orgId, id, b.tools as Record<string, unknown>);
       }
       if (b.sharedWith !== undefined) ctx.registry.share(orgId, id, b.sharedWith);
+      if (hit.c.scope === "workspace")
+        ctx.audit?.(orgId, userId, "connector changed", `Connector ${hit.c.name} changed`);
       ctx.log?.(`connectors: ${userId} changed ${id} of ${orgId}`);
       return listing();
     });
@@ -238,6 +250,14 @@ export function handleConnectorsApi(
       if (!hit.view.canManage && !admin())
         return json(403, { error: "Only its owner or an admin can remove a connector." });
       ctx.registry.remove(orgId, id);
+      ctx.audit?.(
+        orgId,
+        userId,
+        "connector removed",
+        hit.c.scope === "workspace"
+          ? `Connector ${hit.c.name} removed from the workspace`
+          : "A personal connector was removed",
+      );
       ctx.log?.(`connectors: ${userId} removed ${id} from ${orgId}`);
       return listing();
     });

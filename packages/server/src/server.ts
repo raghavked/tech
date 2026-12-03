@@ -58,6 +58,7 @@ import { type RawData, type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { type AccountMailer, Accounts } from "./accounts.js";
 import { handleAccountsApi } from "./accountsApi.js";
+import { applyAdminGrants } from "./adminGrants.js";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { handleAuditApi } from "./auditApi.js";
 import { Auth, type AuthConfig, AuthError, type AuthMode, type Principal } from "./auth.js";
@@ -87,7 +88,15 @@ import { Governance } from "./governance.js";
 import type { ClientLink, SessionHost } from "./host.js";
 import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
 import { KeyVault } from "./keys.js";
+import { resolveLimits, type ServerLimits } from "./limits.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
+import {
+  isMetricsToken,
+  METRICS_PATH,
+  Metrics,
+  REQUEST_ID_HEADER,
+  withRequestId,
+} from "./metrics.js";
 import {
   agentProviderOf,
   type KeyedEndpoint,
@@ -100,6 +109,7 @@ import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
 import { Notifier, type PushSubscription } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
+import { type PriceRow, PriceTable } from "./prices.js";
 import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privacy.js";
 import { leanState, ProjectHost, type ProjectSubscriber } from "./projectHost.js";
 import { handleProvidersApi, providerCalls } from "./providersApi.js";
@@ -128,6 +138,7 @@ import {
   StoreBusyError,
 } from "./store/index.js";
 import { type ProjectSummary, Summaries, summariseStored } from "./summaries.js";
+import { handleTeamsApi } from "./teamsApi.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
 import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
@@ -225,6 +236,23 @@ export interface ServerOptions {
    */
   providerBaseUrls?: Partial<Record<"openai" | "google", string>> | undefined;
   resolveHost?: Resolver | undefined;
+  /**
+   * How much a workspace and a person may hold (limits.ts): teams, projects, open invitations,
+   * workspaces per person, connectors, council members. The defaults when absent.
+   */
+  limits?: Partial<ServerLimits> | undefined;
+  /** Prices whoever runs the server gives, looked at before the list prices (prices.ts). */
+  prices?: PriceRow[] | undefined;
+  /**
+   * The operator's token for `GET /api/metrics` (metrics.ts). On a server of workspaces the
+   * route exists only with it; on a one-organisation server its admins read the metrics too.
+   */
+  metricsToken?: string | null | undefined;
+  /**
+   * How often every open socket's token is verified again (30 seconds when absent), so a
+   * socket whose sign-in expired or was revoked is closed within a minute. Dev mode has none.
+   */
+  socketRecheckMs?: number | undefined;
 }
 
 /** How `attach` mounts the server on an http server it did not create (docs/20_hosting.md). */
@@ -251,6 +279,12 @@ export interface Integrations {
 }
 
 const DEFAULT_POLICY: SessionPolicy = { ...DEFAULT_SESSION_POLICY };
+
+/** How often the server looks for an admin grant the operator's command left. */
+const GRANTS_LOOK_MS = 2000;
+
+/** How often an open socket's token is verified again. */
+const SOCKET_RECHECK_MS = 30_000;
 
 /** How old the documents of a shared database may be before a read refreshes them. */
 const FRESH_FOR_MS = 2000;
@@ -316,6 +350,8 @@ interface Connection {
   dropSession(sessionId: string, gone?: string): void;
   /** Close the socket (the person's sessions ended); a client still signed in dials again. */
   end(): void;
+  /** Verify the socket's token again and close the socket when its sign-in has ended. */
+  recheck(): Promise<void>;
 }
 
 type AnyClientMessage = ClientMessage | ProjectClientMessage | ChatClientMessage;
@@ -386,6 +422,10 @@ export class HenosisServer {
   /** The last summary of every project (summaries.ts): what the glance and the lists read. */
   readonly summaries: Summaries;
   private deskTimer: NodeJS.Timeout | null = null;
+  /** Verifies every open socket's token again on a timer (see `ServerOptions.socketRecheckMs`). */
+  private authTimer: NodeJS.Timeout | null = null;
+  /** What whoever runs the server watches: counters, timings and the request ids (metrics.ts). */
+  readonly metrics = new Metrics();
   /** When the session hosts were last swept for idle ones, and whether the live ones were opened. */
   private lastHostSweep = 0;
   private woke = false;
@@ -402,8 +442,17 @@ export class HenosisServer {
   private wss: WebSocketServer | null = null;
 
   constructor(private readonly opts: ServerOptions) {
+    // Every line logged while a request is answered names that request (metrics.ts).
+    const rawLog = opts.log;
+    if (rawLog) {
+      opts = { ...opts, log: (line: string) => rawLog(withRequestId(line)) };
+      this.opts = opts;
+    }
     this.store = opts.store ?? new FileStore(opts.root);
     this.orgs = new OrgRegistry(this.store);
+    this.orgs.limits = resolveLimits(opts.limits);
+    // Under oidc nothing else holds the people a token named across a restart (orgs.ts).
+    this.orgs.keepResolved = opts.auth?.mode === "oidc";
     this.summaries = new Summaries(
       this.store,
       (projectId) => this.orgs.project(projectId)?.orgId ?? null,
@@ -449,7 +498,10 @@ export class HenosisServer {
       // The workspace's spend limits: asked before every model call, told after (governance.ts).
       meter: {
         before: (...a) => this.governance.meter.before(...a),
-        after: (...a) => this.governance.meter.after(...a),
+        after: (...a) => {
+          this.metrics.model(a[2], a[4]);
+          this.governance.meter.after(...a);
+        },
       },
       // A store other processes write: what the provider says of a key is recorded on the
       // keys as the store holds them at that moment.
@@ -543,6 +595,7 @@ export class HenosisServer {
         if (!NOT_A_PERSON.test(userId)) this.notifier.notify(userId, input);
       },
       removeSession: (projectId, sessionId) => this.removeSession(projectId, sessionId),
+      ...(opts.prices ? { prices: new PriceTable(opts.prices) } : {}),
       now: opts.now,
       log: opts.log,
     });
@@ -590,6 +643,7 @@ export class HenosisServer {
       allowHttp: () => !this.orgs.strict || opts.egress?.dial !== undefined,
       inWorkspace: (userId, orgId) => this.orgs.canSee(userId, orgId),
       nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+      limits: () => this.orgs.limits,
       log: opts.log,
     });
     // supabase mode on a one-org server: a verified stranger is placed by the auto-join rules
@@ -599,6 +653,8 @@ export class HenosisServer {
         ? (opts.auth.autoJoin ?? DEFAULT_AUTO_JOIN)
         : [];
     for (const o of this.orgs.orgs.orgs) this.chat(o.id);
+    // What `henosis workspace admin` left while no server ran is taken in now.
+    this.applyGrants(true);
   }
 
   /**
@@ -939,6 +995,7 @@ export class HenosisServer {
     this.summaries.set(p.summary());
     const host = p;
     host.project.onEvent((e) => {
+      this.metrics.event("ledger");
       const leads = Object.values(host.state().members)
         .filter((m) => m.role !== "member")
         .map((m) => m.userId);
@@ -946,6 +1003,7 @@ export class HenosisServer {
     });
     host.onSessionAttached((sessionId, sh) => {
       sh.session.onEvent((raw) => {
+        this.metrics.event("session");
         // The audit trail clocks every turn: a log's own clock is logical (governance.ts).
         this.governance.onSessionEvent(ref.orgId, sessionId, raw);
         // What is told outside the session (a notification, a group, a kept search) is the
@@ -1061,10 +1119,14 @@ export class HenosisServer {
       directory: this.chatDirectory(orgId),
     };
     c = new ChatHost(this.opts.log ? { ...base, log: this.opts.log } : base);
+    c.chat.councilMembersMax = this.orgs.limits.councilMembers;
     this.chats.set(orgId, c);
     const host = c;
     host.chat.onEvent((e) => this.onChatEvent(host, e));
-    host.chat.onEvent((e) => this.governance.onChatEvent(orgId, e));
+    host.chat.onEvent((e) => {
+      this.metrics.event("chat");
+      this.governance.onChatEvent(orgId, e);
+    });
     // The council host (docs/19_council.md) runs what the chat log convenes, now and after a restart.
     const council = new CouncilHost({
       orgId,
@@ -1125,7 +1187,55 @@ export class HenosisServer {
   }
 
   /** On the hosted service a person keeps a few councils open at once, not any number. */
-  private admitCouncil(host: ChatHost, userId: string): void {
+  /** An admin's act, as a row of a workspace's audit trail (governance.ts `recordAdmin`). */
+  private readonly auditAct = (orgId: string, by: string | null, act: string, note: string) => {
+    this.governance.recordAdmin(orgId, by, act, note);
+  };
+
+  /** The metrics in the Prometheus text format (metrics.ts), with this moment's gauges. */
+  private answerMetrics(res: ServerResponse): void {
+    // The mirror counts what it was given and what the database has: the difference waits.
+    const q = this.store as unknown as { enqueued?: unknown; settled?: unknown };
+    const waiting =
+      typeof q.enqueued === "number" && typeof q.settled === "number"
+        ? Math.max(0, q.enqueued - q.settled)
+        : 0;
+    let hosted = 0;
+    for (const p of this.projects.values()) hosted += p.hosts.size;
+    const body = this.metrics.render({
+      openSockets: this.connections.size,
+      hostedSessions: hosted,
+      openProjects: this.projects.size,
+      storeWaiting: waiting,
+      databaseAway: this.store.away?.() ?? false,
+    });
+    res.writeHead(200, {
+      "content-type": "text/plain; version=0.0.4; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(body);
+  }
+
+  /**
+   * Whether a person may start a session in a project. Once a team has members, someone of
+   * the workspace outside it reads its projects; the refusal says who can change that.
+   */
+  private admitNewSession(userId: string | null, projectId: string): void {
+    const ref = this.orgs.project(projectId);
+    if (!ref || !userId || this.orgs.contributes(userId, ref)) return;
+    throw new KernelError(
+      "invalid",
+      `You read ${ref.name}: it is the ${ref.teamName} team's. A lead of ${ref.teamName} or an admin of the workspace can add you to the team; then you can start sessions here.`,
+    );
+  }
+
+  private admitCouncil(host: ChatHost, userId: string, members = 0): void {
+    const most = this.orgs.limits.councilMembers;
+    if (members > most)
+      throw new KernelError(
+        "invalid",
+        `A council holds at most ${most} member models and this one names ${members}. Take ${members - most === 1 ? "one" : members - most} out and convene again.`,
+      );
     if (!this.orgs.strict) return;
     const open = Object.values(host.state().councils).filter(
       (c) => c.by === userId && c.status !== "concluded",
@@ -1866,14 +1976,24 @@ export class HenosisServer {
     this.freshening = refresh()
       .then((changed) => {
         this.freshAt = Date.now();
-        if (changed.some((n) => n === "orgs" || n === "users" || n === "agents" || n === "invites"))
+        if (
+          changed.some(
+            (n) =>
+              n === "orgs" ||
+              n === "users" ||
+              n === "agents" ||
+              n === "invites" ||
+              n.startsWith("sso-users."),
+          )
+        )
           this.orgs.reload();
         if (changed.includes("keys")) this.vault.reload();
         if (changed.includes("skills")) this.skills.reload();
         if (changed.includes("benchmarks")) this.benchmarks.reload();
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
-        if (changed.includes("audit")) this.governance.reload();
+        if (changed.some((n) => n === "audit" || n.startsWith("audit-rows")))
+          this.governance.reload();
         if (changed.some((n) => n === "accounts" || n === "account-sessions"))
           this.accounts?.reload();
       })
@@ -1987,7 +2107,12 @@ export class HenosisServer {
    */
   attach(http: Server, opts: AttachOptions = {}): WebSocketServer {
     const prefix = (opts.apiPrefix ?? "").replace(/\/+$/, "");
-    http.on("request", (req, res) => this.handleHttp(req, res, prefix));
+    // Every request is answered under an id, counted and timed (metrics.ts).
+    http.on("request", (req, res) => {
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      const route = prefix && path.startsWith(`${prefix}/`) ? path.slice(prefix.length) : path;
+      this.metrics.track(req, res, route, () => this.handleHttp(req, res, prefix));
+    });
     const wsPath = opts.wsPath === undefined ? "/ws" : opts.wsPath;
     // A frame larger than any message the protocol has is refused before it is parsed.
     const wss = new WebSocketServer({
@@ -2003,6 +2128,14 @@ export class HenosisServer {
     if (!this.deskTimer) {
       this.deskTimer = setInterval(() => this.sweepDesk(), SWEEP_INTERVAL_MS);
       this.deskTimer.unref();
+    }
+    // A sign-in that ended since a socket opened ends the socket: each one's token is
+    // verified again twice a minute. Dev mode has no token that expires.
+    if (!this.authTimer && this.auth.mode !== "dev") {
+      this.authTimer = setInterval(() => {
+        for (const c of this.connections) void c.recheck();
+      }, this.opts.socketRecheckMs ?? SOCKET_RECHECK_MS);
+      this.authTimer.unref();
     }
     return wss;
   }
@@ -2025,8 +2158,27 @@ export class HenosisServer {
   }
 
   /** One look of the desk's watcher; never lets a failure reach the request that triggered it. */
+  /** When the operator's admin grants were last looked for (adminGrants.ts). */
+  private grantsAt = 0;
+
+  /** Take in what `henosis workspace admin` left for this server, every couple of seconds at most. */
+  private applyGrants(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.grantsAt < GRANTS_LOOK_MS) return;
+    this.grantsAt = now;
+    applyAdminGrants({
+      store: this.store,
+      orgs: this.orgs,
+      governance: this.governance,
+      notify: (userId, input) => void this.notifier.notify(userId, input),
+      onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+      log: this.opts.log,
+    });
+  }
+
   private sweepDesk(): void {
     if (this.closed) return;
+    this.applyGrants();
     this.sweepHosts();
     try {
       this.desk.sweep();
@@ -2123,6 +2275,9 @@ export class HenosisServer {
     this.closed = true;
     if (this.deskTimer) clearInterval(this.deskTimer);
     this.deskTimer = null;
+    if (this.authTimer) clearInterval(this.authTimer);
+    this.authTimer = null;
+    this.metrics.close();
     for (const t of this.memoryTimers.values()) clearTimeout(t);
     this.memoryTimers.clear();
     this.skillWatcher.close();
@@ -2180,10 +2335,20 @@ export class HenosisServer {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "access-control-allow-origin": "*",
-        "access-control-allow-headers": `authorization, content-type, ${USER_HEADER}`,
+        "access-control-allow-headers": `authorization, content-type, ${USER_HEADER}, ${REQUEST_ID_HEADER}`,
+        "access-control-expose-headers": REQUEST_ID_HEADER,
         "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
       });
       res.end();
+      return;
+    }
+    // The operator's scrape (metrics.ts): answered with the operator's token alone, before
+    // anything is asked of the store, so it still answers while the database is away.
+    if (
+      url.pathname === METRICS_PATH &&
+      isMetricsToken(bearerOf(req, url), this.opts.metricsToken)
+    ) {
+      this.answerMetrics(res);
       return;
     }
     // The database is away (store/mirror.ts): the server waits for it and says so, health
@@ -2335,6 +2500,21 @@ export class HenosisServer {
         !this.privacy.reads(viewer, decodeURIComponent(underSession[1] as string))
       )
         return json(404, { error: "not found" });
+      if (url.pathname === METRICS_PATH) {
+        // A server of workspaces shows its numbers to its operator alone (the token, above):
+        // to anyone else the route does not exist. A one-organisation server shows them to
+        // its admins, and in dev mode with no users.json to whoever holds the shared token.
+        const me = url.searchParams.get("user");
+        const admin =
+          !strict &&
+          Boolean(me) &&
+          this.auth.acceptsSharedToken(bearerOf(req, url)) &&
+          (this.orgs.orgs.orgs.some((o) => this.orgs.isOrgAdmin(me, o.id)) ||
+            (this.auth.mode === "dev" && this.orgs.users.size === 0));
+        if (!admin) return json(404, { error: "not found" });
+        this.answerMetrics(res);
+        return true;
+      }
       if (url.pathname === "/api/me") {
         const userId = url.searchParams.get("user");
         const user = this.orgs.user(userId);
@@ -2371,6 +2551,7 @@ export class HenosisServer {
             },
             nameOf: (id) => this.names.get(id) ?? null,
             fresh: () => this.freshen(true),
+            audit: this.auditAct,
             log: this.opts.log,
           },
           json,
@@ -2391,6 +2572,7 @@ export class HenosisServer {
               this.projects.get(projectId)?.hosts.get(sessionId)?.connectorsView() ?? null,
             nameOf: (id) => this.names.get(id) ?? null,
             fresh: () => this.freshen(true),
+            audit: this.auditAct,
             log: this.opts.log,
           },
           json,
@@ -2419,6 +2601,27 @@ export class HenosisServer {
         )
       )
         return true;
+      // Teams and their leads, a leaver's private sessions, the directory mapping (teamsApi.ts).
+      if (
+        handleTeamsApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            privacy: this.privacy,
+            governance: this.governance,
+            notify: (userId, input) => void this.notifier.notify(userId, input),
+            nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+            onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
       // Workspaces, members, invitations and the model key a workspace brings (workspaceApi.ts).
       if (
         handleWorkspaceApi(
@@ -2438,6 +2641,8 @@ export class HenosisServer {
             onRemoved: (orgId, userId) => this.evict(orgId, userId),
             onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
             fresh: () => this.freshen(true),
+            audit: this.auditAct,
+            onKey: (orgId) => this.governance.keyConnected(orgId),
             log: this.opts.log,
           },
           json,
@@ -2520,6 +2725,8 @@ export class HenosisServer {
               assertEndpoint(raw, this.endpointPolicy, this.opts.resolveHost),
             nameOf: (id) => this.names.get(id) ?? null,
             fresh: () => this.freshen(true),
+            audit: this.auditAct,
+            onKey: (orgId) => this.governance.keyConnected(orgId),
             log: this.opts.log,
           },
           json,
@@ -3038,6 +3245,7 @@ export class HenosisServer {
     let chatHost: ChatHost | null = null;
     let chatSub: ChatSubscriber | null = null;
     let userId: string | null = null;
+    let lastToken: string | null = null;
     let badMessages = 0;
     let goodMessages = 0;
     /** A token on the upgrade request (`authorization` header or `?token=`) covers every message without one. */
@@ -3090,6 +3298,20 @@ export class HenosisServer {
         send({ type: "error", message: gone ?? NOW_PRIVATE });
       },
       end: () => ws.close(1008, "signed out"),
+      recheck: async () => {
+        const token = lastToken ?? connToken;
+        if (!token || ws.readyState !== ws.OPEN) return;
+        try {
+          await this.auth.verify(token);
+        } catch (err) {
+          // Only a token the sign-in itself no longer stands behind ends the socket; a
+          // provider that cannot be reached just now ends nothing.
+          if (!(err instanceof AuthError)) return;
+          // An `unauthorized…` error is the one the web client stops re-dialling on.
+          send({ type: "error", message: err.message });
+          out.after(() => ws.close(1008, "signed out"));
+        }
+      },
     };
     this.connections.add(conn);
     /**
@@ -3109,6 +3331,8 @@ export class HenosisServer {
         name,
         enforceShared,
       });
+      // The token this socket last showed: the one its sign-in is checked against later.
+      if (who?.verified && token) lastToken = token;
       if (who?.verified) this.orgs.resolve(who);
       return who;
     };
@@ -3177,6 +3401,10 @@ export class HenosisServer {
           this.ensureLedgerRole(projectHost, userId);
           const ref = this.orgs.project(pid);
           const existing = projectHost.hosts.get(msg.sessionId);
+          // A person who reads a project (its team is not theirs) opens its sessions and
+          // starts none.
+          if (!existing && !projectHost.state().sessions[msg.sessionId])
+            this.admitNewSession(userId, pid);
           const ownerForNew = existing ? null : userId;
           host = projectHost.session(msg.sessionId, {
             title: msg.title ?? msg.sessionId,
@@ -3271,7 +3499,7 @@ export class HenosisServer {
             // The council (docs/19_council.md): the log records it here; the rounds run in
             // the council host.
             case "chat.council.convene":
-              this.admitCouncil(chatHost, me);
+              this.admitCouncil(chatHost, me, msg.members.length);
               chat.convene(me, msg.groupId, {
                 task: msg.task,
                 members: msg.members,
@@ -3347,6 +3575,8 @@ export class HenosisServer {
               break;
             case "session.create":
               await this.admit(me, projectHost.projectId, msg.sessionId);
+              if (!projectHost.state().sessions[msg.sessionId])
+                this.admitNewSession(me, projectHost.projectId);
               projectHost.session(msg.sessionId, {
                 title: msg.title,
                 ownerId: me,

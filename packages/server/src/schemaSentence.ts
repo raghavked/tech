@@ -15,6 +15,11 @@ export function schemaSentence(err: unknown): string {
   const field = String(issue.path[issue.path.length - 1] ?? "message");
   if (issue.code === "too_big" && issue.type === "string")
     return `Not sent. The ${field} holds at most ${Number(issue.maximum).toLocaleString("en-US")} characters.`;
+  // A list past its size: a council's members above all, said as what it is.
+  if (issue.code === "too_big" && issue.type === "array")
+    return field === "members"
+      ? `Not sent. A council holds at most ${Number(issue.maximum)} member models. Take some out and convene again.`
+      : `Not sent. The ${field} list holds at most ${Number(issue.maximum).toLocaleString("en-US")}.`;
   if (issue.code === "too_small" && issue.type === "string")
     return Number(issue.minimum) > 1
       ? `Not sent. The ${field} needs at least ${Number(issue.minimum).toLocaleString("en-US")} characters.`

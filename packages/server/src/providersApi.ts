@@ -64,6 +64,10 @@ export interface ProvidersApiContext {
   nameOf: (userId: string) => string | null;
   /** Read the shared documents again right before a change is written (workspaceApi.ts). */
   fresh?: (() => Promise<void>) | undefined;
+  /** Called after a workspace connected a model key (governance.ts says so when no limit is set). */
+  onKey?: ((orgId: string) => void) | undefined;
+  /** An admin's act, for the audit trail (governance.ts `recordAdmin`): a word and a sentence. */
+  audit?: ((orgId: string, by: string | null, act: string, note: string) => void) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -251,6 +255,12 @@ export function handleProvidersApi(
       needAdmin("choose its default provider");
       if (!ctx.vault.setDefaultProvider(orgId, wanted.data))
         throw new WorkspaceError("not_found", "Connect a key for that provider first.");
+      ctx.audit?.(
+        orgId,
+        userId,
+        "default provider set",
+        `${wanted.data} made the default provider`,
+      );
       ctx.log?.(`keys: ${userId} made ${wanted.data} the default provider of ${orgId}`);
       return view();
     }
@@ -308,6 +318,7 @@ export function handleProvidersApi(
       await fresh();
       needAdmin("disconnect a key");
       ctx.vault.remove(orgId, provider);
+      ctx.audit?.(orgId, userId, "key disconnected", `The ${provider} key was disconnected`);
       ctx.log?.(`keys: ${userId} disconnected the ${provider} key of ${orgId}`);
       return view();
     }
@@ -378,6 +389,8 @@ export function handleProvidersApi(
       { userId, ...(model !== undefined ? { model } : {}), baseUrl, name },
       provider,
     );
+    ctx.audit?.(orgId, userId, "key connected", `A ${provider} key was connected`);
+    ctx.onKey?.(orgId);
     ctx.log?.(`keys: ${userId} connected a ${provider} key for ${orgId}`);
     return view();
   };
