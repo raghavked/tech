@@ -45,9 +45,12 @@ Claude on the web, Claude Desktop and Claude mobile are one product. Brand and m
 
 > Pre-release. `henosis serve` starts with dev-server authentication and the scripted model. The
 > one hosted deployment (landing page, app at `/app/`, server as a Vercel Function on
-> Supabase) gives each company its own workspace and runs on the key that workspace brings;
-> it is described in `docs/20_hosting.md`. See `docs/07_security_and_compliance.md` before
-> pointing either at anything real.
+> Postgres) signs people in with the server's own accounts, gives each company its own
+> workspace and runs on the keys that workspace brings; it is described in
+> `docs/20_hosting.md`. A company that runs it itself uses the container images and compose
+> file in `docs/28_private_cloud.md`. See `docs/07_security_and_compliance.md` before pointing
+> either at anything real, and `docs/29_rubric_scorecard.md` for what it does and does not
+> do yet, including what three customer-profile runs found.
 
 ## What is new here
 
@@ -76,10 +79,27 @@ Claude on the web, Claude Desktop and Claude mobile are one product. Brand and m
 - **Attributed team memory.** An agent's fact is Ana's fact: entry, session and commit are
   recorded; two engineers disagreeing on one key is a conflict readers see with both names;
   compaction keeps the names.
-- **Workspaces and your own key.** On the hosted service each company makes its own
+- **Workspaces and your own keys.** On the hosted service each company makes its own
   workspace, invites its people by link, and nobody outside it sees in. An admin connects the
-  workspace's Anthropic API key in Settings; it is sealed on the server, never shown again,
-  and the workspace's agents run on it from the next turn. Until then they run the demo model.
+  workspace's model keys in Settings (Anthropic, OpenAI, Google, or any OpenAI-compatible
+  endpoint); each is sealed on the server, never shown again, and the workspace's agents run
+  on them from the next turn. Until then they run the demo model.
+- **Agents beside the work.** A panel beside the conversation shows the files a session
+  wrote, their diffs, documents to read and steer by passage, and a preview of a page the
+  agent built (`docs/23_work_panel.md`).
+- **A firewall and a guard.** Agents reach only the hosts a workspace allows, and an
+  outbound write waits for a person once the session has read private or untrusted content
+  (`docs/21_network_and_guard.md`). Connectors are checked per person in a shared
+  conversation (`docs/24_connectors.md`).
+- **Skills, benchmarks and a desk.** What worked is drafted as a skill and followed next
+  time (`docs/22_skills.md`); finished sessions become benchmarks run across models
+  (`docs/27_benchmarks.md`); one desk agent answers from what the team knows, asks a named
+  person, and raises what went stale (`docs/25_desk_and_followups.md`).
+- **Governance.** An audit trail with admin acts, spend limits per person, team, project and
+  workspace with an estimated cost, a workspace export, retention, and a legal hold
+  (`docs/26_governance.md`). Teams with leads on a server of workspaces.
+- **Yours to run.** Two container images and a compose file with Postgres
+  (`docs/28_private_cloud.md`).
 
 ## Quickstart (five minutes, no network)
 
@@ -124,6 +144,10 @@ Environment the server reads:
 | `HENOSIS_OIDC_CLIENT_ID` | the public client the web app signs in as; required with the issuer |
 | `HENOSIS_OIDC_AUDIENCE` | what ID tokens' `aud` must carry when it is not the client id (optional) |
 | `HENOSIS_AUTH=supabase` | sign-in through Supabase Auth, with `SUPABASE_URL` and `SUPABASE_ANON_KEY` (optional `SUPABASE_JWT_SECRET`); on a `shared` server `HENOSIS_AUTO_JOIN` (`org:team:project:role`) places a new sign-up (`docs/20_hosting.md`) |
+| `HENOSIS_AUTH=accounts` | the server's own accounts: an email and a password, nothing outside. With it `HENOSIS_SIGNUP` (`open` or `closed`), `HENOSIS_TRUST_PROXY` (proxies in front), and `HENOSIS_SMTP_URL` with `HENOSIS_MAIL_FROM` to prove addresses (`docs/20_hosting.md`, "Built-in accounts") |
+| `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | the limits a company meets, each with a default (`docs/20_hosting.md`) |
+| `HENOSIS_METRICS_TOKEN` | the operator's token for `GET /api/metrics` on a server of workspaces |
+| `HENOSIS_PRICES_FILE` | `henosis serve` only: a JSON list of the operator's own model prices, looked at before the list prices (`docs/26_governance.md`, "Estimated cost") |
 | `HENOSIS_DATABASE_URL` | the postgres store's connection string (`--store postgres`, or `HENOSIS_STORE=postgres` in the hosted function) |
 | `HENOSIS_APP_URL` | where the web app is served, for links in Slack messages, PR comments and the digest |
 | `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` | where `henosis digest` sends through (`smtp://user:pass@host:587`) and as whom |
@@ -195,6 +219,8 @@ apps/desktop        Tauri 2 shell around the web client: tray, native notificati
                     links (henosis://), auto-update (docs/16_desktop_release.md)
 apps/mobile         Capacitor shell around the web client with native push
 api/                the hosted server: one Vercel Function (server.ts) in front of packages/server
+Dockerfile, deploy/ the server and web front as container images, and a compose file with
+                    Postgres, for a company that runs Henosis itself
 design/             brand tokens, logo, static mockups of every surface
 site/               the public landing page: one self-contained index.html with its card and
                     icon, served static
@@ -205,7 +231,9 @@ scripts/            e2e.sh and the scripted websocket clients it drives; vercel-
 docs/               thesis, market, landscape, product spec, architecture, kernel design,
                     roadmap, security, business model, threat model, sources, open questions,
                     brand, fleet, memory, copy, desktop release, performance, editions,
-                    council, hosting; docs/research/ holds the deep-tech memos
+                    council, hosting, the firewall and guard, skills, the work panel,
+                    connectors, the desk, governance, benchmarks, private cloud, and the
+                    rubric scorecard; docs/research/ holds the deep-tech memos
 ```
 
 ## Development

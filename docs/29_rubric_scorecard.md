@@ -34,7 +34,7 @@ rates each criterion not important (left out), somewhat important (counts once) 
 | 2 | Agents live next to software work, with a view of the work | Fully (1) | The work panel beside the conversation shows the files a session wrote, their diffs version to version, and a static preview of a page the agent built (`docs/23_work_panel.md`, `apps/web/test/work.spec.ts`). The preview is static files, not a running server process. A pull request is a session through the GitHub adapter on a self-run server |
 | 3 | Agents live next to document work, with a view of the work | Partly (0.5) | Documents a session writes are read, steered passage by passage and edited beside the chat. They are Henosis's own documents. There is no view of a Google Doc or a Notion page, which is what the rubric names |
 | 4 | Agents act in the team's tools, run code, and use a browser | Partly (0.5) | Tools: yes, through connectors (remote MCP servers, `docs/24_connectors.md`). Code: a self-run server gives agents a shell; the hosted product removes it, because the process would run beside every workspace's data, and has no sandbox to put it in. Browser: agents fetch and read web pages through the firewall (`docs/21_network_and_guard.md`); they do not drive a browser |
-| 5 | The same session is reachable from the team's surfaces and devices | Partly (0.5) | Web on desktop and phone, a desktop shell (`docs/16_desktop_release.md`), and Slack and GitHub adapters on a self-run server. The hosted product has no Slack or GitHub connection, there is no Notion surface, and no native mobile app |
+| 5 | The same session is reachable from the team's surfaces and devices | Partly (0.5) | Web on desktop and phone, a desktop shell (`docs/16_desktop_release.md`), and Slack and GitHub adapters on a self-run server. The hosted product has no Slack or GitHub connection, there is no Notion surface, and the mobile shell in `apps/mobile` is not in any app store |
 | 6 | Sessions are open to the team by default and can be made private | Fully (1) | Every session is open to its workspace; a private one is private before it exists and is no session at all to anyone off its list (`docs/25_desk_and_followups.md`, `packages/server/src/privacy.ts`) |
 | 7 | Agents remember across the whole team | Fully (1) | Organisation memory: what sessions learned is kept for the workspace, searched by every agent, with where each entry came from (`docs/14_organisation_memory.md`) |
 | 8 | Skills are captured from what worked and shared | Fully (1) | A correction that ended well is drafted as a skill from the session; a lead keeps it, or the workspace sets drafts to be kept without asking; the next session follows it (`docs/22_skills.md`, `apps/web/test/skills.spec.ts`) |
@@ -44,8 +44,8 @@ rates each criterion not important (left out), somewhat important (counts once) 
 | 12 | Several models from different providers work on the same task | Fully (1) | A council seats agents on different providers at one table for one question (`docs/19_council.md`), and a workspace connects several providers at once |
 | 13 | In a shared conversation the agent uses only connectors everyone present can use | Fully (1) | Checked per person at each call: a personal connector is used only when every person in the conversation shares it (`docs/24_connectors.md`, `packages/server/src/connectors.ts`) |
 | 14 | Agents are firewalled, with intelligent filtering of risky actions | Fully (1) | An allow list of hosts per workspace, empty until an admin fills it, and a model-based guard that holds an outbound write for a person once the session has read private or untrusted content, with its reason (`docs/21_network_and_guard.md`, `apps/web/test/network.spec.ts`) |
-| 15 | An audit trail of which agents ran, who asked, what they touched and changed | Fully (1) | Every session is an append-only, hash-chained log; the audit view and export list who started what, which data and hosts were reached and which files changed (`docs/26_governance.md`) |
-| 16 | Spend is visible per person and can be capped | Fully (1) | Tokens by person, session and provider; limits per person and per workspace that stop a turn with a sentence saying why (`docs/26_governance.md`). Limits are in tokens, not money |
+| 15 | An audit trail of which agents ran, who asked, what they touched and changed | Fully (1) | Every session is an append-only, hash-chained log; the audit view and export list who started what, which data and hosts were reached and which files changed, and what admins did (roles, keys, policy, exports, holds). The trail is not cut at any length (`docs/26_governance.md`) |
+| 16 | Spend is visible per person and can be capped | Fully (1) | Tokens by person, session and provider, with an estimated cost at list price; limits per person, team, project and workspace that stop a turn with a sentence saying why (`docs/26_governance.md`). Limits are set in tokens, not money |
 | 17 | You own and can export what the team creates | Fully (1) | A workspace export carries sessions, memory, skills and benchmarks; retention is set by the workspace's admin (`docs/26_governance.md`) |
 | 18 | Several harness and model providers, and your own tokens | Partly (0.5) | Several model providers (Anthropic, OpenAI, Google, any OpenAI-compatible endpoint) on the workspace's own keys, never ours. One harness: Henosis's own runner. The rubric's top level asks for several harnesses, so by its strictest reading this is half |
 
@@ -98,6 +98,14 @@ Found and fixed since:
   in. Every route and socket now requires it.
 - A blocked agent spent about 350 times the tokens it needed. It now waits.
 - Finished sessions held their files for ever. They let go when they come to rest.
+- The web app asked for every project's sessions every eight seconds and drew everything it
+  got. At 200 projects and 10,000 sessions one idle tab made 1,576 requests a minute and the
+  home page took 10.6 seconds; it now makes 20 and takes 0.2. Settings was 58 screens tall;
+  it folds, filters and pages.
+- A workspace had admins and members and nothing between. Teams have members and leads now.
+- Limits a company meets (teams, projects, invitations, connectors) were fixed and low. They
+  are settings with higher defaults.
+- One admin and no recovery. A second admin is asked for, and an operator can grant one.
 
 Still true, and a reason not to adopt for some:
 
@@ -105,7 +113,13 @@ Still true, and a reason not to adopt for some:
   way to spread load across servers.
 - **No directory sync (SCIM), no keys held in the customer's key-management service, no
   regional stores.**
-- **On the hosted product nothing reaches a person when the app is closed** unless the
-  server has a mailer; there is no push notification service.
+- **On the hosted product nothing reaches a person when the app is closed.** The hosted
+  server has no mailer set, and push to a phone or a browser has no delivery service behind
+  it yet.
+- **Some answers are still whole lists.** The people directory and a workspace's members
+  are sent in full, the audit rows are all held in memory, and every team and project of a
+  workspace is one document. Fine at 250 people; not measured beyond 1,000.
+- **A sign-in token revoked before it expires is not noticed** under company sign-in, and a
+  person removed from the directory stays listed until the mapping changes.
 - **The hosted product runs on a demo-grade function and a shared database.** It is fine for
   a small team trying it and is not the shape to run a company on; the self-run shape is.

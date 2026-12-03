@@ -86,18 +86,20 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env logs -f server
 
 ### Backups and restore
 
-Three things hold state:
+Two things hold state:
 
-1. **The database** (volume `db`): every session log and every document (people, workspaces,
-   invitations, sealed keys, policies, the audit trail). Back it up as any Postgres:
+1. **The database** (volume `db`): every session log, every document (people, workspaces,
+   invitations, sealed keys, policies, the audit trail, inboxes, saved searches, usage) and
+   the contents of the files sessions wrote. Back it up as any Postgres:
    `docker compose ... exec db pg_dump -U henosis henosis > henosis.sql`, or your own
    Postgres's snapshots.
-2. **The server's folder** (volume `data`, `/data` in the container): the contents of files
-   people attach, the usage days and saved searches. Copy the volume.
-3. **`HENOSIS_KEYS_SECRET`**: not in either volume, on purpose.
+2. **`HENOSIS_KEYS_SECRET`**: not in the database, on purpose.
 
-To restore: start the database from its backup, put the folder back, start the server with
-the same secret.
+The server's folder (volume `data`, `/data` in the container) holds nothing a restore needs
+while the store is Postgres. It is where a folder store lives when the server runs without
+a database.
+
+To restore: start the database from its backup and start the server with the same secret.
 
 ### Upgrades
 
@@ -137,7 +139,8 @@ these rules:
 - **Metrics:** `GET /api/metrics` on the same port, with `Authorization: Bearer` and the
   value of `HENOSIS_METRICS_TOKEN`. It reports memory, open sockets, hosted sessions, the
   database queue and whether the database is away, and request counts and durations.
-- **A volume at `/data`** for the server, and the three settings every deployment needs:
+- **A writable `/data`** for the server (nothing in it needs keeping with Postgres), and the
+  three settings every deployment needs:
   `HENOSIS_DATABASE_URL`, `HENOSIS_KEYS_SECRET`, and the sign-in mode.
 
 ## Building where the internet is behind a proxy

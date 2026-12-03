@@ -28,6 +28,68 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Added
 
+- Several model providers on a workspace's own keys: Anthropic, OpenAI, Google and any
+  OpenAI-compatible endpoint, each connected in Settings, with a workspace default and a
+  provider per agent. A council can seat agents on different providers at one table
+  (`docs/20_hosting.md`, `docs/19_council.md`).
+- Agents read the web through a firewall. A workspace allows hosts by name; nothing is
+  reachable until an admin allows it, a member can ask and the admin allows from the notice.
+  A guard holds an outbound write for a person once the session has read private or
+  untrusted content, and says why (`docs/21_network_and_guard.md`).
+- Skills. A correction that ended well is drafted as a skill from the session; a lead keeps
+  it, or the workspace keeps drafts without asking; the next session follows it
+  (`docs/22_skills.md`).
+- [web] The work panel beside the conversation: the files a session wrote, their diffs
+  version to version, documents to read, steer by passage and edit, and a static preview of
+  a page the agent built. Every artifact leads back to its session (`docs/23_work_panel.md`).
+- Connectors: remote MCP servers for the workspace or for one person, their secrets sealed
+  like model keys. In a shared conversation an agent uses a personal connector only while
+  every person present has it, and says so when it holds back (`docs/24_connectors.md`).
+- The desk: one agent per workspace that answers from memory and past sessions, asks a named
+  person when it lacks something and waits for them, and raises threads that went stale.
+  Private sessions: private before they exist, and no session at all to anyone off their
+  list (`docs/25_desk_and_followups.md`).
+- Governance: an audit trail of which agents ran, who asked, what they reached and what they
+  changed, with export; spend limits that stop a turn with a sentence; a workspace export
+  with sessions, memory, skills and benchmarks; retention set by the admin
+  (`docs/26_governance.md`).
+- Benchmarks from real work: finished sessions are proposed as benchmarks, an admin keeps or
+  dismisses each, kept ones run across the models the workspace has connected and the score
+  is kept over time (`docs/27_benchmarks.md`).
+- [server] Built-in accounts. `HENOSIS_AUTH=accounts` signs people in with an email and a
+  password and no outside service: sessions that end where the person says, limits on every
+  door, and an address that counts only once a mailed code proved it. The hosted product
+  signs people in this way now. `henosis account reset <email>` gives an operator a one-time
+  link when no mailer is set (`docs/20_hosting.md`, "Built-in accounts").
+- Run it on your own machines: a server image, a web front image and a compose file with
+  Postgres, with a guide to settings, TLS, backups, upgrades and what is not there yet
+  (`Dockerfile`, `deploy/`, `docs/28_private_cloud.md`).
+- Teams and leads on a server of workspaces. An admin, or a team's lead for their own team,
+  places people in a team; a team with members is worked in by them and read by everyone
+  else; a team nobody was placed in stays open to all. Settings has the card, with a filter
+  and pages.
+- Spend limits per team and per project beside the ones per person and workspace, and an
+  estimated cost beside tokens where the model's list price is known, said as an estimate
+  with the date of the price.
+- A legal hold on a workspace or a project stops retention and deletion under it until it
+  is lifted. Placing one needs a reason, and both acts are in the audit trail.
+- Admin acts are in the audit trail: roles, teams, invitations, keys, network policy,
+  connectors, holds, exports and takeovers. The trail is no longer cut at 20,000 rows.
+- Settings asks a workspace of three with one admin to name a second.
+  `henosis workspace admin <workspace> <email or user id>` lets an operator grant admin, and
+  an admin can take over the private sessions of someone who was removed.
+- [server] `GET /api/metrics` in Prometheus text (admin on a one-organisation server, behind
+  `HENOSIS_METRICS_TOKEN` on a server of workspaces), and an `x-request-id` on every
+  response and in the log lines of that request.
+- [server] The limits a company meets are settings with higher defaults: teams, projects,
+  open invitations, workspaces per person, connectors, council members
+  (`HENOSIS_MAX_*`, `docs/20_hosting.md`). Every refusal says the limit and what to do.
+- [server] `GET /api/rail`: one answer for the sidebar. Session lists, the project ledger
+  and the memory feed are read by page.
+- [web] A server that is starting up or whose database is away gets one plain line with
+  when the app will try again, and reads retry by themselves.
+- A scorecard against the Multiplayer AI rubric, marked by ourselves and said so
+  (`docs/29_rubric_scorecard.md`).
 - Henosis: the product is one team of people and agents; the two-arcs mark; the merge verb
   is "unite" and the driver token is "the baton".
 - Token usage counted on every model call and summed per turn, session, project and person;
@@ -123,6 +185,27 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Changed
 
+- [web] One type family. The interface is set in Hanken Grotesk, with IBM Plex Mono for
+  code, commands, paths and keys only. No serif, no italics, no letter-spaced capitals;
+  numbers line up in tables. Fonts are served with the app. Colours are unchanged.
+- [server] A server answers its port at once and says it is still loading (503 with
+  `Retry-After`) until its store is read. A first page opens no project and no session:
+  sessions are hosted when someone needs them and closed after ten minutes at rest.
+- [server] An event is acknowledged only once the database has it.
+- [server] A session that comes to rest lets go of its files, a claim ends after an hour of
+  silence, and a blocked agent waits for what it is blocked on and takes no model turn
+  meanwhile.
+- [server] With the Postgres store, file contents, inboxes, saved searches and usage days
+  are kept in the database, not on the server's disk.
+- [server] A new deployment takes over the database from the old one in seconds, without a
+  "try again" window.
+- [web] The sidebar is one request on a slow beat, grouped by team, and draws a screen's
+  worth. Long lists are drawn by page. Settings folds into sections with an index, a filter
+  and pages. Counts say what they count.
+- [web] New session opens on screen with the caret in its title, on a phone too. The key
+  form links to where a key is made. A hosted workspace is not shown server commands.
+- [web] After a short restart the app is back within a few seconds, not at the end of a
+  fifteen-second wait.
 - [server] The hosted function has no provider key of its own and no longer reads
   `ANTHROPIC_API_KEY`. A workspace's work runs on the key that workspace connected.
   `henosis serve --model claude` with the operator's own key works as before.
@@ -138,6 +221,14 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Security
 
+- [server] Where people sign in, nothing is read before they have. A one-organisation
+  server with company sign-in answered reads (transcripts, files, search, memory, the
+  directory, usage) to a request with no token; every route and socket now requires a
+  signed-in person in oidc, Supabase and accounts modes, whatever the tenancy.
+- [server] A socket opened with a token that has since expired is told and closed within a
+  minute.
+- [server] An unknown key in a spend-limit request is refused by name; nothing of the
+  request is kept.
 - [server] A workspace is invisible from outside. Every HTTP route and every websocket join
   and subscription checks membership; anyone outside is answered 404, as if the workspace did
   not exist; a session id that lives in another project is refused.
@@ -174,6 +265,14 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Fixed
 
+- [server] A workspace's history no longer slows it down. Three reducers copied their
+  whole state for every event; a restart on fourteen months of a small company's use took
+  13 minutes and now takes under 13 seconds on the same data.
+- [server] Concurrent writes of one document on the Postgres store are no longer lost (a
+  hundred people joining by invitation at once all join), and a database that goes away no
+  longer ends the process: the server answers 503 and is back when the database is.
+- [web] A 200-turn session's turn scrubber fits its track at any length.
+- The hosted checks know the built-in accounts mode.
 - [web] The landing page keeps one side gutter from 390 to 1440 px wide, its header never
   wraps, and on a phone the section links sit in a row under it. Its buttons go where they
   say: the repository, the quickstart, the editions. Its figures show the dial, the gate's
