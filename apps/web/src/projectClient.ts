@@ -15,10 +15,22 @@ import type { SessionPolicyPatch } from "@henosis/protocol";
 import { getIdentity } from "./identity.js";
 import { Reconnector, type Retry } from "./reconnect.js";
 
+/**
+ * How much of a ledger a page asks for: the state as it stands and the latest events, not every
+ * event since the project was made. Older events are read by page (`api.projectEvents`).
+ */
+export const LEDGER_TAIL = 200;
+
 /** Identity: the subscribe message carries the token the identity store holds (the ID token in oidc mode). */
 function subscribeMessage(projectId: string, userId: string): ProjectClientMessage {
   const token = getIdentity()?.token;
-  return { type: "project.subscribe", projectId, userId, ...(token ? { token } : {}) };
+  return {
+    type: "project.subscribe",
+    projectId,
+    userId,
+    tail: LEDGER_TAIL,
+    ...(token ? { token } : {}),
+  };
 }
 
 /**
@@ -161,15 +173,19 @@ export class ProjectClient {
       if (this.ws !== ws) return;
       const msg = JSON.parse(String(m.data)) as Incoming;
       switch (msg.type) {
-        case "project.snapshot":
+        case "project.snapshot": {
           this.reconnector.reset();
+          // A window (`tail`): the state up to where the events begin rides along, and the
+          // events fold onto it. A short ledger still arrives whole and folds from nothing.
+          const from = (msg as { state?: ProjectState }).state;
           this.emit({
-            state: foldProject(msg.events),
+            state: foldProject(msg.events, from),
             events: msg.events,
             reconnecting: false,
             retry: null,
           });
           break;
+        }
         case "project.event": {
           const state = this.snapshot.state ? reduceProject(this.snapshot.state, msg.event) : null;
           this.emit({ state, events: [...this.snapshot.events, msg.event] });

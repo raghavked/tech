@@ -9,6 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { Me } from "./api.js";
+import { BusyLine } from "./BusyLine.js";
 import { PHONE_QUERY, useFrame } from "./breakpoints.js";
 import { copy } from "./copy.js";
 import { ErrorBoundary, Recover } from "./ErrorBoundary.js";
@@ -65,6 +66,8 @@ export function App() {
   return (
     <>
       {platform === "windows" && <WinTitlebar />}
+      {/* the server said it is loading or has lost its database: one line, and a retry (busy.ts) */}
+      <BusyLine />
       <ErrorBoundary
         resetKey={routeKey}
         fallback={(error, reset) => <BrokenView error={error} onRetry={reset} />}

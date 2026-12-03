@@ -4519,4 +4519,130 @@ export const copy = {
     holdPlaced: "The hold is placed.",
     holdLifted: "The hold is lifted.",
   },
+
+  // The app at the size of a real company: the rail's counts and fold, lists by page, the
+  // Settings index and filters, the busy line, and counts that stay readable.
+  scale: {
+    rail: {
+      /** The Agents heading: two figures, one definition each (rail.ts, glance.ts). */
+      counts: (working: number, needsYou: number) =>
+        [
+          working > 0 ? `${countWord(working)} working` : "",
+          needsYou > 0 ? `${countWord(needsYou)} waiting on you` : "",
+        ]
+          .filter(Boolean)
+          .join(", "),
+      liveOf: (n: number) => `${countWord(n)} live`,
+      sessionsOf: (n: number) => `${n.toLocaleString("en-US")} session${n === 1 ? "" : "s"}`,
+      moreSessions: (n: number) => `${n.toLocaleString("en-US")} more on the project page`,
+      moreProjects: (n: number) => `${n.toLocaleString("en-US")} more project${n === 1 ? "" : "s"}`,
+      show: "Show",
+      hide: "Hide",
+      filter: "Filter projects",
+      noProject: "No project matches.",
+      showMore: (next: number, left: number) =>
+        next >= left
+          ? `Show the last ${left}`
+          : `Show ${next} more of ${left.toLocaleString("en-US")}`,
+      aPerson: "a person",
+      afterTurns: (n: number) => `after ${n} turn${n === 1 ? "" : "s"}`,
+    },
+    home: {
+      /** Under the greeting: the same two figures as the rail, then where the rest are. */
+      counts: (working: number, needsYou: number, open: number, projects: number) =>
+        `${plural(working, "session")} working, ${
+          needsYou === 0
+            ? "nothing waiting on you"
+            : `${needsYou.toLocaleString("en-US")} waiting on you`
+        }. ${open.toLocaleString("en-US")} open across ${plural(projects, "project")}.`,
+    },
+    lists: {
+      older: (next: number, left: number) =>
+        next >= left
+          ? `Show the ${left === 1 ? "last one" : `last ${left}`}`
+          : `Show ${next} older of ${left.toLocaleString("en-US")}`,
+      olderPlain: "Show older",
+      loadingOlder: "Loading older",
+      shownOf: (shown: number, total: number, what: string) =>
+        `Showing ${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} ${what}`,
+      liveFirst: (live: number, total: number) =>
+        `${countWord(live)} live of ${total.toLocaleString("en-US")} session${total === 1 ? "" : "s"}`,
+      filter: (what: string) => `Filter ${what}`,
+      noMatch: (what: string) => `No ${what} match.`,
+      moreMatches: (n: number) =>
+        `${n.toLocaleString("en-US")} more match. Type more of the name to narrow them.`,
+      typeToFind: (total: number, what: string) =>
+        `${total.toLocaleString("en-US")} ${what}. Type a name to find one.`,
+      page: (from: number, to: number, total: number) =>
+        `${from.toLocaleString("en-US")} to ${to.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`,
+      previous: "Previous",
+      next: "Next",
+      moreContentions: (n: number) =>
+        `Show ${n.toLocaleString("en-US")} more contention${n === 1 ? "" : "s"}`,
+      sessions: "sessions",
+      contentions: "contentions",
+      entries: "entries",
+      scopes: "teams and projects",
+    },
+    settings: {
+      index: "Sections",
+      open: "Open",
+      close: "Close",
+      sections: {
+        profile: "Profile",
+        workspace: "Workspace",
+        notifications: "Notifications",
+        appearance: "Appearance",
+        teamPolicy: "Team policy",
+        integrations: "Integrations",
+      },
+      /** The cards of a large workspace, by the name each folds under. */
+      cards: {
+        network: "Network",
+        connectors: "Connectors",
+        followups: "Follow-ups",
+        spend: "Spend limits",
+        data: "Data",
+      },
+      people: "people",
+      invitations: "invitations",
+      teams: "teams",
+      projects: "projects",
+      agents: "agents",
+    },
+    busy: {
+      loading: "The server is starting up.",
+      database: "The server cannot reach its database right now.",
+      busy: "The server is busy.",
+      tryingIn: (secs: number) => `Trying again in ${secs} second${secs === 1 ? "" : "s"}.`,
+      tryingNow: "Trying again now.",
+      /** A write that met a busy server: said once, never sent twice. */
+      write: (why: string) => `${why} Nothing was changed. Try again in a moment.`,
+      gaveUp: "The server stayed busy for a long time. Reload the page to try again.",
+    },
+    scrubber: {
+      turnOf: (n: number, total: number) => `Turn ${n} of ${total}`,
+    },
+    counts: {
+      /** A figure past the cap on a badge: "99+". */
+      capped: (n: number, cap = 99) => (n > cap ? `${cap}+` : String(n)),
+      /** A large figure said with what it counts: "3 approvals, 1 plan, 5,962 contentions". */
+      needs: (approvals: number, plans: number, contentions: number) =>
+        [
+          approvals ? `${countWord(approvals)} approval${approvals === 1 ? "" : "s"}` : "",
+          plans ? `${countWord(plans)} plan${plans === 1 ? "" : "s"}` : "",
+          contentions ? `${countWord(contentions)} contention${contentions === 1 ? "" : "s"}` : "",
+        ]
+          .filter(Boolean)
+          .join(", "),
+      approvals: "approvals",
+      plans: "plans",
+      more: (left: number, what: string) => `Show more of ${countWord(left)} ${what}`,
+    },
+  },
 } as const;
+
+/** A count with its thousands separated: the true figure, always said with what it counts. */
+function countWord(n: number): string {
+  return n.toLocaleString("en-US");
+}

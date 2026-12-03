@@ -28,6 +28,7 @@ import { requestTourIfNew } from "../tour.js";
 import { type TrayItem, trayMenuOf } from "../tray.js";
 import { Avatar, ICONS, Icon, Mark, type MarkState, toast } from "../ui.js";
 import { reloadMe, reloadWorkspaces } from "../workspaces.js";
+import { HomeCounts } from "./HomeCounts.js";
 
 /** The policy fields a new session starts with: plan first (on) and an optional token budget. */
 export function PolicyFields({
@@ -186,7 +187,10 @@ export function FirstRun({
             }}
           />
         ) : (
-          <TeamPick teams={teams} picked={team?.id ?? null} onPick={pick} />
+          <>
+            <TeamPick teams={teams} picked={team?.id ?? null} onPick={pick} />
+            <HomeCounts userId={identity.userId} />
+          </>
         )}
       </Step>
       <Step {...step(3)} title="A session">

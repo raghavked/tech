@@ -3,6 +3,9 @@
  * people, invitations and projects of each workspace the person is in), My agent (the member model
  * the person brings to a council), Notifications, Appearance, Team look and Team agents (for
  * leads), Keyboard, Team policy (read-only, from the current project) and Integrations.
+ *
+ * Each section folds, and a sticky index names them all (ListTools.tsx): an admin of a large
+ * workspace reaches Keyboard without scrolling past a thousand people.
  */
 import { describeRule, ruleFor } from "@henosis/kernel";
 import type { ContentionPolicy, RiskClass, SessionPolicy } from "@henosis/protocol";
@@ -24,8 +27,11 @@ import { Avatar, ICONS, Icon, toast } from "../ui.js";
 import { AccountSettings } from "./AccountSignIn.js";
 import { MyAgent, TeamAgents } from "./AgentSettings.js";
 import { YourConnectors } from "./Connectors.js";
+import { Fold, FoldIndex, Folds } from "./ListTools.js";
 import { TeamLook } from "./TeamLook.js";
 import { WorkspaceSettings } from "./WorkspaceSettings.js";
+
+const sections = copy.scale.settings.sections;
 
 const RISKS: { risk: RiskClass; detail: string }[] = [
   { risk: "read", detail: "Reading files and state" },
@@ -54,19 +60,47 @@ export function Settings({
     <Shell ctx={ctx} title="Settings">
       <div className="column page settings">
         <h1>Settings</h1>
-        <Profile identity={identity} />
-        <AccountSettings identity={identity} />
-        <WorkspaceSettings identity={identity} />
-        <YourConnectors identity={identity} />
-        <MyAgent identity={identity} />
-        <Notifications />
-        <Appearance />
-        <TeamLook identity={identity} me={me} />
-        <TeamAgents identity={identity} me={me} />
-        <Keyboard />
-        <Help me={me} />
-        <TeamPolicy me={me} />
-        <Integrations served={me?.tenancy === "workspaces"} />
+        <Folds index={(entries) => <FoldIndex entries={entries} />}>
+          <Fold id="profile" title={sections.profile}>
+            <Profile identity={identity} />
+          </Fold>
+          <Fold id="account" title={copy.accounts.title}>
+            <AccountSettings identity={identity} />
+          </Fold>
+          <Fold id="workspace" title={sections.workspace}>
+            <WorkspaceSettings identity={identity} />
+          </Fold>
+          <Fold id="connectors" title={copy.connectors.yours.section}>
+            <YourConnectors identity={identity} />
+          </Fold>
+          <Fold id="my-agent" title={copy.agents.myTitle}>
+            <MyAgent identity={identity} />
+          </Fold>
+          <Fold id="notifications" title={sections.notifications}>
+            <Notifications />
+          </Fold>
+          <Fold id="appearance" title={sections.appearance}>
+            <Appearance />
+          </Fold>
+          <Fold id="team-look" title={copy.teamLook.title}>
+            <TeamLook identity={identity} me={me} />
+          </Fold>
+          <Fold id="team-agents" title={copy.agents.teamTitle}>
+            <TeamAgents identity={identity} me={me} />
+          </Fold>
+          <Fold id="keyboard" title={copy.keys.section}>
+            <Keyboard />
+          </Fold>
+          <Fold id="help" title={copy.tour.settingsTitle}>
+            <Help me={me} />
+          </Fold>
+          <Fold id="team-policy" title={sections.teamPolicy}>
+            <TeamPolicy me={me} />
+          </Fold>
+          <Fold id="integrations" title={sections.integrations}>
+            <Integrations served={me?.tenancy === "workspaces"} />
+          </Fold>
+        </Folds>
       </div>
     </Shell>
   );

@@ -19,6 +19,7 @@ import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from 
 import { ConnectorsCard } from "./Connectors.js";
 import { FollowupsCard } from "./Desk.js";
 import { DataCard, SpendCard } from "./GovernanceCards.js";
+import { LARGE_WORKSPACE, ListFilter, ListPager, useListPage, WsFold } from "./ListTools.js";
 import { ModelKeys } from "./ModelKeys.js";
 import { NetworkCard } from "./NetworkCard.js";
 import { ContinuityCard, LegalHoldCard, ScopedLimitsCard, TeamsCard } from "./OrgCards.js";
@@ -121,6 +122,8 @@ export function Confirm({
 
 function WorkspaceSection({ workspace, identity }: { workspace: Workspace; identity: Identity }) {
   const admin = workspace.role === "admin";
+  const large = workspace.members > LARGE_WORKSPACE;
+  const cards = copy.scale.settings.cards;
   return (
     <section className="group workspace" id={`workspace-${workspace.id}`}>
       <h2>{c.section(workspace.name)}</h2>
@@ -128,13 +131,24 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
         <NameRow workspace={workspace} identity={identity} admin={admin} />
       </div>
       <ModelKeys workspace={workspace} identity={identity} />
-      <NetworkCard workspace={workspace} identity={identity} />
-      <ConnectorsCard workspace={workspace} identity={identity} />
-      <FollowupsCard workspace={workspace} identity={identity} />
-      <SpendCard workspace={workspace} identity={identity} />
-      {workspace.role && <ScopedLimitsCard workspace={workspace} identity={identity} />}
-      <DataCard workspace={workspace} identity={identity} />
-      {workspace.role && <LegalHoldCard workspace={workspace} identity={identity} />}
+      {/* In a large workspace the heavier cards wait, folded, until they are asked for. */}
+      <WsFold title={cards.network} large={large}>
+        <NetworkCard workspace={workspace} identity={identity} />
+      </WsFold>
+      <WsFold title={cards.connectors} large={large}>
+        <ConnectorsCard workspace={workspace} identity={identity} />
+      </WsFold>
+      <WsFold title={cards.followups} large={large}>
+        <FollowupsCard workspace={workspace} identity={identity} />
+      </WsFold>
+      <WsFold title={cards.spend} large={large}>
+        <SpendCard workspace={workspace} identity={identity} />
+        {workspace.role && <ScopedLimitsCard workspace={workspace} identity={identity} />}
+      </WsFold>
+      <WsFold title={cards.data} large={large}>
+        <DataCard workspace={workspace} identity={identity} />
+        {workspace.role && <LegalHoldCard workspace={workspace} identity={identity} />}
+      </WsFold>
       {workspace.role && <ContinuityCard workspace={workspace} identity={identity} />}
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
       {workspace.role && <TeamsCard workspace={workspace} identity={identity} />}
@@ -305,11 +319,14 @@ function People({
   };
   const members = data?.members ?? [];
   const admins = members.filter((p) => p.role === "admin").length;
+  // A page of people at a time, with a filter by name, email or id (ListTools.tsx).
+  const paged = useListPage(members, (p) => [p.name, p.email, p.id]);
   return (
     <>
       <h3>{c.membersTitle}</h3>
+      <ListFilter list={paged} what={copy.scale.settings.people} />
       <ul className="list ws-people" aria-label={c.membersTitle} ref={list} tabIndex={-1}>
-        {members.map((p) => {
+        {paged.rows.map((p) => {
           const self = p.id === me;
           const lastAdmin = p.role === "admin" && admins <= 1;
           return (
@@ -381,6 +398,7 @@ function People({
           );
         })}
       </ul>
+      <ListPager list={paged} what={copy.scale.settings.people} />
       {error && (
         <p className="small danger" role="alert">
           {error}
@@ -477,6 +495,7 @@ function Invites({
       .finally(() => setWithdrawing(null));
   };
   const open = invites.filter((i) => i.state === "open");
+  const paged = useListPage(open, (i) => [i.email, i.role, i.id]);
   return (
     <div className="ws-card ws-invite">
       <h3>
@@ -555,9 +574,10 @@ function Invites({
           </div>
         </div>
       )}
+      <ListFilter list={paged} what={copy.scale.settings.invitations} />
       {open.length > 0 && (
         <ul className="list" aria-label={c.invitesOpen}>
-          {open.map((i) => (
+          {paged.rows.map((i) => (
             <li className="rowitem" key={i.id}>
               <span className="ellipsis">
                 <span className="t">{c.inviteFor(i.email)}</span>
@@ -581,6 +601,7 @@ function Invites({
           ))}
         </ul>
       )}
+      <ListPager list={paged} what={copy.scale.settings.invitations} />
     </div>
   );
 }
@@ -634,23 +655,25 @@ function Projects({
         input.current?.focus();
       });
   };
+  // Every project with its team, a page at a time; the filter reads the team's name too.
+  const all = workspace.teams.flatMap((t) => t.projects.map((p) => ({ p, t })));
+  const paged = useListPage(all, ({ p, t }) => [p.name, t.name, p.id]);
   return (
     <>
       <h3>{c.projectsTitle}</h3>
+      <ListFilter list={paged} what={copy.scale.settings.projects} />
       <ul className="list" aria-label={c.projectsTitle}>
-        {workspace.teams.flatMap((t) =>
-          t.projects.map((p) => (
-            <li className="rowitem" key={p.id}>
-              <span className="ellipsis">
-                <a className="t" href={paths.fleet(p.id)}>
-                  {p.name}
-                </a>
-                <span className="s">{c.inTeam(t.name)}</span>
-              </span>
-              <span className="small faint mono">{p.id}</span>
-            </li>
-          )),
-        )}
+        {paged.rows.map(({ p, t }) => (
+          <li className="rowitem" key={p.id}>
+            <span className="ellipsis">
+              <a className="t" href={paths.fleet(p.id)}>
+                {p.name}
+              </a>
+              <span className="s">{c.inTeam(t.name)}</span>
+            </span>
+            <span className="small faint mono">{p.id}</span>
+          </li>
+        ))}
         {admin && (
           <li>
             <form className="rowitem form ws-inline" noValidate onSubmit={add}>
@@ -681,6 +704,7 @@ function Projects({
           </li>
         )}
       </ul>
+      <ListPager list={paged} what={copy.scale.settings.projects} />
       {error && (
         <p className="small danger" role="alert" id={errorId}>
           {error}

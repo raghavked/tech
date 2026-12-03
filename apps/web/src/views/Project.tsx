@@ -42,6 +42,7 @@ import { copy } from "../copy.js";
 import { deskApi } from "../desk.js";
 import { EmptyState } from "../empty.js";
 import type { Identity } from "../identity.js";
+import { SESSION_PAGE, useSessionPages, useThrottled, useWindow } from "../paged.js";
 import { createSession, ProjectClient } from "../projectClient.js";
 import { ReconnectLine } from "../reconnect.js";
 import { navigate, paths } from "../router.js";
@@ -107,13 +108,31 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
     const owner = s?.sessions[sessionId]?.ownerId;
     return owner ? nameOf(owner) : sessionId;
   };
-  const sessions = Object.values(s?.sessions ?? {}).sort(
-    (a, b) => b.registeredSeq - a.registeredSeq,
-  );
-  const liveRows = useFetch(() => api.sessions(projectId), `${projectId}:${s?.seq ?? -1}`);
-  const rowOf = new Map<string, SessionRow>((liveRows.data ?? []).map((r) => [r.sessionId, r]));
+  // The board reads its sessions by page (paged.ts): the live ones and the newest page, older
+  // pages when asked for. A busy ledger is read again at most every second and a half, and
+  // the heavier cards (spend, work, memory) every five.
+  const beat = useThrottled(s?.seq ?? -1, 1_500);
+  const slow = useThrottled(s?.seq ?? -1, 5_000);
+  const pages = useSessionPages(projectId, beat);
+  const rowOf = new Map<string, SessionRow>(pages.rows.map((r) => [r.sessionId, r]));
+  // A row as the ledger has it now where this page holds the ledger, else as the page read it;
+  // a session registered since the last read is listed at once.
+  const newest = pages.rows[0]?.registeredSeq ?? -1;
+  const fresh =
+    pages.total === null
+      ? []
+      : Object.values(s?.sessions ?? {}).filter(
+          (x) => x.registeredSeq > newest && !rowOf.has(x.sessionId),
+        );
+  const sessions: SessionSummary[] = [
+    ...fresh,
+    ...pages.rows.map((r) => s?.sessions[r.sessionId] ?? r),
+  ].sort((a, b) => b.registeredSeq - a.registeredSeq);
+  const totalSessions = (pages.total ?? 0) + fresh.length;
+  const liveSessions = pages.live ?? 0;
+  const liveRows = { data: pages.rows, loading: pages.loading };
   // The usage report knows every session's budget (from its log); the ledger only what was reported.
-  const usage = useFetch(() => api.usage({ project: projectId }), `${projectId}:u:${s?.seq ?? -1}`);
+  const usage = useFetch(() => api.usage({ project: projectId }), `${projectId}:u:${slow}`);
   const budgets = useMemo(
     () => new Map((usage.data?.bySession ?? []).map((r) => [r.sessionId, r.budget])),
     [usage.data],
@@ -122,6 +141,8 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
   const claims = s ? activeClaims(s) : [];
   const allContentions = Object.values(s?.contentions ?? {});
   const open = allContentions.filter((c) => !c.resolved);
+  // A page of contentions at a time: the notices are tall, and a ledger can hold many.
+  const contentionWindow = useWindow(open.length, CONTENTION_PAGE);
   const resolved = allContentions
     .filter((c) => c.resolved)
     .slice(-3)
@@ -161,7 +182,7 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
 
   // A project the server does not know (a mistyped or stale link): say so, with a way back,
   // instead of a board and a New session row for something that is not there.
-  if (!s && liveRows.error?.startsWith("404 "))
+  if (!s && pages.status === 404)
     return (
       <Shell ctx={ctx} title={copy.project.notFoundTitle}>
         <div className="column page wide">
@@ -192,7 +213,9 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
           <h1>{name}</h1>
           {s && (
             <p className="lede-line">
-              {copy.project.agentsOnTasks(openSessions.length, tasks)}{" "}
+              {pages.total !== null && totalSessions > sessions.length
+                ? `${copy.scale.lists.liveFirst(liveSessions, totalSessions)}.`
+                : copy.project.agentsOnTasks(openSessions.length, tasks)}{" "}
               {waiting.length > 0 ? (
                 <b className="hot">{waiting.join(" ")}</b>
               ) : (
@@ -203,6 +226,11 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
           )}
         </div>
         {(s || !liveRows.loading) && <ErrorLine errors={snap.errors} />}
+        {pages.error && pages.status !== 404 && (
+          <p className="small danger" role="alert">
+            {pages.error}
+          </p>
+        )}
         <div className="twocol">
           <div className="maincol">
             <Direction
@@ -224,17 +252,19 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                   {s && (
                     <span className="count-word">
                       {copy.project.board(
-                        openSessions.length,
+                        pages.total !== null && totalSessions > sessions.length
+                          ? totalSessions
+                          : openSessions.length,
                         groups.filter(([c]) => c !== null).length,
                       )}
                     </span>
                   )}
                 </h2>
               </div>
-              {!s && !snap.errors.length && (
+              {(!s || pages.total === null) && !snap.errors.length && !pages.error && (
                 <Loader kind="shimmer" label={copy.wait.project(name, null, null)} rows={3} />
               )}
-              {s && sessions.length === 0 && (
+              {s && pages.total !== null && sessions.length === 0 && (
                 <EmptyState
                   spot="open"
                   title={copy.project.noSessionsOn(ref.name)}
@@ -285,6 +315,27 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                     ))}
                   </div>
                 ))}
+                {pages.left > 0 && (
+                  <div className="list-older">
+                    <span className="small muted tnum">
+                      {copy.scale.lists.shownOf(
+                        sessions.length,
+                        totalSessions,
+                        copy.scale.lists.sessions,
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={pages.loadingOlder}
+                      onClick={pages.older}
+                    >
+                      {pages.loadingOlder
+                        ? copy.scale.lists.loadingOlder
+                        : copy.scale.lists.older(Math.min(SESSION_PAGE, pages.left), pages.left)}
+                    </button>
+                  </div>
+                )}
                 <NewSessionRow
                   open={newOpen}
                   onOpen={setNewOpen}
@@ -312,11 +363,11 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
               </div>
             </section>
             {/* every artifact has its session: what the sessions wrote, and the way back (work/ProjectWork.tsx) */}
-            {s && <ProjectWork projectId={projectId} seq={s.seq} />}
+            {s && <ProjectWork projectId={projectId} seq={slow} />}
             {(open.length > 0 || resolved.length > 0) && (
               <section className="group" id="contentions" aria-label={copy.project.contentions}>
                 <h2>{copy.project.contentions}</h2>
-                {open.map((c) => (
+                {open.slice(0, contentionWindow.shown).map((c) => (
                   <ContentionNotice
                     key={c.id}
                     c={c}
@@ -333,6 +384,22 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                     }
                   />
                 ))}
+                {contentionWindow.left > 0 && (
+                  <div className="list-older">
+                    <span className="small muted tnum">
+                      {copy.scale.lists.shownOf(
+                        contentionWindow.shown,
+                        open.length,
+                        copy.scale.lists.contentions,
+                      )}
+                    </span>
+                    <button type="button" className="btn ghost sm" onClick={contentionWindow.more}>
+                      {copy.scale.lists.moreContentions(
+                        Math.min(CONTENTION_PAGE, contentionWindow.left),
+                      )}
+                    </button>
+                  </div>
+                )}
                 {resolved.map((c) => (
                   <div className="notice quiet folded" key={c.id}>
                     <span>
@@ -401,7 +468,7 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
               orgId={orgId}
               teamId={teamId}
               projectId={projectId}
-              seq={s?.seq ?? -1}
+              seq={slow}
               me={identity}
               onStart={() => setNewOpen(true)}
             />
@@ -411,6 +478,11 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
     </Shell>
   );
 }
+
+/** Contentions, members and memory entries drawn before "show more". */
+const CONTENTION_PAGE = 10;
+const PEOPLE_PAGE = 12;
+const MEMORY_CARD_PAGE = 40;
 
 function leadNameOf(s: ProjectState | null): string | null {
   const l = Object.values(s?.members ?? {}).find((m) => m.role === "lead" || m.role === "admin");
@@ -911,8 +983,13 @@ function People({
   events: ProjectEvent[];
   me: string;
 }) {
-  const members = Object.values(state?.members ?? {}).filter((m) => m.present);
   const online = new Set(rows.flatMap((r) => r.people.filter((p) => p.online).map((p) => p.id)));
+  // The reader and whoever is here first; a company's project lists a page of members at a time.
+  const rank = (m: { userId: string }) => (m.userId === me ? 0 : online.has(m.userId) ? 1 : 2);
+  const members = Object.values(state?.members ?? {})
+    .filter((m) => m.present)
+    .sort((a, b) => rank(a) - rank(b));
+  const win = useWindow(members.length, PEOPLE_PAGE);
   // The joining wash: a join at the tail of the ledger (its last dozen events) is "just joined".
   const tail = events.slice(-12);
   let joined: { userId: string; name: string } | null = null;
@@ -942,7 +1019,7 @@ function People({
         </div>
       )}
       <ul className="people">
-        {members.map((m) => (
+        {members.slice(0, win.shown).map((m) => (
           <li key={m.userId}>
             <span className={`ring${online.has(m.userId) ? " on" : ""}`}>
               <Avatar id={m.userId} name={m.name} />
@@ -960,6 +1037,11 @@ function People({
           </li>
         ))}
       </ul>
+      {win.left > 0 && (
+        <button type="button" className="btn ghost sm list-more" onClick={win.more}>
+          {copy.scale.rail.showMore(Math.min(PEOPLE_PAGE, win.left), win.left)}
+        </button>
+      )}
     </section>
   );
 }
@@ -1215,7 +1297,21 @@ function TeamMemory({
   /** The empty state's one action: open the new-session row. */
   onStart?: () => void;
 }) {
-  const feed = useFetch(() => api.memory(orgId), `${orgId}:${seq}`);
+  // Two small reads, not the workspace's whole memory: the project's own latest entries, and
+  // the latest of the workspace (where the team's and the organisation's sit).
+  const feed = useFetch(async () => {
+    const [mine, latest] = await Promise.all([
+      api.memory(orgId, { project: projectId, status: "active", limit: MEMORY_CARD_PAGE }),
+      api.memory(orgId, { status: "active", limit: MEMORY_CARD_PAGE }),
+    ]);
+    const seen = new Set(mine.entries.map((e) => e.id));
+    const known = new Set(mine.conflicts.map((c) => c.id));
+    return {
+      ...mine,
+      entries: [...mine.entries, ...latest.entries.filter((e) => !seen.has(e.id))],
+      conflicts: [...mine.conflicts, ...latest.conflicts.filter((c) => !known.has(c.id))],
+    };
+  }, `${orgId}:${projectId}:${seq}`);
   const entries = useMemo(() => {
     const all = (feed.data?.entries ?? []).filter(
       (e) =>

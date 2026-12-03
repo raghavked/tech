@@ -24,6 +24,8 @@ import { EmptyState, openDemoSession } from "../empty.js";
 import { foldedSentence, needsYouOf, useGlance } from "../glance.js";
 import { type Identity, initials } from "../identity.js";
 import { notifyPermission, requestNotifications } from "../notify.js";
+import { mergeRows, useWindow } from "../paged.js";
+import { useRailSummary } from "../rail.js";
 import { paths } from "../router.js";
 import { budgetedSpend } from "../SpendRing.js";
 import { Avatar, Loader, resourceWord, Status, toast } from "../ui.js";
@@ -48,6 +50,25 @@ const RANGES: { key: string; turns: number | null }[] = [
   { key: "20", turns: 20 },
   { key: "5", turns: 5 },
 ];
+
+/** Past this many open sessions a team's page reads the live and the latest, not every one. */
+const TEAM_FULL = 200;
+/** The latest sessions read per project of a large team, beside its live ones. */
+const TEAM_RECENT = 20;
+/** Cards of one kind, and people or agents, drawn before "show more". */
+const CARD_PAGE = 10;
+const ROSTER_PAGE = 30;
+/** A figure past this is said with what it counts instead of standing alone. */
+const COUNT_CAP = 99;
+
+/** "Show 10 more of 5,962 contentions": the control under a page of cards. */
+function MoreCards({ n, what, onMore }: { n: number; what: string; onMore: () => void }) {
+  return (
+    <button type="button" className="btn ghost sm list-more" onClick={onMore}>
+      {copy.scale.counts.more(n, what)}
+    </button>
+  );
+}
 
 function countsOf(rows: SessionRow[]): Counts {
   const c = { ...ZERO };
@@ -103,6 +124,17 @@ export function Team({
   // onboarding-empty-states: the inbox's empty state offers to turn notifications on.
   const [perm, setPerm] = useState(notifyPermission());
   const key = projects.map((p) => p.projectId).join(",");
+  // What the server counts for the team's projects (rail.ts): the open sessions of a team
+  // with thousands are counted there, and listed here only as far as they are live or recent.
+  const railSummary = useRailSummary(identity.userId).summary;
+  const counted = useMemo(() => {
+    const mine = new Set(projects.map((p) => p.projectId));
+    const rows = (railSummary?.projects ?? []).filter((p) => mine.has(p.projectId));
+    return railSummary
+      ? { open: rows.reduce((n, p) => n + p.open, 0), known: true }
+      : { open: 0, known: false };
+  }, [railSummary, projects]);
+  const large = counted.known && counted.open > TEAM_FULL;
   // No Refresh control (pages polish): the page refetches when it is looked at again and when
   // the fleet changes (the project page's `henosis:fleet` event).
   const [tick, setTick] = useState(0);
@@ -124,9 +156,16 @@ export function Team({
     Promise.all(
       projects.map(async (ref): Promise<ProjectData> => {
         try {
+          // A small team reads every session of its projects, as it always did. A large one
+          // reads the live ones and the latest page of each: the rest are on the project's page.
           const [sessions, state] = await Promise.all([
-            api.sessions(ref.projectId),
-            api.project(ref.projectId),
+            large
+              ? Promise.all([
+                  api.sessionsPage(ref.projectId, { limit: 100, live: true }),
+                  api.sessionsPage(ref.projectId, { limit: TEAM_RECENT }),
+                ]).then(([live, recent]) => mergeRows(recent.rows, live.rows).reverse())
+              : api.sessions(ref.projectId),
+            api.projectLean(ref.projectId),
           ]);
           return { ref, sessions, state, error: null };
         } catch (e) {
@@ -146,7 +185,7 @@ export function Team({
     return () => {
       alive = false;
     };
-  }, [key, identity.userId, tick]);
+  }, [key, identity.userId, tick, large]);
   // The range control drives every number: the usage report is re-read per range.
   const turns = RANGES.find((r) => r.key === range)?.turns ?? null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `tick` forces a refetch
@@ -169,7 +208,12 @@ export function Team({
     },
     { ...ZERO },
   );
-  const openSessions = data.reduce((n, d) => n + d.sessions.filter((s) => s.open).length, 0);
+  const listedOpen = data.reduce((n, d) => n + d.sessions.filter((s) => s.open).length, 0);
+  // The open-sessions figure is the server's count once it is known, never the rows on screen.
+  const openSessions = counted.known ? Math.max(counted.open, listedOpen) : listedOpen;
+  // A large team's page holds the live sessions and a page of the rest: it counts what is
+  // running, waiting or blocked, and leaves "idle" to the open-sessions figure beside it.
+  const lineOf = (c: Counts) => countLine(large ? { ...c, idle: 0 } : c);
   const approvals = data.flatMap((d) =>
     d.sessions
       .map((s) => ({
@@ -202,6 +246,10 @@ export function Team({
   // so the figure beside "Needs you" is always the number of cards listed.
   const cards = approvals.length + plans.length + contentions.length;
   const needs = needsYouOf(glance) ?? cards;
+  // A page of each kind of card, of people and of agents at a time.
+  const approvalWindow = useWindow(approvals.length, CARD_PAGE);
+  const planWindow = useWindow(plans.length, CARD_PAGE);
+  const contentionWindow = useWindow(contentions.length, CARD_PAGE);
 
   // The manager's view: people and agents as one roster, crews, and where the tokens went.
   const people = new Map<
@@ -228,6 +276,8 @@ export function Team({
       .filter((s) => s.open)
       .map((s) => ({ d, s, owner: d.state?.members[s.ownerId]?.name ?? s.ownerId })),
   );
+  const peopleWindow = useWindow(people.size, ROSTER_PAGE);
+  const agentWindow = useWindow(agents.length, ROSTER_PAGE);
   const teamAgents = agents.filter(
     ({ s }) => s.crew || s.people.filter((p) => p.online).length > 1,
   ).length;
@@ -364,7 +414,7 @@ export function Team({
                 <b>{copy.team.openSessions(openSessions)}</b>
                 {copy.team.across}
                 <b>{copy.team.projectsN(projects.length)}</b>
-                {countLine(totals) ? `: ${countLine(totals)}` : ""}.{" "}
+                {lineOf(totals) ? `: ${lineOf(totals)}` : ""}.{" "}
                 <b className="hot">{copy.team.needsN(needs)}</b>
                 {usage && totalTokens > 0 && (
                   <>
@@ -384,7 +434,13 @@ export function Team({
           <div className="row group-head">
             <h2 className="grow">
               {copy.team.needsYou}
-              {cards > 0 && <span className="count-word tnum">{cards}</span>}
+              {cards > 0 && (
+                <span className="count-word tnum">
+                  {cards > COUNT_CAP
+                    ? copy.scale.counts.needs(approvals.length, plans.length, contentions.length)
+                    : cards}
+                </span>
+              )}
             </h2>
             {(approvals.length > 0 || needs > 0) && (
               <a className="small" href={paths.approvals()}>
@@ -396,7 +452,7 @@ export function Team({
             <p className="quiet-line ok-ink">{copy.team.nothingWaiting}</p>
           )}
           <div className="needs">
-            {approvals.map(({ d, s, n }) => (
+            {approvals.slice(0, approvalWindow.shown).map(({ d, s, n }) => (
               <NeedsYouCard
                 key={`a-${s.sessionId}`}
                 kind="approval"
@@ -424,7 +480,14 @@ export function Team({
                 }}
               />
             ))}
-            {plans.map(({ d, s }) => (
+            {approvalWindow.left > 0 && (
+              <MoreCards
+                n={approvalWindow.left}
+                what={copy.scale.counts.approvals}
+                onMore={approvalWindow.more}
+              />
+            )}
+            {plans.slice(0, planWindow.shown).map(({ d, s }) => (
               <NeedsYouCard
                 key={`p-${s.sessionId}`}
                 kind="plan"
@@ -451,7 +514,14 @@ export function Team({
                 }}
               />
             ))}
-            {contentions.map(({ c, d }) => (
+            {planWindow.left > 0 && (
+              <MoreCards
+                n={planWindow.left}
+                what={copy.scale.counts.plans}
+                onMore={planWindow.more}
+              />
+            )}
+            {contentions.slice(0, contentionWindow.shown).map(({ c, d }) => (
               <NeedsYouCard
                 key={`c-${d.ref.projectId}:${c.id}`}
                 kind="contention"
@@ -481,6 +551,13 @@ export function Team({
                 action={{ label: copy.team.resolve, href: paths.fleet(d.ref.projectId) }}
               />
             ))}
+            {contentionWindow.left > 0 && (
+              <MoreCards
+                n={contentionWindow.left}
+                what={copy.scale.lists.contentions}
+                onMore={contentionWindow.more}
+              />
+            )}
           </div>
         </section>
 
@@ -596,7 +673,7 @@ export function Team({
             <span className="small muted">{copy.team.rosterLine(people.size, openSessions)}</span>
           </div>
           <div className="roster">
-            {[...people.values()].map((m) => (
+            {[...people.values()].slice(0, peopleWindow.shown).map((m) => (
               <div className="member" key={m.id}>
                 <span className={`ring${m.online ? " on" : ""}`}>
                   <Avatar id={m.id} name={m.name} />
@@ -610,7 +687,14 @@ export function Team({
                 </span>
               </div>
             ))}
-            {agents.map(({ d, s, owner }) => (
+            {peopleWindow.left > 0 && (
+              <MoreCards
+                n={peopleWindow.left}
+                what={copy.scale.settings.people}
+                onMore={peopleWindow.more}
+              />
+            )}
+            {agents.slice(0, agentWindow.shown).map(({ d, s, owner }) => (
               <a
                 className="member"
                 key={s.sessionId}
@@ -627,6 +711,13 @@ export function Team({
                 <Status status={s.live ?? s.report?.status ?? "idle"} />
               </a>
             ))}
+            {agentWindow.left > 0 && (
+              <MoreCards
+                n={agentWindow.left}
+                what={copy.scale.settings.agents}
+                onMore={agentWindow.more}
+              />
+            )}
           </div>
         </section>
 
@@ -654,7 +745,15 @@ export function Team({
                   <span className="ellipsis">
                     <span className="t">{d.ref.name}</span>
                     <span className="s">
-                      {d.error ? d.error : open === 0 ? copy.team.noOpenSessions : countLine(c)}
+                      {d.error
+                        ? d.error
+                        : open === 0
+                          ? copy.team.noOpenSessions
+                          : lineOf(c) ||
+                            copy.scale.rail.sessionsOf(
+                              railSummary?.projects.find((p) => p.projectId === d.ref.projectId)
+                                ?.open ?? open,
+                            )}
                     </span>
                   </span>
                   <Status

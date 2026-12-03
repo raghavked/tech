@@ -3,6 +3,7 @@ import type { ChatScope, ChatState, Council, CouncilStatus } from "@henosis/chat
 import type {
   AgentProfile,
   AgentProfileInput,
+  ProjectEvent,
   ProjectState,
   SessionSummary,
   SharedAgentInput,
@@ -20,6 +21,7 @@ import type {
   UsageReport,
 } from "@henosis/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { busyRefusal, fetchRead, noteAnswered, noteBusy } from "./busy.js";
 import { copy } from "./copy.js";
 import { authHeaders, getIdentity } from "./identity.js";
 import { apiUrl } from "./shell.js";
@@ -191,6 +193,11 @@ export interface Person {
 export type SessionRow = SessionSummary & {
   live: SessionStatus | null;
   people: Person[];
+  /** Working, waiting on a person, or at rest; absent on an older server. */
+  phase?: "working" | "waiting" | "rested";
+  /** On a row made from the rail's summary: the turn it is on and the approvals it waits on. */
+  turn?: number;
+  pending?: number;
   /** A private session (docs/07): its owner and the people it names read it. */
   private?: boolean;
   /** Private, and the reader is a lead off its list: the row is that it exists and what it spends. */
@@ -208,10 +215,24 @@ export interface MemoryStats {
   now: number;
 }
 
+/** A page of a project's sessions, oldest first (packages/server/src/railApi.ts `SessionPage`). */
+export interface SessionPage {
+  rows: SessionRow[];
+  /** Sessions the person may see here, whatever the page: all of them, the open, the live. */
+  total: number;
+  open: number;
+  live: number;
+  /** `before` for the page of older sessions, or null when this page starts at the first. */
+  prev: number | null;
+}
+
 export interface MemoryFeed {
   orgId: string;
   seq: number;
   entries: EntryRecord[];
+  /** With `limit`: how many entries match in all, and `before` for the page of older ones. */
+  total?: number;
+  prev?: number | null;
   conflicts: MemoryConflict[];
   compactions: {
     scopeKey: string;
@@ -231,6 +252,9 @@ export interface MemoryQuery {
   /** Comma-separated entry statuses. */
   status?: string;
   q?: string;
+  /** A page: at most this many entries, the newest; `before` (an entry's seq) for older ones. */
+  limit?: number;
+  before?: number;
 }
 
 /**
@@ -432,6 +456,7 @@ async function putJson<T>(url: string, body: unknown, token?: string): Promise<T
   if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(apiUrl(url), { method: "PUT", headers, body: JSON.stringify(body) });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; reason?: string };
+  if (res.status === 503) throw await busyWrite(res, data);
   if (!res.ok)
     // `reason` names what kind of refusal it was, where the server says (a key, an address).
     throw Object.assign(new Error(data.error ?? `${res.status} ${res.statusText}`), {
@@ -459,6 +484,7 @@ export async function sendJson<T>(
     throw err instanceof TypeError ? new Error(copy.workspace.unreachable) : err;
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; reason?: string };
+  if (res.status === 503) throw await busyWrite(res, data);
   if (!res.ok)
     // `reason` names what kind of refusal it was, where the server says (a key, an address).
     throw Object.assign(new Error(data.error ?? `${res.status} ${res.statusText}`), {
@@ -486,12 +512,24 @@ export function statusOf(err: unknown): number | null {
   return err instanceof HttpError ? err.status : null;
 }
 
+/**
+ * A write that met a server which is loading or has lost its database: the busy line goes up
+ * (busy.ts) and the write fails with a sentence. It is not sent again, since the server may
+ * still carry it out.
+ */
+async function busyWrite(res: Response, body: unknown): Promise<Error> {
+  await noteBusy(res, body);
+  return new HttpError(503, busyRefusal(body));
+}
+
 export async function getJson<T>(url: string): Promise<T> {
   // `apiUrl` is a no-op in a browser; the desktop shell's bundled client prefixes its server.
   // Identity: the token rides along (the ID token in oidc mode; the server checks `?user=` against it).
-  const res = await fetch(apiUrl(url), {
+  // A server that says it is busy (503) is waited out and asked again (busy.ts `fetchRead`).
+  const res = await fetchRead(apiUrl(url), {
     headers: { accept: "application/json", ...authHeaders() },
   });
+  if (res.status === 503) throw new HttpError(503, copy.scale.busy.gaveUp);
   if (!res.ok) throw new HttpError(res.status, `${res.status} ${res.statusText} for ${url}`);
   return (await res.json()) as T;
 }
@@ -503,7 +541,9 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (res.status === 503) throw await busyWrite(res, data);
   if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText} for ${url}`);
+  noteAnswered();
   return data;
 }
 
@@ -602,8 +642,34 @@ export const api = {
       `/api/invites/${encodeURIComponent(token)}/accept?user=${encodeURIComponent(userId)}&name=${encodeURIComponent(as)}`,
     ),
   project: (id: string) => getJson<ProjectState>(`/api/projects/${encodeURIComponent(id)}`),
+  /** The same state without the text of the briefs: what a view of many projects reads. */
+  projectLean: (id: string) =>
+    getJson<ProjectState>(`/api/projects/${encodeURIComponent(id)}?lean=1`),
   sessions: (id: string) =>
     getJson<SessionRow[]>(`/api/projects/${encodeURIComponent(id)}/sessions`),
+  /**
+   * One page of a project's sessions, oldest first: the newest `limit`, or the ones made
+   * before `before` (a row's `registeredSeq`). `live` keeps only the sessions that are working
+   * or waiting on a person. The answer counts every session, whatever the page.
+   */
+  sessionsPage: (
+    id: string,
+    q: { limit?: number; before?: number | null; live?: boolean } = {},
+  ) => {
+    const p = new URLSearchParams();
+    p.set("limit", String(q.limit ?? 50));
+    if (q.before != null) p.set("before", String(q.before));
+    if (q.live) p.set("phase", "live");
+    return getJson<SessionPage>(`/api/projects/${encodeURIComponent(id)}/sessions?${p}`);
+  },
+  /** The ledger's events before `before`, newest page first; `prev` is the next `before`. */
+  projectEvents: (id: string, before?: number, limit = 200) => {
+    const p = new URLSearchParams({ limit: String(limit) });
+    if (before !== undefined) p.set("before", String(before));
+    return getJson<{ events: ProjectEvent[]; prev: number | null }>(
+      `/api/projects/${encodeURIComponent(id)}/events?${p}`,
+    );
+  },
   /** One session's row with the briefs it was given: a list's rows no longer carry their text. */
   sessionRow: (projectId: string, sessionId: string, userId: string) =>
     getJson<SessionRow>(
@@ -613,7 +679,7 @@ export const api = {
     getJson<{ markdown: string }>(`/api/projects/${encodeURIComponent(id)}/brief`),
   memory: (org: string, q: MemoryQuery = {}) => {
     const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
+    for (const [k, v] of Object.entries(q)) if (v) p.set(k, String(v));
     const qs = p.toString();
     return getJson<MemoryFeed>(`/api/memory/${encodeURIComponent(org)}${qs ? `?${qs}` : ""}`);
   },

@@ -1052,6 +1052,11 @@ export interface AgentRow {
   } | null;
   live: string | null;
   people: { id: string; name: string; role: string; online: boolean; driving: boolean }[];
+  /** A row from the rail's summary (rail.ts) has no report: its phase and turn stand in. */
+  phase?: "working" | "waiting" | "rested" | undefined;
+  turn?: number | undefined;
+  /** On such a row: the approvals the session waits on. */
+  pending?: number | undefined;
 }
 
 /** Solo or team: a session is a team when more than one human is in it or when it is in a crew. */
@@ -1092,7 +1097,14 @@ export function doingOf(row: AgentRow): { lead: string; text: string } {
   if (status === "blocked") return { lead: "blocked on", text: goal };
   if (status === "running") return { lead: "working on", text: goal };
   if (status === "paused") return { lead: "paused on", text: goal };
-  if (!r) return { lead: "waiting for", text: "a goal" };
+  if (!r) {
+    // The rail's summary says where a session stands, not what it said last.
+    if (row.phase === "waiting") return { lead: "waiting on", text: copy.scale.rail.aPerson };
+    if (row.phase === "working") return { lead: "working on", text: goal };
+    if (row.phase === "rested" && (row.turn ?? 0) > 0)
+      return { lead: "at rest", text: copy.scale.rail.afterTurns(row.turn ?? 0) };
+    return { lead: "waiting for", text: "a goal" };
+  }
   return { lead: "last", text: summary || goal };
 }
 

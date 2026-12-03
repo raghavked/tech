@@ -70,8 +70,12 @@ export interface RailProject {
   /** Contentions nobody resolved yet, and claims held right now. */
   contentions: number;
   claims: number;
-  /** The live sessions and the latest few at rest, newest first. */
-  recent: (SessionLine & { private?: true })[];
+  /**
+   * The live sessions and the latest few at rest, newest first. `ownerName` is the owner as
+   * the server knows them (absent when it knows only the id); `pending` counts the approvals
+   * a live session waits on.
+   */
+  recent: (SessionLine & { private?: true; ownerName?: string; pending?: number })[];
 }
 
 export interface RailSummary {
@@ -87,6 +91,8 @@ export interface RailApiSource {
   ref: (projectId: string) => { orgId: string; teamId: string; name: string } | null;
   sight: (userId: string | null, sessionId: string) => Sight;
   isPrivate: (sessionId: string) => boolean;
+  /** A person's name where the server knows one: a rail names owners, it does not list ids. */
+  nameOf?: (userId: string) => string | null;
 }
 
 function rowOf(
@@ -180,7 +186,20 @@ function railOf(src: RailApiSource, userId: string): RailSummary {
       claims: s?.claims ?? 0,
       recent: (s?.recent ?? [])
         .filter((l) => reads(l.sessionId))
-        .map((l) => (src.isPrivate(l.sessionId) ? { ...l, private: true as const } : l)),
+        .map((l) => {
+          // A live session's card already names its owner and holds what it waits on.
+          const card = s?.cards[l.sessionId];
+          const ownerName = card?.ownerName ?? src.nameOf?.(l.ownerId) ?? null;
+          const pending = card
+            ? Object.values(card.state.approvals).filter((a) => a.status === "pending").length
+            : 0;
+          return {
+            ...l,
+            ...(ownerName ? { ownerName } : {}),
+            ...(pending > 0 ? { pending } : {}),
+            ...(src.isPrivate(l.sessionId) ? { private: true as const } : {}),
+          };
+        }),
     };
     projects.push(row);
     totals.sessions += row.sessions;

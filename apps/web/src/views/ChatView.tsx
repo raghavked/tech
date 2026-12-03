@@ -42,6 +42,9 @@ import {
 
 export type { NewGroupInput } from "../chat/NewGroupSheet.js";
 
+/** How often the chat page reads the organisation's directory while it is on screen. */
+const DIRECTORY_EVERY_MS = 60_000;
+
 export function ChatView({
   orgId,
   groupId,
@@ -80,8 +83,19 @@ export function ChatView({
   // The pickers' source: who is in the organisation and which agents are live; looked at now and then.
   const directory = useFetch(() => api.chatDirectory(orgId), orgId);
   useEffect(() => {
-    const every = setInterval(directory.reload, 5_000);
-    return () => clearInterval(every);
+    // The directory is the whole organisation: read on a slow beat while the tab is on screen,
+    // when it wakes, and when the fleet changes; never every few seconds.
+    const again = () => {
+      if (document.visibilityState !== "hidden") directory.reload();
+    };
+    const every = setInterval(again, DIRECTORY_EVERY_MS);
+    document.addEventListener("visibilitychange", again);
+    addEventListener("henosis:fleet", again);
+    return () => {
+      clearInterval(every);
+      document.removeEventListener("visibilitychange", again);
+      removeEventListener("henosis:fleet", again);
+    };
   }, [directory.reload]);
   const live = useMemo(() => liveOf(directory.data), [directory.data]);
   const [members, setMembers] = useState(false);

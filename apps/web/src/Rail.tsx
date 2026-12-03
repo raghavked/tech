@@ -1,7 +1,8 @@
 /**
  * The rail: the team's roster, drawn once and used by every page (design/henosis SCREENS.md §1,
  * SYSTEM.md §6). Order: brand · New session on the one gradient · Search (⌘K) · Inbox and
- * Approvals with counts · AGENTS by project, crews first, every card titled by its session ·
+ * Approvals with counts · AGENTS by team and project, the reader's own and the live sessions
+ * first, every other project behind a count with a filter (rail.ts: one request for all of it) ·
  * the project section (Overview, Groups, Memory) · Chats with unread · the me row last.
  * Below 1180 px it folds to 72 px of icons and avatars with a hover card beside the stream
  * (breakpoints.ts, with 40 px of hysteresis so a resize never flaps it); on a phone it is the
@@ -23,17 +24,30 @@ import {
 } from "react";
 import type { ShellContext } from "./App.js";
 import { api, type Me, type SessionRow } from "./api.js";
-import { pendingOf } from "./approvalsQueue.js";
 import { BENCH_ICON, benchPaths } from "./benchmarks.js";
 import { useFrame } from "./breakpoints.js";
 import { useChatUnread } from "./chat.js";
 import { copy } from "./copy.js";
 import { railCard } from "./council.js";
+import { useGlance } from "./glance.js";
 import type { Identity } from "./identity.js";
 import { useInbox } from "./inbox.js";
 import { notifyPermission, requestNotifications } from "./notify.js";
 import { hotkeyLabel, openPalette, publishSidebarSessions } from "./palette.js";
 import { singleKeysOn } from "./prefs.js";
+import {
+  filterFolded,
+  RAIL_FOLD_PAGE,
+  type RailLine,
+  type RailProject,
+  railCounts,
+  railView,
+  refreshRail,
+  refreshRailSoon,
+  rowOfLine,
+  useOpenSession,
+  useRailSummary,
+} from "./rail.js";
 import { recentsFor, useRecents } from "./recents.js";
 import { navigate, paths, type Route } from "./router.js";
 import { MemoryResults, matchSession, needleOf, searchKeys, useMemorySearch } from "./search.js";
@@ -157,10 +171,13 @@ export const Rail = memo(function Rail({
   );
   const inbox = useInbox(identity?.userId ?? null);
   const projects = me?.projects ?? [];
-  const { rows: sessions, failed: sessionsFailed } = useProjectSessions(
-    projects.map((p) => p.projectId),
-    route,
-  );
+  // One request for every project (rail.ts), the session on screen from its own page, and the
+  // one needs-you figure from the glance: nothing here asks a project for its list.
+  const railSnap = useRailSummary(identity?.userId ?? null);
+  const summary = railSnap.summary;
+  const sessionsFailed = railSnap.failed;
+  const onScreen = useOpenSession();
+  const glance = useGlance(identity?.userId ?? null);
   const needle = needleOf(q);
   const hit = (...xs: (string | undefined)[]) =>
     !needle || xs.some((x) => x?.toLowerCase().includes(needle));
@@ -168,10 +185,54 @@ export const Rail = memo(function Rail({
   const searchInput = useRef<HTMLInputElement>(null);
   const listsRef = useRef<HTMLDivElement>(null);
   const memoryHits = useMemorySearch(me, needle);
-  const matchRow = (s: SessionRow) =>
-    s.open && matchSession(s, needle, me?.user?.id === s.ownerId ? me.user.name : undefined);
   const activeSession = route.name === "session" ? route.sessionId : null;
   const activeProject = route.name === "fleet" ? route.projectId : null;
+  const hereProject = route.name === "fleet" || route.name === "session" ? route.projectId : null;
+  const meId = identity?.userId ?? null;
+  const myName = me?.user?.name;
+  const view = useMemo(
+    () =>
+      railView(summary, me?.projects ?? [], {
+        me: meId,
+        activeProject: hereProject,
+        activeSession,
+        needle,
+        match: (l) => matchSession(rowOfLine(l), needle, l.ownerId === meId ? myName : l.ownerName),
+      }),
+    [summary, me, meId, myName, hereProject, activeSession, needle],
+  );
+  // The palette lists the same sessions (palette.tsx), as rows.
+  useEffect(() => {
+    if (!summary) return;
+    publishSidebarSessions(
+      Object.fromEntries(
+        summary.projects.map((p) => [p.projectId, p.recent.filter((l) => l.open).map(rowOfLine)]),
+      ),
+    );
+  }, [summary]);
+  // A session opened a moment ago is not in the last summary yet (it registers just after its
+  // page opens): read again shortly, and a few more times while it is still not listed.
+  const known = useMemo(
+    () => new Set((summary?.projects ?? []).flatMap((p) => p.recent.map((l) => l.sessionId))),
+    [summary],
+  );
+  const unlisted = activeSession !== null && summary !== null && !known.has(activeSession);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session on screen starts the count again
+  useEffect(() => {
+    if (!unlisted) return;
+    refreshRailSoon(1_500);
+    let tries = 0;
+    const every = setInterval(() => {
+      tries += 1;
+      if (tries > UNLISTED_TRIES) clearInterval(every);
+      else refreshRail();
+    }, 3_000);
+    return () => clearInterval(every);
+  }, [unlisted, activeSession]);
+  // The folded projects: closed until asked for, a page of them at a time, with a filter.
+  const [foldOpen, setFoldOpen] = useState(false);
+  const [foldQ, setFoldQ] = useState("");
+  const [foldShown, setFoldShown] = useState(RAIL_FOLD_PAGE);
   const activeTeam = route.name === "management" ? route.teamId : null;
   const activeMemory = route.name === "memory" ? route.orgId : null;
   const activeSkills = route.name === "skills" ? (route.orgId ?? projects[0]?.orgId ?? null) : null;
@@ -224,16 +285,26 @@ export const Rail = memo(function Rail({
     identity?.userId ?? null,
   );
   const firstOrg = orgs[0]?.[0] ?? "default";
-  const allRows = Object.values(sessions).flat();
-  const listed = new Set(allRows.filter((r) => r.open).map((r) => r.sessionId));
+  // The row a card is drawn from: the session on screen as its own page knows it, else the line.
+  const rowFor = (projectId: string, l: RailLine): SessionRow =>
+    onScreen && onScreen.projectId === projectId && onScreen.row.sessionId === l.sessionId
+      ? onScreen.row
+      : rowOfLine(l);
+  const listed = new Set(
+    view.teams.flatMap((t) => t.blocks.flatMap((b) => b.cards.map((l) => l.sessionId))),
+  );
   const recentsShown = recents.filter((r) => !listed.has(r.sessionId) && hit(r.title, r.sessionId));
   const nothingMatches =
     Boolean(needle) &&
     recentsShown.length === 0 &&
-    !projects.some((p) => hit(p.name, p.projectId)) &&
-    !allRows.some(matchRow);
-  // hook: approvals-queue — approvals waiting across every listed project
-  const waiting = allRows.reduce((n, r) => n + pendingOf(r), 0);
+    view.teams.length === 0 &&
+    view.folded.length === 0;
+  // One definition each (rail.ts `railCounts`, glance.ts): sessions with a turn under way, and
+  // what waits on the reader. The Approvals row carries the approvals the reader can still
+  // vote on, the figure the Approvals page opens with.
+  const counts = railCounts(summary);
+  const needsYou = glance.report?.needsYou ?? 0;
+  const waiting = glance.report?.approvals ?? 0;
   const newHref = unplaced ? paths.home() : paths.fleet(firstProject) + (identity ? "?new=1" : "");
   const [collapsed, toggleCollapsed] = useRailCollapsed();
   useRailKeys(newHref);
@@ -259,8 +330,9 @@ export const Rail = memo(function Rail({
   }, [phone, open, onClose]);
   const nameOf = (s: SessionRow) => (id: string) =>
     me?.user?.id === id ? copy.roles.you : (nameOfMember(s, id) ?? id);
-  // the me row: what I am driving, and my role on the project I am in
-  const mine = identity ? allRows.find((r) => r.open && isDriving(r, identity.userId)) : null;
+  // the me row: what I am driving (the session on screen says), and my role on its project
+  const hereRows = onScreen ? [onScreen.row] : [];
+  const mine = identity ? hereRows.find((r) => r.open && isDriving(r, identity.userId)) : null;
   // The workspace the page is in, else the person's first: its name and their standing in it.
   const hereOrg =
     orgOfRoute(route, projects) ?? (orgs[0] ? { id: orgs[0][0], name: orgs[0][1] } : null);
@@ -270,61 +342,159 @@ export const Rail = memo(function Rail({
   const role = !identity
     ? null
     : shared
-      ? (roleOf(allRows, identity.userId) ?? workspaceRole)
+      ? (roleOf(hereRows, identity.userId) ?? workspaceRole)
       : workspaceRole;
   const teamName = teams[0]?.name ?? null;
   const whereName = shared ? (teamName ?? projects[0]?.name ?? null) : (hereOrg?.name ?? null);
   let cardIndex = 0;
   let lastOrg: string | null = null;
-  const projectBlocks = teams.flatMap((t) =>
-    t.projects.flatMap((p) => {
-      const rows = (sessions[p.projectId] ?? []).filter(matchRow);
-      if (!hit(p.name, p.projectId) && rows.length === 0) return [];
-      const groups = groupByCrew(rows);
-      const crewCount = groups.filter(([c]) => c !== null).length;
-      const soloCount = groups.find(([c]) => c === null)?.[1].length ?? 0;
-      const heading = manyOrgs && lastOrg !== p.orgId;
-      lastOrg = p.orgId;
-      return [
-        heading ? (
-          <div key={`o:${p.orgId}`} className="section rail-section workspace-name">
-            {p.orgName}
+  // More than one team in sight: each team's projects sit under its name.
+  const manyTeams = teams.length > 1;
+  const projectRow = (p: RailProject, hint: string) => (
+    <a
+      className={`item project${activeProject === p.projectId ? " active" : ""}`}
+      href={paths.fleet(p.projectId)}
+      aria-current={activeProject === p.projectId ? "page" : undefined}
+    >
+      <Icon d={ICONS.project} size={15} />
+      <span className="lbl serif">{p.name}</span>
+      <span className="hint">{hint}</span>
+    </a>
+  );
+  const projectBlocks = view.teams.flatMap((t) => {
+    const heading = manyOrgs && lastOrg !== t.orgId;
+    lastOrg = t.orgId;
+    return [
+      heading ? (
+        <div key={`o:${t.orgId}`} className="section rail-section workspace-name">
+          {t.orgName}
+        </div>
+      ) : null,
+      manyTeams ? (
+        <a key={`t:${t.id}`} className="rail-team" href={paths.management(t.id)}>
+          {t.name}
+        </a>
+      ) : null,
+      ...t.blocks.map(({ project: p, cards, more }) => {
+        const rows = cards.map((l) => rowFor(p.projectId, l));
+        const groups = groupByCrew(rows);
+        const crewCount = groups.filter(([c]) => c !== null).length;
+        const soloCount = groups.find(([c]) => c === null)?.[1].length ?? 0;
+        // What the row says of its project: the cards under it while they are all of it,
+        // else how many of its sessions are live, or how many it has when none is drawn.
+        const hint =
+          rows.length === 0
+            ? p.open > 0
+              ? copy.scale.rail.sessionsOf(p.open)
+              : ""
+            : more > 0
+              ? p.live > 0
+                ? copy.scale.rail.liveOf(p.live)
+                : ""
+              : copy.shell.crewsAndSolos(crewCount, soloCount);
+        return (
+          <div key={p.projectId} className="project-block pane roster">
+            {projectRow(p, hint)}
+            {groups.map(([crew, members]) => (
+              <div key={crew ?? "_solo"} className={crew ? "crew-block" : "solo-block"}>
+                {crew && <CrewHeader name={crew} people={peopleOf(members, identity?.userId)} />}
+                {members.map((s) => (
+                  <AgentCard
+                    key={s.sessionId}
+                    row={s}
+                    href={paths.session(p.projectId, s.sessionId)}
+                    active={activeSession === s.sessionId}
+                    index={cardIndex++}
+                    nameOf={nameOf(s)}
+                  />
+                ))}
+              </div>
+            ))}
+            {more > 0 && rows.length > 0 && (
+              <a className="rail-more" href={paths.fleet(p.projectId)}>
+                {copy.scale.rail.moreSessions(more)}
+              </a>
+            )}
           </div>
-        ) : null,
-        <div key={p.projectId} className="project-block pane roster">
-          <a
-            className={`item project${activeProject === p.projectId ? " active" : ""}`}
-            href={paths.fleet(p.projectId)}
-          >
-            <Icon d={ICONS.project} size={15} />
-            <span className="lbl serif">{p.name}</span>
-            <span className="hint">
-              {rows.length ? copy.shell.crewsAndSolos(crewCount, soloCount) : ""}
-            </span>
-          </a>
-          {groups.map(([crew, members]) => (
-            <div key={crew ?? "_solo"} className={crew ? "crew-block" : "solo-block"}>
-              {crew && <CrewHeader name={crew} people={peopleOf(members, identity?.userId)} />}
-              {members.map((s) => (
-                <AgentCard
-                  key={s.sessionId}
-                  row={s}
-                  href={paths.session(p.projectId, s.sessionId)}
-                  active={activeSession === s.sessionId}
-                  index={cardIndex++}
-                  nameOf={nameOf(s)}
-                />
-              ))}
-            </div>
-          ))}
-        </div>,
-      ];
-    }),
+        );
+      }),
+    ];
+  });
+  // Every other project: behind a count, a page of names at a time, with a filter. A search in
+  // the rail's own field lists its matches here without the fold.
+  const foldMatches = needle ? view.folded : filterFolded(view.folded, foldQ);
+  const foldPage = foldMatches.slice(0, foldShown);
+  const teamNameOf = (p: RailProject) =>
+    projects.find((r) => r.projectId === p.projectId)?.teamName ?? p.teamId;
+  let lastFoldTeam: string | null = null;
+  const foldList = (foldOpen || Boolean(needle)) && (
+    <div className="rail-fold-list" id="rail-fold-list">
+      {!needle && (
+        <label className="rail-filter">
+          <Icon d={ICONS.search} size={13} />
+          <input
+            type="search"
+            value={foldQ}
+            placeholder={copy.scale.rail.filter}
+            aria-label={copy.scale.rail.filter}
+            onChange={(e) => {
+              setFoldQ(e.target.value);
+              setFoldShown(RAIL_FOLD_PAGE);
+            }}
+          />
+        </label>
+      )}
+      {foldPage.flatMap((p) => {
+        const head = manyTeams && lastFoldTeam !== p.teamId;
+        lastFoldTeam = p.teamId;
+        return [
+          head ? (
+            <a key={`ft:${p.teamId}`} className="rail-team" href={paths.management(p.teamId)}>
+              {teamNameOf(p)}
+            </a>
+          ) : null,
+          <div key={p.projectId} className="rail-fold-row">
+            {projectRow(p, p.open > 0 ? copy.scale.rail.sessionsOf(p.open) : "")}
+          </div>,
+        ];
+      })}
+      {foldMatches.length === 0 && <p className="item faint">{copy.scale.rail.noProject}</p>}
+      {foldMatches.length > foldPage.length && (
+        <button
+          type="button"
+          className="rail-more"
+          onClick={() => setFoldShown((n) => n + RAIL_FOLD_PAGE)}
+        >
+          {copy.scale.rail.showMore(
+            Math.min(RAIL_FOLD_PAGE, foldMatches.length - foldPage.length),
+            foldMatches.length - foldPage.length,
+          )}
+        </button>
+      )}
+    </div>
+  );
+  const foldBlock = view.folded.length > 0 && (
+    <div className="rail-fold">
+      {!needle && (
+        <button
+          type="button"
+          className="item rail-fold-toggle"
+          aria-expanded={foldOpen}
+          aria-controls="rail-fold-list"
+          onClick={() => setFoldOpen((v) => !v)}
+        >
+          <Icon d={ICONS.project} size={15} />
+          <span className="lbl">{copy.scale.rail.moreProjects(view.folded.length)}</span>
+          <span className="hint">{foldOpen ? copy.scale.rail.hide : copy.scale.rail.show}</span>
+        </button>
+      )}
+      {foldList}
+    </div>
   );
   // the collapsed rail: one avatar per agent, in the same order
-  const agentSquares = teams.flatMap((t) =>
-    t.projects.flatMap((p) => {
-      const rows = (sessions[p.projectId] ?? []).filter((r) => r.open);
+  const agentSquares = view.teams.flatMap((t) =>
+    t.blocks.flatMap(({ project: p, cards }) => {
+      const rows = cards.map((l) => rowFor(p.projectId, l));
       if (rows.length === 0) return [];
       return [
         <a
@@ -469,7 +639,7 @@ export const Rail = memo(function Rail({
           {identity && teams.length > 0 && (
             <div className="section rail-section">
               {copy.shell.agents}
-              <span className="n">{listed.size ? copy.shell.live(listed.size) : ""}</span>
+              <span className="n">{copy.scale.rail.counts(counts.working, needsYou)}</span>
             </div>
           )}
           {collapsed ? (
@@ -477,7 +647,8 @@ export const Rail = memo(function Rail({
           ) : (
             <>
               {projectBlocks}
-              {identity && teams.length > 0 && listed.size === 0 && !needle && (
+              {foldBlock}
+              {identity && teams.length > 0 && view.shown === 0 && !needle && (
                 // A list that could not be read is not an empty list: say which this is.
                 <p className="rail-empty" role={sessionsFailed ? "alert" : undefined}>
                   <span className={`dot ${sessionsFailed ? "blocked" : "idle"}`} />
@@ -496,6 +667,8 @@ export const Rail = memo(function Rail({
             </RailItem>
           )}
           {identity &&
+            // Past a handful of teams each team's name in the list above is its overview's link.
+            teams.length <= MAX_TEAM_SECTIONS &&
             teams.map((t) => (
               <div key={t.id} className="project-section">
                 <div className="section rail-section">
@@ -666,6 +839,12 @@ export const Rail = memo(function Rail({
   );
 });
 
+/** How many more times the rail reads for a session on screen that the summary does not list yet. */
+const UNLISTED_TRIES = 5;
+
+/** Up to this many teams each get a section with their Overview; more would be a screen of links. */
+const MAX_TEAM_SECTIONS = 6;
+
 /** One row, four states: rest, hover, active (the wash with the inset hairline), focus. */
 function RailItem({
   href,
@@ -759,7 +938,7 @@ export function AgentCard({
   const spent = budget > 0 ? tokens / budget : null;
   const tone = spent === null ? "" : spent > 1 ? " over" : spent >= 0.8 ? " warn" : "";
   // the same rule as approvalsQueue's pendingOf, on the looser AgentRow shape
-  const reported = row.report?.pendingApprovals ?? 0;
+  const reported = row.report?.pendingApprovals ?? row.pending ?? 0;
   const pending = !row.open
     ? 0
     : row.live === "awaiting_approval"
@@ -1246,52 +1425,4 @@ function roleOf(rows: SessionRow[], userId: string): string | null {
     if (p?.role) return p.role;
   }
   return null;
-}
-
-/** Open sessions per project for the rail; refetched whenever the route changes. */
-function useProjectSessions(
-  ids: string[],
-  route: Route,
-): { rows: Record<string, SessionRow[]>; failed: boolean } {
-  const [out, setOut] = useState<Record<string, SessionRow[]>>({});
-  // A list the server would not give is not an empty list: the rail says which it shows.
-  const [failed, setFailed] = useState(false);
-  const last = useRef<Record<string, SessionRow[]>>({});
-  const key = `${ids.join(",")}|${JSON.stringify(route)}`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` names the projects and the route
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      Promise.all(
-        ids.map((id) =>
-          api
-            .sessions(id)
-            // A private session a lead only knows to exist opens for nobody here: not a place to go.
-            .then((rows) => [id, rows.filter((r) => !r.hidden), true] as const)
-            // One read that failed keeps what the last one listed for that project.
-            .catch(() => [id, last.current[id] ?? [], false] as const),
-        ),
-      ).then((answers) => {
-        if (!alive) return;
-        const rows = Object.fromEntries(answers.map(([id, list]) => [id, list] as const));
-        last.current = rows;
-        setOut(rows);
-        setFailed(answers.some(([, , ok]) => !ok));
-        publishSidebarSessions(rows); // hook point (command-palette)
-      });
-    load();
-    // A session registers a moment after its page opens; look again shortly, then now and then.
-    const soon = setTimeout(load, 1500);
-    const every = setInterval(load, 8_000);
-    addEventListener("focus", load);
-    addEventListener("henosis:fleet", load);
-    return () => {
-      alive = false;
-      clearTimeout(soon);
-      clearInterval(every);
-      removeEventListener("focus", load);
-      removeEventListener("henosis:fleet", load);
-    };
-  }, [key]);
-  return { rows: out, failed };
 }

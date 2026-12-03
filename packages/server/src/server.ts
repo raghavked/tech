@@ -3181,6 +3181,7 @@ export class HenosisServer {
             ref: (id) => this.orgs.project(id),
             sight: (userId, sessionId) => this.sight(userId, sessionId),
             isPrivate: (sessionId) => this.privacy.isPrivate(sessionId),
+            nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? null,
           },
           json,
         )

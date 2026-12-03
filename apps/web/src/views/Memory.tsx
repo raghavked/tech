@@ -14,16 +14,11 @@
 import type { MemoryRead } from "@henosis/memory";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Shell, type ShellContext } from "../App.js";
-import {
-  api,
-  type CuratorReport,
-  type EntryRecord,
-  type Me,
-  type MemoryConflict,
-  useFetch,
-} from "../api.js";
+import { api, type CuratorReport, type EntryRecord, type Me, type MemoryConflict } from "../api.js";
 import { copy } from "../copy.js";
 import { EmptyState } from "../empty.js";
+import { useMemoryFeed } from "../memoryFeed.js";
+import { useWindow } from "../paged.js";
 import { keyIsOff } from "../prefs.js";
 import { navigate, paths } from "../router.js";
 import { controlTakesKey, isTyping } from "../shortcuts.js";
@@ -31,6 +26,8 @@ import { Avatar, ICONS, Icon, shortSha, toast } from "../ui.js";
 
 type Level = "org" | "team" | "project";
 
+/** Rows of the memory list drawn before "show older". */
+const MEMORY_ROWS = 50;
 const HOUR = 3600_000;
 const STILL_READ = 7 * 24 * HOUR;
 
@@ -136,8 +133,10 @@ export function Memory({
   const refs = useMemo(() => (me?.projects ?? []).filter((p) => p.orgId === orgId), [me, orgId]);
   const orgName = refs[0]?.orgName ?? orgId;
   const level: Level = project ? "project" : team ? "team" : "org";
-  const feed = useFetch(() => api.memory(orgId), orgId);
   const [q, setQ] = useState("");
+  // The feed by page (memoryFeed.ts): a small workspace's memory whole, as before; a large
+  // one's as a window, with the scope and the search answered by the server.
+  const feed = useMemoryFeed(orgId, { team: project ? null : team, project }, q);
   const [history, setHistory] = useState(false);
   const userId = ctx.identity?.userId ?? me?.user?.id ?? null;
   const searchRef = useRef<HTMLInputElement>(null);
@@ -203,22 +202,34 @@ export function Memory({
     .filter(matches)
     .sort((a, b) => b.seq - a.seq);
   const activeRows = all.filter(isShown).filter((e) => e.status === "active");
-  const counts = {
-    org: everything.filter(isShown).filter((e) => e.status === "active").length,
-    team: everything
-      .filter(isShown)
-      .filter(
-        (e) =>
-          e.status === "active" &&
-          inScope(e, "team", team ?? teamOfProject(project ?? "") ?? teams[0]?.[0] ?? null, null),
-      ).length,
-    project: everything
-      .filter(isShown)
-      .filter(
-        (e) =>
-          e.status === "active" && inScope(e, "project", null, project ?? projects[0]?.[0] ?? null),
-      ).length,
-  };
+  // In a window the figure of the scope on screen is the server's; the other scopes are not
+  // counted from a page that does not hold them.
+  const windowed = feed.windowed;
+  const counted = feed.data?.stats.entries ?? 0;
+  const counts: Record<Level, number | null> = windowed
+    ? { org: null, team: null, project: null, [level]: counted }
+    : {
+        org: everything.filter(isShown).filter((e) => e.status === "active").length,
+        team: everything
+          .filter(isShown)
+          .filter(
+            (e) =>
+              e.status === "active" &&
+              inScope(
+                e,
+                "team",
+                team ?? teamOfProject(project ?? "") ?? teams[0]?.[0] ?? null,
+                null,
+              ),
+          ).length,
+        project: everything
+          .filter(isShown)
+          .filter(
+            (e) =>
+              e.status === "active" &&
+              inScope(e, "project", null, project ?? projects[0]?.[0] ?? null),
+          ).length,
+      };
 
   const scopeWord = (e: EntryRecord): string => {
     const s = e.scope;
@@ -249,6 +260,16 @@ export function Memory({
       if (still && e.status === "active" && isShown(e) && (oldest === null || e.seq < oldest.seq))
         oldest = { key: e.key, seq: e.seq };
     }
+    // A window holds a page: the figures of the whole scope are the server's.
+    const server = windowed ? feed.data?.stats : undefined;
+    if (server)
+      return {
+        entries: server.entries,
+        open: server.openConflicts,
+        retracted: server.retracted,
+        readInLastHour: server.readInLastHour,
+        oldest: server.oldestStillRead,
+      };
     return {
       entries: activeRows.length,
       open: openConflicts.length,
@@ -257,6 +278,8 @@ export function Memory({
       oldest,
     };
   })();
+  // A page of rows at a time on screen, whatever is held.
+  const rowWindow = useWindow(rows.length, MEMORY_ROWS, `${level}:${team}:${project}:${needle}`);
   const authors = (() => {
     const m = new Map<string, { name: string; agent: boolean; n: number; id: string }>();
     let agents = 0;
@@ -413,7 +436,8 @@ export function Memory({
                 disabled={(l === "team" && !teams.length) || (l === "project" && !projects.length)}
                 onClick={() => go(l)}
               >
-                {copy.memory.scopes[l]} <span className="tnum n">{counts[l]}</span>
+                {copy.memory.scopes[l]}{" "}
+                <span className="tnum n">{counts[l]?.toLocaleString("en-US") ?? ""}</span>
               </button>
             ))}
           </fieldset>
@@ -505,7 +529,9 @@ export function Memory({
               <div className="row group-head">
                 <h2>
                   {copy.memory.entries}
-                  <span className="count-word tnum">{rows.length}</span>
+                  <span className="count-word tnum">
+                    {(windowed ? feed.total : rows.length).toLocaleString("en-US")}
+                  </span>
                 </h2>
                 <span className="small muted">{copy.memory.entriesLine}</span>
               </div>
@@ -523,7 +549,7 @@ export function Memory({
                 />
               )}
               <div className="list quiet memlist-rows">
-                {rows.map((e) => {
+                {rows.slice(0, rowWindow.shown).map((e) => {
                   const r = retractionOf.get(e.id);
                   const who = authorOf(e);
                   const stale =
@@ -550,6 +576,31 @@ export function Memory({
                   );
                 })}
               </div>
+              {(rowWindow.left > 0 || feed.left > 0) && (
+                <div className="list-older">
+                  <span className="small muted tnum">
+                    {copy.scale.lists.shownOf(
+                      rowWindow.shown,
+                      windowed ? Math.max(feed.total, rows.length) : rows.length,
+                      copy.scale.lists.entries,
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={feed.loadingOlder}
+                    onClick={() => {
+                      // What is held first; then the page before it, from the server.
+                      if (rowWindow.left === 0) feed.older();
+                      rowWindow.more();
+                    }}
+                  >
+                    {feed.loadingOlder
+                      ? copy.scale.lists.loadingOlder
+                      : copy.scale.lists.olderPlain}
+                  </button>
+                </div>
+              )}
             </section>
 
             <CuratorList orgId={orgId} onRan={feed.reload} />
@@ -615,7 +666,7 @@ export function Memory({
               <ul className="scopetree">
                 <li className={level === "org" ? "on" : ""}>
                   <a href={paths.memory(orgId)}>{orgName}</a>
-                  <span className="tnum c">{counts.org}</span>
+                  <span className="tnum c">{counts.org?.toLocaleString("en-US") ?? ""}</span>
                 </li>
                 {teams.map(([tid, tname]) => {
                   const tOpen = (feed.data?.conflicts ?? []).filter(
@@ -632,25 +683,33 @@ export function Memory({
                     >
                       <a href={paths.memory(orgId, { team: tid })}>{tname}</a>
                       {tOpen > 0 && <span className="open-word">{copy.memory.openN(tOpen)}</span>}
-                      <span className="tnum c">{n}</span>
+                      {/* a window holds a page: no figure is made up for a scope it does not hold */}
+                      {!windowed && <span className="tnum c">{n}</span>}
                       <ul>
                         {projects
                           .filter(([pid]) => teamOfProject(pid) === tid)
+                          // In a large workspace only the team on screen lists its projects.
+                          .filter(
+                            () =>
+                              !windowed || tid === (team ?? teamOfProject(project ?? "") ?? null),
+                          )
                           .map(([pid, pname]) => (
                             <li
                               key={pid}
                               className={level === "project" && project === pid ? "on" : ""}
                             >
                               <a href={paths.memory(orgId, { team: tid, project: pid })}>{pname}</a>
-                              <span className="tnum c">
-                                {
-                                  everything
-                                    .filter(isShown)
-                                    .filter(
-                                      (e) => e.status === "active" && e.scope.projectId === pid,
-                                    ).length
-                                }
-                              </span>
+                              {!windowed && (
+                                <span className="tnum c">
+                                  {
+                                    everything
+                                      .filter(isShown)
+                                      .filter(
+                                        (e) => e.status === "active" && e.scope.projectId === pid,
+                                      ).length
+                                  }
+                                </span>
+                              )}
                             </li>
                           ))}
                       </ul>

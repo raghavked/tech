@@ -58,6 +58,26 @@ const EMPTY: ClientSnapshot = {
   queued: [],
 };
 
+/** The list a `presence` message would carry now, from the last one and a change to it. */
+export function applyPresenceDelta(
+  entries: readonly PresenceEntry[],
+  delta: { upsert: readonly PresenceEntry[]; remove: readonly string[] },
+): PresenceEntry[] {
+  const gone = new Set(delta.remove);
+  const next = new Map(delta.upsert.map((e) => [e.actor.id, e]));
+  const out: PresenceEntry[] = [];
+  for (const e of entries) {
+    if (gone.has(e.actor.id)) continue;
+    const changed = next.get(e.actor.id);
+    out.push(changed ?? e);
+    next.delete(e.actor.id);
+  }
+  for (const e of next.values()) if (!gone.has(e.actor.id)) out.push(e);
+  // The server's list is in the order of the ids; a change keeps it so.
+  out.sort((a, b) => a.actor.id.localeCompare(b.actor.id));
+  return out;
+}
+
 export class HenosisClient {
   private ws: WebSocket | null = null;
   snapshot: ClientSnapshot = EMPTY;
@@ -114,6 +134,9 @@ export class HenosisClient {
       title: opts.title,
       ...(token ? { token } : {}),
       ...(resume ? { sinceSeq: resume.sinceSeq } : {}),
+      // Who is here arrives once, then only as changes: a session with hundreds watching
+      // does not resend the whole list for every arrival.
+      presence: "delta",
     };
     return join;
   }
@@ -174,6 +197,9 @@ export class HenosisClient {
         }
         case "presence":
           this.emit({ presence: msg.entries });
+          break;
+        case "presence.delta":
+          this.emit({ presence: applyPresenceDelta(this.snapshot.presence, msg) });
           break;
         case "brief":
           this.emit({ brief: msg.markdown });

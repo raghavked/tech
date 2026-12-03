@@ -23,6 +23,7 @@ import "./styles/governance.css";
 import "./styles/network.css";
 import "./styles/org.css";
 import "./styles/providers.css";
+import "./styles/scale.css";
 import "./styles/skills.css";
 import "./styles/benchmarks.css";
 import "./styles/spend-ring.css";

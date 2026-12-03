@@ -22,6 +22,7 @@ import { copy } from "../copy.js";
 import type { Identity } from "../identity.js";
 import { toast } from "../ui.js";
 import { useWorkspaces } from "../workspaces.js";
+import { ListFilter, ListPager, useListPage } from "./ListTools.js";
 
 type Provider = AgentRow["provider"];
 
@@ -43,6 +44,9 @@ const BUDGET = /^[1-9][0-9]*$/;
 
 let nextKey = 0;
 const freshKey = () => `draft-${++nextKey}`;
+
+/** Team agents drawn per page: each is a form of its own, so a page is short. */
+const AGENT_PAGE = 5;
 
 function draftOf(p: AgentRow): Draft {
   return {
@@ -487,6 +491,13 @@ export function TeamAgents({ identity, me }: { identity: Identity; me: Me | null
     if (!dirty && shared.data) setDrafts(shared.data.agents.map(draftOf));
   }, [savedKey, orgId]);
 
+  // A page of agents at a time, with a filter by name or id; a new one opens the last page.
+  const paged = useListPage(
+    (drafts ?? []).map((d, i) => ({ d, i })),
+    ({ d }) => [d.name, d.id],
+    AGENT_PAGE,
+  );
+
   if (!info.data || leads.length === 0 || !orgId) {
     if (info.data && leads.length === 0)
       return (
@@ -573,7 +584,8 @@ export function TeamAgents({ identity, me }: { identity: Identity; me: Me | null
       {shared.error && <p className="small danger">{shared.error}</p>}
       {!shared.data && !shared.error && <p className="muted">{copy.agents.loading}</p>}
       {drafts && drafts.length === 0 && <p className="muted">{copy.agents.none}</p>}
-      {drafts?.map((d, i) => (
+      <ListFilter list={paged} what={copy.scale.settings.agents} />
+      {paged.rows.map(({ d, i }) => (
         <article className="agentcard" key={d.key}>
           <p className="row">
             <span className="serif grow">
@@ -601,10 +613,20 @@ export function TeamAgents({ identity, me }: { identity: Identity; me: Me | null
           {problems[i] && <p className="small danger">{problems[i]}</p>}
         </article>
       ))}
+      <ListPager list={paged} what={copy.scale.settings.agents} />
       {duplicate && <p className="small danger">{copy.agents.badId}</p>}
       {error && <p className="small danger">{error}</p>}
       <p className="row">
-        <button type="button" className="btn sm" disabled={busy || !drafts} onClick={add}>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={busy || !drafts}
+          onClick={() => {
+            add();
+            paged.setQ("");
+            paged.setPage(Number.MAX_SAFE_INTEGER);
+          }}
+        >
           {copy.agents.add}
         </button>
         <span className="grow" />

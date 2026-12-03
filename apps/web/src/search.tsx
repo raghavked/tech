@@ -94,22 +94,34 @@ export function useMemorySearch(me: Me | null, needle: string): MemoryHit[] {
   const enabled = needle.length >= MEMORY_MIN && orgIds.length > 0;
   const [feeds, setFeeds] = useState<MemoryFeed[]>([]);
   const orgKey = orgIds.join(",");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `orgKey` names the orgs; refetch when a search starts
+  // The server does the matching (`?q=`) and answers a page: a beat after typing stops, the
+  // entries that match, never the workspace's whole memory.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `orgKey` names the orgs
   useEffect(() => {
     if (!enabled) {
       setFeeds([]);
       return;
     }
     let alive = true;
-    Promise.all(orgIds.map((id) => api.memory(id).catch(() => null))).then((fs) => {
-      if (alive) setFeeds(fs.filter((f): f is MemoryFeed => f !== null));
-    });
+    const t = setTimeout(() => {
+      Promise.all(
+        orgIds.map((id) =>
+          api.memory(id, { q: needle, status: "active", limit: MEMORY_HITS }).catch(() => null),
+        ),
+      ).then((fs) => {
+        if (alive) setFeeds(fs.filter((f): f is MemoryFeed => f !== null));
+      });
+    }, 200);
     return () => {
       alive = false;
+      clearTimeout(t);
     };
-  }, [enabled, orgKey]);
+  }, [enabled, orgKey, needle]);
   return useMemo(() => searchMemory(feeds, needle, me), [feeds, needle, me]);
 }
+
+/** The most entries one search of memory asks a workspace for. */
+const MEMORY_HITS = 50;
 
 /** The "Memory" group under the session lists: quiet rows, content then attribution. */
 export function MemoryResults({ hits, needle }: { hits: MemoryHit[]; needle: string }) {

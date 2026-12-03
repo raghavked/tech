@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Shell, type ShellContext } from "../App.js";
-import { api, type Me, type ProjectRef, type SessionRow } from "../api.js";
+import type { Me, ProjectRef, SessionRow } from "../api.js";
 import {
   askParts,
   countsOf,
@@ -17,7 +17,6 @@ import {
   isTyping,
   ledeOf,
   moveCursor,
-  pendingOf,
   type QueueFilter,
   type QueueRow,
   rowState,
@@ -31,6 +30,7 @@ import { approvalsSubtitle, refreshGlance } from "../glance.js";
 import { actorOf, type Identity, initials } from "../identity.js";
 import { markRead, useInbox } from "../inbox.js";
 import { keyIsOff } from "../prefs.js";
+import { refreshRail, rowOfLine, useRailSummary } from "../rail.js";
 import { navigate, paths } from "../router.js";
 import { controlTakesKey, pressTwoStep, type TargetLike } from "../shortcuts.js";
 import { Dial, MiniDial } from "../stream/RatingDial.js";
@@ -85,54 +85,49 @@ class Hub {
   }
 }
 
-/** Sessions across the given projects that are waiting on an approval; polled like the rail. */
-function useTargets(projects: ProjectRef[]): {
+/** The most sessions the queue joins at once: each is a socket of its own. */
+const MAX_TARGETS = 40;
+/** While the queue is on screen the rail's summary is read this often, not every 30 seconds. */
+const QUEUE_EVERY_MS = 5_000;
+
+/**
+ * Sessions across the person's projects that are waiting on an approval, from the rail's one
+ * summary (rail.ts): no project is asked for its list. While the queue is open the summary is
+ * read on a faster beat, since this page is where a new approval should show first.
+ */
+function useTargets(
+  projects: ProjectRef[],
+  userId: string,
+): {
   targets: Target[];
   loaded: boolean;
   error: string | null;
 } {
-  const [state, setState] = useState<{ targets: Target[]; loaded: boolean; error: string | null }>({
-    targets: [],
-    loaded: false,
-    error: null,
-  });
+  const rail = useRailSummary(userId);
+  useEffect(() => {
+    const every = setInterval(() => {
+      if (document.visibilityState !== "hidden") refreshRail();
+    }, QUEUE_EVERY_MS);
+    return () => clearInterval(every);
+  }, []);
   const key = projects.map((p) => p.projectId).join(",");
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` names the projects
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      Promise.all(
-        projects.map((ref) =>
-          api
-            .sessions(ref.projectId)
-            .then((rows) => ({ ref, rows, error: null as string | null }))
-            .catch((e: unknown) => ({
-              ref,
-              rows: [] as SessionRow[],
-              error: e instanceof Error ? e.message : String(e),
-            })),
-        ),
-      ).then((pairs) => {
-        if (!alive) return;
-        const targets = pairs.flatMap(({ ref, rows }) =>
-          rows.filter((row) => pendingOf(row) > 0).map((row) => ({ ref, row })),
-        );
-        setState({ targets, loaded: true, error: pairs.find((p) => p.error)?.error ?? null });
-      });
-    load();
-    const soon = setTimeout(load, 1500);
-    const every = setInterval(load, 8_000);
-    addEventListener("focus", load);
-    addEventListener("henosis:fleet", load);
-    return () => {
-      alive = false;
-      clearTimeout(soon);
-      clearInterval(every);
-      removeEventListener("focus", load);
-      removeEventListener("henosis:fleet", load);
+  return useMemo(() => {
+    const refOf = new Map(projects.map((p) => [p.projectId, p]));
+    const targets: Target[] = [];
+    for (const p of rail.summary?.projects ?? []) {
+      const ref = refOf.get(p.projectId);
+      if (!ref) continue;
+      for (const l of p.recent)
+        if (l.open && ((l.pending ?? 0) > 0 || l.status === "awaiting_approval"))
+          targets.push({ ref, row: rowOfLine(l) });
+    }
+    return {
+      targets: targets.slice(0, MAX_TARGETS),
+      loaded: rail.loaded,
+      error: rail.failed ? copy.shell.agentsUnread : null,
     };
-  }, [key]);
-  return state;
+  }, [rail.summary, rail.loaded, rail.failed, key]);
 }
 
 const FILTERS: QueueFilter[] = ["needs-you", "gates", "others", "all"];
@@ -147,7 +142,7 @@ export function Approvals({
   ctx: ShellContext;
 }) {
   const projects = me?.projects ?? [];
-  const { targets, loaded, error } = useTargets(projects);
+  const { targets, loaded, error } = useTargets(projects, identity.userId);
   const hub = useMemo(() => new Hub(), []);
   useEffect(() => () => hub.close(), [hub]);
   useSyncExternalStore(hub.subscribe, hub.read);

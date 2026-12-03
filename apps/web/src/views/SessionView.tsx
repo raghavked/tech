@@ -27,7 +27,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Shell, type ShellContext } from "../App.js";
-import { api, type Me, refOf, useFetch } from "../api.js";
+import { api, type Me, refOf, type SessionRow, useFetch } from "../api.js";
 import { DEFAULT_RATING } from "../approvalsQueue.js";
 import { PHONE_QUERY, useFrame } from "../breakpoints.js";
 import { HenosisClient, wsUrl } from "../client.js";
@@ -37,6 +37,7 @@ import { actorOf, type Identity } from "../identity.js";
 import { notifyIfHidden } from "../notify.js";
 import { usePaletteActions } from "../palette.js";
 import { isComposing, presenceSummary } from "../presence.js";
+import { publishOpenSession } from "../rail.js";
 import { rememberRecent } from "../recents.js";
 import {
   AsOf,
@@ -108,6 +109,9 @@ const FLEET_KINDS = new Set<string>([
 ]);
 
 type Panel = Face | "share" | "told" | "export" | null;
+
+/** How many of the project's latest sessions the session page reads for crews and the arrival card. */
+const SESSION_MATES = 50;
 
 export function SessionView({
   projectId,
@@ -273,8 +277,52 @@ export function SessionView({
   // Branch compare (views/BranchCompare.tsx): the other branch shown beside this one, or null.
   const [compare, setCompare] = useState<string | null>(null);
   const phone = useMediaQuery(PHONE_QUERY);
-  const rows = useFetch(() => api.sessions(projectId), `${projectId}:${s?.seq ?? -1}`);
+  // This session's own row (who is here, who drives, its briefs) and a page of its project's
+  // latest sessions for the crew and the arrival card: two small reads, asked again when the
+  // people or the turn change, not on every event and never the project's whole list.
+  const rowsKey = [
+    projectId,
+    sessionId,
+    s?.status ?? "",
+    s?.driver ?? "",
+    s?.turns.length ?? -1,
+    Object.keys(s?.participants ?? {}).length,
+    snap.presence
+      .filter((p) => p.online)
+      .map((p) => p.actor.id)
+      .join(","),
+  ].join(":");
+  const joined = s !== null;
+  const rows = useFetch<SessionRow[]>(async () => {
+    const page = await api.sessionsPage(projectId, { limit: SESSION_MATES }).catch(() => null);
+    const listed = (page?.rows ?? []).filter((r) => !r.hidden);
+    if (listed.some((r) => r.sessionId === sessionId)) return listed;
+    // Not among the project's latest: an older session, read by its one row. A page that holds
+    // every session and not this one means it is not registered yet; it is not asked for.
+    const own =
+      joined && page && page.prev !== null
+        ? await api.sessionRow(projectId, sessionId, identity.userId).catch(() => null)
+        : null;
+    return own ? [own, ...listed] : listed;
+  }, rowsKey);
   const mine = rows.data?.find((r) => r.sessionId === sessionId) ?? null;
+  // A session registers a moment after it is joined: look again shortly, a few times at most.
+  const looked = useRef(0);
+  const missing = joined && rows.data !== null && !rows.loading && mine === null;
+  const reloadRows = rows.reload;
+  useEffect(() => {
+    if (!missing || looked.current >= 4) return;
+    const t = setTimeout(() => {
+      looked.current += 1;
+      reloadRows();
+    }, 1_500);
+    return () => clearTimeout(t);
+  }, [missing, reloadRows]);
+  // The rail draws this session's card from what this page knows of it (rail.ts).
+  useEffect(() => {
+    publishOpenSession(mine ? { projectId, row: mine } : null);
+  }, [mine, projectId]);
+  useEffect(() => () => publishOpenSession(null), []);
   // hook point (command-palette): this page's actions, refreshed as the session changes
   const openExport = useCallback(() => setPanel("export"), []);
   usePaletteActions(

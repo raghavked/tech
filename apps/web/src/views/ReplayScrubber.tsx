@@ -6,7 +6,11 @@
  * gate is a hollow diamond. The hovered turn previews in the left label (its time takes the
  * viewed time's place in the times row) and snaps back; the only action on the row is a
  * chocolate "Return to now". Dragging folds the session up to that turn
- * in the client; arrow keys and End move the view.
+ * in the client; arrow keys and End move the view, Page Up and Page Down by ten turns.
+ *
+ * A session of hundreds of turns draws only the marks its track has room for (replay.ts
+ * `shownTicks`), so the row is as wide as the page at any length; every turn is still one
+ * arrow key away.
  */
 import type { SessionState } from "@henosis/kernel";
 import type { SessionEvent } from "@henosis/protocol";
@@ -15,6 +19,7 @@ import { copy } from "../copy.js";
 import {
   foldUpTo,
   markIndexOf,
+  shownTicks,
   stepSpans,
   type TurnMark,
   turnMarks,
@@ -22,6 +27,9 @@ import {
 } from "../replay.js";
 import { timeOf } from "../stream/clock.js";
 import { ICONS, Icon } from "../ui.js";
+
+/** Page Up and Page Down move the view by this many turns. */
+const PAGE_TURNS = 10;
 
 /** The stream to show: live when `viewSeq` is null, otherwise the log folded up to it. */
 export function useReplay(
@@ -67,7 +75,23 @@ export function ReplayScrubber({
     const t = setTimeout(() => setHover(null), 1500);
     return () => clearTimeout(t);
   }, [hover]);
+  // How wide the track is: it decides how many turns get a mark of their own.
+  const [room, setRoom] = useState(0);
+  const some = n > 0;
+  useEffect(() => {
+    const el = track.current;
+    if (!some || !el) return;
+    const measure = () => setRoom(Math.max(0, el.clientWidth - 12));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [some]);
   if (n === 0) return null;
+  // Until it is measured, a long session draws no more marks than the narrowest phone holds.
+  const ticks = shownTicks(marks, at, hover, room || 300);
+  const thinned = ticks.length < n;
   const pick = (i: number) => {
     const idx = Math.max(0, Math.min(n - 1, i));
     const mark = marks[idx];
@@ -101,6 +125,8 @@ export function ReplayScrubber({
           ? 1
           : 0;
     if (step) pick(at + step);
+    else if (e.key === "PageUp") pick(at + PAGE_TURNS);
+    else if (e.key === "PageDown") pick(at - PAGE_TURNS);
     else if (e.key === "Home") pick(0);
     else if (e.key === "End") pick(n - 1);
     else return;
@@ -114,6 +140,8 @@ export function ReplayScrubber({
   const label = (m: TurnMark) =>
     [copy.stream.turn(m.turn).replace(/^t/, "T"), when(m), m.what].filter(Boolean).join(" · ");
   const first = marks[0];
+  // A time under the line has room only away from the two ends, where "turn 1" and NOW sit.
+  const clear = (i: number) => n > 1 && i / (n - 1) > 0.16 && i / (n - 1) < 0.8;
   return (
     <section
       className={`scrubber${on ? " on" : " rest"}${viewing ? " viewing" : ""}${pinned ? " pinned" : ""}`}
@@ -182,28 +210,34 @@ export function ReplayScrubber({
           <div className="line" aria-hidden="true">
             <i style={{ width: pos(at) }} />
           </div>
-          <div className="dots" aria-hidden="true">
-            {marks.map((m, i) => (
-              <span
-                key={m.startSeq}
-                className={`tick${i < at ? " seen" : ""}${i === at ? " at" : ""}${
-                  i === n - 1 ? " now" : ""
-                }${m.gate ? " gate" : ""}${i === hover ? " hover" : ""}`}
-                title={label(m)}
-              />
-            ))}
+          <div className={`dots${thinned ? " thin" : ""}`} aria-hidden="true">
+            {ticks.map((i) => {
+              const m = marks[i];
+              if (!m) return null;
+              return (
+                <span
+                  key={m.startSeq}
+                  className={`tick${i < at ? " seen" : ""}${i === at ? " at" : ""}${
+                    i === n - 1 ? " now" : ""
+                  }${m.gate ? " gate" : ""}${i === hover ? " hover" : ""}`}
+                  // Thinned, each mark sits where its turn falls on the line.
+                  style={thinned ? { left: pos(i) } : undefined}
+                  title={label(m)}
+                />
+              );
+            })}
           </div>
           {on && (
             <div className="times" aria-hidden="true">
               {first && n > 1 && (
                 <span style={{ left: 0 }}>{when(first) ?? copy.stream.turn(first.turn)}</span>
               )}
-              {viewing && viewed && !hovered && at > 0 && at < n - 1 && (
+              {viewing && viewed && !hovered && clear(at) && (
                 <span className="here" style={{ left: pos(at) }}>
                   {when(viewed) ?? copy.stream.turn(viewed.turn)}
                 </span>
               )}
-              {hovered && hover !== null && hover > 0 && hover < n - 1 && (
+              {hovered && hover !== null && clear(hover) && (
                 <span className="hov" style={{ left: pos(hover) }}>
                   {when(hovered) ?? copy.stream.turn(hovered.turn)}
                 </span>

@@ -1,0 +1,332 @@
+/*
+ * The app at the size of a real company: the rail's teams and its folded projects, lists that
+ * show a page at a time, the Settings index and its filtered lists, the busy line, and a turn
+ * scrubber that fits whatever the number of turns. Colours and surfaces are the system's own
+ * tokens; nothing here adds one.
+ */
+
+/* a filter's own field: plain, the ring is on the label around it */
+.list-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+  box-shadow: none;
+}
+.list-filter input::placeholder {
+  color: var(--ink-3);
+}
+
+.wsfold-head span.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- the rail: a team's name over its projects, and what is folded behind a count ---- */
+.sidebar .rail-team {
+  display: block;
+  flex: none;
+  padding: 10px 10px 2px;
+  font: var(--t-kicker);
+  color: var(--rail-muted);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar .rail-team:hover,
+.sidebar .rail-team:focus-visible {
+  color: var(--rail-fg);
+}
+.sidebar .rail-more {
+  display: block;
+  flex: none;
+  width: 100%;
+  margin: 0;
+  padding: 4px 10px 6px 35px;
+  border: 0;
+  background: transparent;
+  color: var(--rail-muted);
+  font: var(--t-num-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.sidebar .rail-more:hover,
+.sidebar .rail-more:focus-visible {
+  color: var(--rail-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sidebar .rail-fold {
+  flex: none;
+  margin-top: 4px;
+}
+.sidebar .rail-fold-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--rail-muted);
+  font-family: var(--font);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar .rail-fold-toggle:hover,
+.sidebar .rail-fold-toggle[aria-expanded="true"] {
+  color: var(--rail-fg);
+}
+.sidebar .rail-fold-toggle .lbl {
+  font-variant-numeric: tabular-nums;
+}
+.sidebar .rail-fold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sidebar .rail-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 2px;
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--rail-line);
+  color: var(--rail-muted);
+}
+.sidebar .rail-filter:focus-within {
+  border-color: var(--select-line);
+  color: var(--rail-fg);
+}
+.sidebar .rail-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rail-fg);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+}
+.sidebar .rail-filter input::placeholder {
+  color: var(--rail-muted);
+}
+.sidebar .rail-fold-row .item.project .lbl {
+  font-weight: 400;
+}
+.sidebar .section .n {
+  font-variant-numeric: tabular-nums;
+}
+/* the folded rail keeps its squares: a fold of names has nothing to show at 72 px */
+.sidebar.collapsed .rail-team,
+.sidebar.collapsed .rail-more,
+.sidebar.collapsed .rail-fold {
+  display: none;
+}
+
+/* ---- the busy line: one sentence, above everything, while the server says to wait ---- */
+.busy-line {
+  display: none;
+}
+.busy-line.on {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--apricot-soft);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font: var(--t-caption);
+  font-variant-numeric: tabular-nums;
+}
+.busy-line .dot {
+  flex: none;
+}
+@media print {
+  .busy-line.on {
+    display: none;
+  }
+}
+
+/* ---- lists by page: a filter over a long list, its pager, and the "older" control ---- */
+.list-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0 0 8px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--ink-3);
+  border: 1px solid transparent;
+}
+.list-filter:focus-within {
+  border-color: var(--select-line);
+  color: var(--ink);
+}
+.list-pager,
+.list-older {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  min-height: 32px;
+}
+.list-pager > span,
+.list-older > span {
+  flex: 1;
+  min-width: 0;
+}
+.list-older {
+  padding: 4px 4px 0;
+}
+.list-none {
+  margin: 8px 0 0;
+}
+.list-more {
+  margin-top: 8px;
+}
+.board .list-older {
+  padding: 10px 16px;
+}
+
+/* ---- Settings: a sticky index of its sections, and sections that fold ---- */
+.settings .sindex {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 8px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--canvas);
+  border-bottom: 1px solid var(--line);
+}
+.settings .sindex::-webkit-scrollbar {
+  display: none;
+}
+.settings .sindex .chip {
+  flex: none;
+  border: 0;
+  cursor: pointer;
+  font-family: var(--font);
+  font-weight: 500;
+}
+.settings .sfold {
+  position: relative;
+  scroll-margin-top: 56px;
+}
+.settings .sfold-toggle {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.settings .sfold-toggle:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* the section's own heading keeps clear of the control beside it */
+.settings .sfold.open > .sfold-body > section > h2:first-child {
+  padding-right: 40px;
+}
+.settings .sfold-title {
+  margin: 0 0 12px;
+}
+.settings .sfold-title button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--t-name);
+  text-align: left;
+  cursor: pointer;
+}
+.settings .sfold-title button:hover {
+  background: var(--surface-2);
+}
+.settings .sfold-title span.grow {
+  flex: 1;
+  min-width: 0;
+}
+.wsfold {
+  margin: 10px 0;
+}
+.wsfold-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: var(--t-name-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.wsfold-head:hover {
+  background: var(--surface-2);
+}
+.wsfold.open > .wsfold-head {
+  margin-bottom: 8px;
+}
+
+/* ---- the turn scrubber at any length: thinned marks sit where their turns fall ---- */
+.scrubber .track {
+  min-width: 0;
+}
+.scrubber .viewing {
+  overflow: hidden;
+}
+.scrubber .viewing b,
+.scrubber .viewing .at,
+.scrubber .viewing .b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.track .dots.thin {
+  display: block;
+}
+.track .dots.thin .tick {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.track .dots.thin .tick.gate {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.track .dots.thin .tick.at {
+  transform: translate(-50%, -50%);
+  z-index: 1;
+}

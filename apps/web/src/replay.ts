@@ -138,6 +138,41 @@ export function markIndexOf(marks: readonly TurnMark[], seq: number | null): num
   return i === -1 ? marks.length - 1 : i;
 }
 
+/** The room one tick takes on the track, with the air beside it. */
+export const TICK_ROOM = 12;
+
+/**
+ * The turns a track of `room` px draws a mark for. A short session draws every turn. A long
+ * one draws as many as fit, evenly spread, and always the first turn, the one in view, the one
+ * under the pointer and now; a release gate is kept where it does not crowd the gate before
+ * it. Every turn stays reachable: the slider's value still steps one turn at a time.
+ */
+export function shownTicks(
+  marks: readonly Pick<TurnMark, "gate">[],
+  at: number,
+  hover: number | null,
+  room: number,
+): number[] {
+  const n = marks.length;
+  const max = Math.max(2, Math.floor(room / TICK_ROOM));
+  if (n <= max) return marks.map((_, i) => i);
+  const step = Math.ceil((n - 1) / (max - 1));
+  const keep = new Set<number>();
+  for (let i = 0; i < n; i += step) keep.add(i);
+  let lastGate = Number.NEGATIVE_INFINITY;
+  marks.forEach((m, i) => {
+    if (!m.gate || i - lastGate < step) return;
+    keep.add(i);
+    lastGate = i;
+  });
+  // A regular mark that would touch the one in view, the hovered one or now gives way to it.
+  const special = [at, n - 1, ...(hover === null ? [] : [hover])].filter((i) => i >= 0 && i < n);
+  for (const i of [...keep])
+    if (i !== 0 && special.some((sp) => sp !== i && Math.abs(sp - i) < step / 2)) keep.delete(i);
+  for (const i of special) keep.add(i);
+  return [...keep].sort((a, b) => a - b);
+}
+
 export function viewingLabel(index: number, total: number): string {
   return `Viewing turn ${index + 1} of ${total}`;
 }

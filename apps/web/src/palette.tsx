@@ -238,7 +238,11 @@ export function CommandPalette({ ctx }: { ctx: ShellContext }) {
     setPending(null);
     setTimeout(() => input.current?.focus(), 0);
     let alive = true;
-    Promise.all(orgs.map((org) => api.memory(org).catch(() => null))).then((feeds) => {
+    // The latest page of each workspace's memory: the palette offers what is recent, and the
+    // search page (and the server's `?q=`) reaches the rest.
+    Promise.all(
+      orgs.map((org) => api.memory(org, { status: "active", limit: 200 }).catch(() => null)),
+    ).then((feeds) => {
       if (!alive) return;
       setMemory(feeds.flatMap((f) => (f ? f.entries : [])).filter((e) => e.status === "active"));
     });

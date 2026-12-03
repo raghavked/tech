@@ -13,8 +13,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ChatDirectoryListing, Me } from "../api.js";
 import { copy } from "../copy.js";
 import { initials } from "../identity.js";
+import { matchName } from "../paged.js";
 import { Avatar, ICONS, Icon, Mark } from "../ui.js";
 import { AgentTile, Hash, joinNames, statusCls, statusWord, useModal } from "./shared.js";
+
+/** People, and agents, a picker lists before it asks for more of the name. */
+const PICK_LIMIT = 30;
+/** Teams and projects offered as a group's scope before the filter takes over. */
+const SCOPE_LIMIT = 12;
 
 export interface NewGroupInput {
   name: string;
@@ -57,6 +63,7 @@ export function NewGroupSheet({
   const [purpose, setPurpose] = useState("");
   const [scope, setScope] = useState("org");
   const [q, setQ] = useState("");
+  const [scopeQ, setScopeQ] = useState("");
   const [liveOnly, setLiveOnly] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [just, setJust] = useState<string | null>(null);
@@ -86,6 +93,31 @@ export function NewGroupSheet({
         nameOf(a.ownerId).toLowerCase().includes(needle)) &&
       (!liveOnly || a.live === "running"),
   );
+  // A typeahead, not a list of a thousand: what is picked first, then the first matches, and a
+  // line that says how many more there are.
+  const pickFirst = <T,>(rows: T[], keyOf: (row: T) => string): T[] => {
+    const on = rows.filter((r) => picked.has(keyOf(r)));
+    const off = rows.filter((r) => !picked.has(keyOf(r)));
+    return [...on, ...off.slice(0, Math.max(0, PICK_LIMIT - on.length))];
+  };
+  const listedPeople = pickFirst(shownPeople, (p) => `human:${p.id}`);
+  const listedAgents = pickFirst(shownAgents, (a) => `agent:${a.projectId}/${a.sessionId}`);
+  // The scope cards: every team and project while they fit; past that, a filter and the first
+  // matches, with the one chosen always among them.
+  const scopeItems = [
+    ...teams.map(([id, teamName]) => ({ value: `team:${id}`, name: teamName, team: true })),
+    ...projects.map((p) => ({ value: `project:${p.projectId}`, name: p.name, team: false })),
+  ];
+  const manyScopes = scopeItems.length > SCOPE_LIMIT;
+  const scopeMatches = manyScopes
+    ? scopeItems.filter((i) => matchName(scopeQ, i.name))
+    : scopeItems;
+  const scopeShown = manyScopes
+    ? [
+        ...scopeItems.filter((i) => i.value === scope),
+        ...scopeMatches.filter((i) => i.value !== scope).slice(0, SCOPE_LIMIT),
+      ]
+    : scopeItems;
   const toggle = (key: string) => {
     setPicked((prev) => {
       const next = new Set(prev);
@@ -245,6 +277,18 @@ export function NewGroupSheet({
                 {copy.chat.scope}
                 <span className="hint">{copy.chat.scopeHelp}</span>
               </span>
+              {manyScopes && (
+                <label className="list-filter">
+                  <Icon d={ICONS.search} size={14} />
+                  <input
+                    type="search"
+                    value={scopeQ}
+                    aria-label={copy.scale.lists.filter(copy.scale.lists.scopes)}
+                    placeholder={copy.scale.lists.filter(copy.scale.lists.scopes)}
+                    onChange={(e) => setScopeQ(e.target.value)}
+                  />
+                </label>
+              )}
               <div className="scopes">
                 {scopeCard(
                   "org",
@@ -252,23 +296,27 @@ export function NewGroupSheet({
                   copy.chat.scopeOrgRule(orgName),
                   ICONS.columns,
                 )}
-                {teams.map(([id, teamName]) =>
-                  scopeCard(
-                    `team:${id}`,
-                    copy.chat.scopeTeam(teamName),
-                    copy.chat.scopeTeamRule(teamName),
-                    ICONS.inbox,
-                  ),
-                )}
-                {projects.map((p) =>
-                  scopeCard(
-                    `project:${p.projectId}`,
-                    copy.chat.scopeProject(p.name),
-                    copy.chat.scopeProjectRule(p.name),
-                    ICONS.file,
-                  ),
+                {scopeShown.map((i) =>
+                  i.team
+                    ? scopeCard(
+                        i.value,
+                        copy.chat.scopeTeam(i.name),
+                        copy.chat.scopeTeamRule(i.name),
+                        ICONS.inbox,
+                      )
+                    : scopeCard(
+                        i.value,
+                        copy.chat.scopeProject(i.name),
+                        copy.chat.scopeProjectRule(i.name),
+                        ICONS.file,
+                      ),
                 )}
               </div>
+              {manyScopes && scopeMatches.length > scopeShown.length && (
+                <span className="help">
+                  {copy.scale.lists.moreMatches(scopeMatches.length - scopeShown.length)}
+                </span>
+              )}
             </fieldset>
             <div className="field members">
               <span className="lbl">
@@ -321,7 +369,7 @@ export function NewGroupSheet({
                       <Icon d={ICONS.check} size={13} />
                     </span>
                   </label>
-                  {shownPeople.map((p) => {
+                  {listedPeople.map((p) => {
                     const key = `human:${p.id}`;
                     const on = picked.has(key);
                     return (
@@ -346,6 +394,11 @@ export function NewGroupSheet({
                       </label>
                     );
                   })}
+                  {shownPeople.length > listedPeople.length && (
+                    <span className="help">
+                      {copy.scale.lists.moreMatches(shownPeople.length - listedPeople.length)}
+                    </span>
+                  )}
                   {directory && people.length === 0 && (
                     <span className="help">{copy.chat.nobodyToAdd}</span>
                   )}
@@ -357,7 +410,7 @@ export function NewGroupSheet({
                       {copy.chat.picked(pickedAgents.length, agents.length)}
                     </span>
                   </span>
-                  {shownAgents.map((a) => {
+                  {listedAgents.map((a) => {
                     const key = `agent:${a.projectId}/${a.sessionId}`;
                     const on = picked.has(key);
                     return (
@@ -393,6 +446,11 @@ export function NewGroupSheet({
                       </label>
                     );
                   })}
+                  {shownAgents.length > listedAgents.length && (
+                    <span className="help">
+                      {copy.scale.lists.moreMatches(shownAgents.length - listedAgents.length)}
+                    </span>
+                  )}
                   {directory && agents.length === 0 && (
                     <span className="help">{copy.chat.noAgentsToAdd}</span>
                   )}

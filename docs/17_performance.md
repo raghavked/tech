@@ -273,3 +273,91 @@ client that asked for changes is sent 0.16 kB whatever the size of the room.
   read from the store once per start for it.
 - The idle times are options of `HenosisServer` (`sessionIdleMs`, `claimIdleMs`); `henosis
   serve` has no flag for them yet.
+
+## The web app at size
+
+The same three testers found the web app unusable at size even where the server answered: a
+rail that asked every project for its sessions every 8 seconds and drew every session ever
+made, pages that built a list row for every person, session and memory entry, and a Settings
+page 58 screens tall.
+
+### What changed
+
+- **The rail is one request.** `apps/web/src/rail.ts` reads `GET /api/rail` once for all the
+  person's projects: when the rail mounts, every 30 seconds while the tab is on screen, when
+  the tab wakes, and when something in the app says the fleet changed. A hidden tab asks
+  nothing. No page asks a project for its whole list of sessions any more.
+- **The rail draws a screen, not a company.** Up to 24 projects, every project is listed with
+  its latest sessions, as before. Past that, only the projects with something of the reader's
+  or something live are drawn (twelve at most, five cards each), under their team's name, the
+  reader's own first; every other project is behind "N more projects", which opens to a page
+  of names by team with a filter. The session on screen draws its own card from what its page
+  knows (who is here, who drives, what it spends).
+- **One definition for each count.** The Agents heading says "12 working, 3 waiting on you":
+  the first is the server's live count less the sessions that wait on a person, the second is
+  the glance's needs-you figure. The home page says the same two and "N open across M
+  projects". The Approvals row carries the approvals the reader can still vote on. A project's
+  lede says "3 live of 240 sessions" from the server's own counts. A figure past 99 on the
+  manager's page is said with what it counts ("3 approvals, 1 plan, 5,962 contentions").
+- **Lists are read and drawn by page** (`apps/web/src/paged.ts`, `views/ListTools.tsx`). A
+  project's board shows the live sessions and the newest 30 (`?limit`, `?phase=live`), and
+  "Show 30 older" fetches the page before (`?before`), added below what is on screen. The
+  project's ledger is subscribed with `tail: 200`. The memory page reads the latest 100
+  entries; a workspace with more gets its scope and search answered by the server and an
+  older page on request (`memoryFeed.ts`). The new-group sheet lists the first 30 people and
+  agents that match what is typed. Contentions, members and the manager's cards show a page
+  with "show more".
+- **A session reads little of its project.** The session page asks for its project's latest
+  50 sessions when its people or its turn change, not the whole list on every event, and
+  joins with `presence: "delta"`.
+- **Settings folds.** Each section folds and a sticky index names them all. People,
+  invitations, projects and team agents show ten (agents five) at a time with a filter. In a
+  workspace of more than 25 people the Network, Connectors, Follow-ups, Spend limits and Data
+  cards are closed until asked for, and are not loaded until then.
+- **A busy server gets one line.** A 503 with `Retry-After` (the server is loading, or its
+  database is away) puts one sentence at the top ("The server is starting up. Trying again in
+  3 seconds."). A read waits and asks again by itself; a write is not sent twice and fails
+  with the same sentence (`apps/web/src/busy.ts`).
+- **The turn scrubber fits at any length.** It draws as many marks as its track has room
+  for, always the first turn, the one in view and now; every turn is still one arrow key
+  away, and Page Up and Page Down move ten.
+
+### Numbers
+
+The F10 tester's S folder store (1,000 people, 200 projects, 10,000 sessions), a warm server,
+Chromium at 1440 by 900, signed in as an admin. "Usable" is sign-in or navigation until no
+request has been in flight for a second, on a quiet machine; the same pages took two to four
+times as long while other work held every core.
+
+| | Before | After |
+|---|---|---|
+| Home: usable | 10.6 s | 0.2 s |
+| Home: requests, JSON | 608, 23.7 MB | 9, 0.4 MB |
+| Home: DOM nodes | 111,764 | 332 |
+| One idle tab, requests a minute | 1,576 (61.7 MB) | 20 (0.7 MB) |
+| Project page: usable | 11.0 s, the project already open | 2.3 s, opening the project |
+| Project page: requests, JSON | 650, 28.5 MB | 18, 0.8 MB |
+| Project page: DOM nodes | 117,470 | 1,139 |
+| Settings: usable | 10.7 s | 0.3 s |
+| Settings: DOM nodes, height | 133,691, 165,955 px | 1,402, 10,525 px |
+| Memory: DOM nodes | 146,330 | 1,140 |
+| New group: DOM nodes | 113,533 | 1,123 |
+| Manager's page: usable, requests, DOM nodes | 11.6 s, 1,260, 119,826 | 3.2 s, 74, 2,149 |
+
+On the mid tester's store, the 200-turn session's scrubber ended 666 px past the page on a
+desktop and 64 px past it on a phone; it now ends at the track's edge on both (51 marks at
+1280 px, 26 at 390 px).
+
+### What is not done
+
+- The idle tab's 20 requests a minute are the rail (2), the inbox, the glance and the chat's
+  unread counts (6 each). The last three still poll every 10 seconds. The rail's answer is
+  326 kB at this size, since it lists eight sessions at rest for every project.
+- `GET /api/workspaces/:org/members` and `GET /api/chat/:org/directory` still answer everyone
+  (the new-group sheet reads 3.5 MB at this size); the pages filter and page what they draw,
+  and the chat page now reads the directory once a minute instead of every five seconds.
+- The project page still waits on `GET /api/usage`, which reads sessions at rest from the
+  store.
+- The audit page's person and project filters are still `<select>` lists of everyone.
+- The manager's page still reads each project of its team (a page of its sessions and its
+  state); a team of twenty projects is 74 requests.
