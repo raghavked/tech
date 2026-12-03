@@ -243,6 +243,9 @@ The page says "estimate" every time, and it is one:
 - The prices are the providers' published list prices, in one file
   (`packages/server/src/prices.ts`), each row with the day it was read. The page says the
   oldest of the days it used.
+- A list row prices the model it names and a dated snapshot of it, nothing else: a model
+  whose name only begins the same way (a tier above, a later version) is another price and
+  has none here until it has its own row.
 - A model no row matches has no price. Its tokens are shown without a cost, and the page
   says how many tokens that was. The scripted demo model and a custom endpoint have none.
 - Input, output, cache reads and cache writes are priced at the row's rates, a cache read at

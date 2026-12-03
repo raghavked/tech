@@ -17,7 +17,7 @@ const G = (rest = "") => `/api/governance/acme${rest}`;
 const USAGE = { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 };
 
 describe("the price table", () => {
-  it("prices a model by the longest prefix of its id, and says nothing of one it does not know", () => {
+  it("prices a model and its dated snapshots, and says nothing of one it does not know", () => {
     const table = new PriceTable();
     // A dated snapshot is priced as its model.
     expect(table.find("anthropic", "claude-haiku-4-5-20251001")?.model).toBe("claude-haiku-4-5");
@@ -26,6 +26,15 @@ describe("the price table", () => {
     // A gateway's `vendor/model` is the model.
     expect(table.find("openai", "openai/gpt-4o-mini")?.model).toBe("gpt-4o-mini");
     expect(table.find("openai", "claude-haiku-4-5")).toBeNull();
+    // A model whose name only begins like a priced one is another model at another price: a
+    // tier above, a later version. It has no price until it has a row of its own.
+    expect(table.find("openai", "gpt-5-pro")?.input).toBe(15);
+    expect(table.find("openai", "gpt-5-2025-08-07")?.model).toBe("gpt-5");
+    expect(table.find("openai", "gpt-5-turbo-next")).toBeNull();
+    expect(table.find("openai", "gpt-5.9")).toBeNull();
+    expect(table.find("anthropic", "claude-opus-5-9")).toBeNull();
+    expect(table.find("google", "gemini-4-carbon")?.output).toBe(20);
+    expect(table.find("google", "gemini-4-carbon-ultra")).toBeNull();
     expect(table.find("custom", "llama3:8b")).toBeNull();
     expect(table.find("demo", "scripted")).toBeNull();
     expect(table.cost("anthropic", "claude-haiku-4-5", USAGE)).toEqual({

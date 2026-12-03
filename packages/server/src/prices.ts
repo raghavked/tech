@@ -7,9 +7,12 @@
  * a batch discount, a long-prompt tier or a price change since the date all make the invoice
  * differ. A model no row matches has no price, and its tokens are shown without a cost.
  *
- * A row matches a model id by prefix, the longest prefix first, so a dated snapshot of a model
- * (`<id>-20250101`) is priced as the model. Whoever runs the server can replace or extend the
- * table (`ServerOptions.prices`, `HENOSIS_PRICES_FILE`): their rows are looked at first.
+ * A row prices the model it names and a dated snapshot of it (`<id>-20250101`, `<id>-2025-01-01`,
+ * `<id>@20250101`), and nothing else: a newer model whose name merely begins the same way
+ * (`<id>-pro`, `<id>.5`) is a different price and stays unpriced until it has a row of its
+ * own. Whoever runs the server can replace or extend the
+ * table (`ServerOptions.prices`, `HENOSIS_PRICES_FILE`): their rows are looked at first, and
+ * each of theirs prices every model id that begins with its name.
  */
 import type { Usage } from "@henosis/protocol";
 
@@ -30,7 +33,11 @@ export interface PriceRow {
   asOf: string;
 }
 
-/** List prices, dated. Read from each provider's public price list on the day given. */
+/**
+ * List prices, dated. Read from each provider's public price list on the day given: the
+ * standard rate for a prompt of ordinary length. Batch, priority and long-prompt rates are not
+ * here, and a model the list did not name on that day has no row.
+ */
 export const PRICES: readonly PriceRow[] = [
   {
     provider: "anthropic",
@@ -40,6 +47,16 @@ export const PRICES: readonly PriceRow[] = [
     cacheRead: 0.2,
     asOf: "2026-11-03",
   },
+  {
+    provider: "anthropic",
+    model: "claude-fable-5-2",
+    input: 8,
+    output: 40,
+    cacheRead: 0.2,
+    asOf: "2026-11-03",
+  },
+  { provider: "anthropic", model: "claude-fable-5-1", input: 10, output: 50, asOf: "2026-11-03" },
+  { provider: "anthropic", model: "claude-fable-5", input: 10, output: 50, asOf: "2026-11-03" },
   { provider: "anthropic", model: "claude-opus-5", input: 5, output: 25, asOf: "2026-11-03" },
   { provider: "anthropic", model: "claude-opus-4-8", input: 5, output: 25, asOf: "2026-11-03" },
   { provider: "anthropic", model: "claude-opus-4-7", input: 5, output: 25, asOf: "2026-11-03" },
@@ -56,24 +73,294 @@ export const PRICES: readonly PriceRow[] = [
   { provider: "anthropic", model: "claude-sonnet-4-6", input: 3, output: 15, asOf: "2026-11-03" },
   { provider: "anthropic", model: "claude-haiku-5-5", input: 0.1, output: 0.5, asOf: "2026-11-03" },
   { provider: "anthropic", model: "claude-haiku-4-5", input: 1, output: 5, asOf: "2026-11-03" },
-  { provider: "openai", model: "gpt-5-mini", input: 0.25, output: 2, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-5-nano", input: 0.05, output: 0.4, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-5", input: 1.25, output: 10, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-4.1-mini", input: 0.4, output: 1.6, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-4.1-nano", input: 0.1, output: 0.4, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-4.1", input: 2, output: 8, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-4o-mini", input: 0.15, output: 0.6, asOf: "2025-08-07" },
-  { provider: "openai", model: "gpt-4o", input: 2.5, output: 10, asOf: "2025-08-07" },
-  { provider: "google", model: "gemini-2.5-pro", input: 1.25, output: 10, asOf: "2025-08-07" },
+  {
+    provider: "openai",
+    model: "gpt-6.2-astra",
+    input: 8,
+    output: 40,
+    cacheRead: 0.4,
+    cacheWrite: 10,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6.2-sol",
+    input: 2,
+    output: 10,
+    cacheRead: 0.1,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6.1-sol",
+    input: 2,
+    output: 10,
+    cacheRead: 0.1,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6.1-terra",
+    input: 1,
+    output: 5,
+    cacheRead: 0.05,
+    cacheWrite: 1.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6-astra",
+    input: 10,
+    output: 50,
+    cacheRead: 1,
+    cacheWrite: 12.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6-sol",
+    input: 2,
+    output: 10,
+    cacheRead: 0.2,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-6-luna",
+    input: 0.1,
+    output: 0.5,
+    cacheRead: 0.01,
+    cacheWrite: 0.125,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.6-sol",
+    input: 5,
+    output: 30,
+    cacheRead: 0.5,
+    cacheWrite: 6.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.6-terra",
+    input: 2,
+    output: 12,
+    cacheRead: 0.2,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.6-luna",
+    input: 0.2,
+    output: 1.2,
+    cacheRead: 0.02,
+    cacheWrite: 0.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.5-pro",
+    input: 30,
+    output: 180,
+    cacheRead: 30,
+    cacheWrite: 30,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.5",
+    input: 5,
+    output: 30,
+    cacheRead: 0.5,
+    cacheWrite: 5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.4-pro",
+    input: 30,
+    output: 180,
+    cacheRead: 30,
+    cacheWrite: 30,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.4-mini",
+    input: 0.75,
+    output: 4.5,
+    cacheRead: 0.075,
+    cacheWrite: 0.75,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.4-nano",
+    input: 0.2,
+    output: 1.25,
+    cacheRead: 0.02,
+    cacheWrite: 0.2,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.4",
+    input: 2.5,
+    output: 15,
+    cacheRead: 0.25,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.2-pro",
+    input: 21,
+    output: 168,
+    cacheRead: 21,
+    cacheWrite: 21,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.2",
+    input: 1.75,
+    output: 14,
+    cacheRead: 0.175,
+    cacheWrite: 1.75,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5.1",
+    input: 1.25,
+    output: 10,
+    cacheRead: 0.125,
+    cacheWrite: 1.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5-pro",
+    input: 15,
+    output: 120,
+    cacheRead: 15,
+    cacheWrite: 15,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5-mini",
+    input: 0.25,
+    output: 2,
+    cacheRead: 0.025,
+    cacheWrite: 0.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5-nano",
+    input: 0.05,
+    output: 0.4,
+    cacheRead: 0.005,
+    cacheWrite: 0.05,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-5",
+    input: 1.25,
+    output: 10,
+    cacheRead: 0.125,
+    cacheWrite: 1.25,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-4.1-mini",
+    input: 0.4,
+    output: 1.6,
+    cacheRead: 0.1,
+    cacheWrite: 0.4,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-4.1",
+    input: 2,
+    output: 8,
+    cacheRead: 0.5,
+    cacheWrite: 2,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-4o-mini",
+    input: 0.15,
+    output: 0.6,
+    cacheRead: 0.075,
+    cacheWrite: 0.15,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "gpt-4o",
+    input: 2.5,
+    output: 10,
+    cacheRead: 1.25,
+    cacheWrite: 2.5,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "o3-pro",
+    input: 20,
+    output: 80,
+    cacheRead: 20,
+    cacheWrite: 20,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "openai",
+    model: "o3",
+    input: 2,
+    output: 8,
+    cacheRead: 0.5,
+    cacheWrite: 2,
+    asOf: "2026-12-03",
+  },
   {
     provider: "google",
-    model: "gemini-2.5-flash-lite",
-    input: 0.1,
-    output: 0.4,
-    asOf: "2025-08-07",
+    model: "gemini-4-carbon",
+    input: 4,
+    output: 20,
+    cacheRead: 0.2,
+    cacheWrite: 4,
+    asOf: "2026-12-03",
   },
-  { provider: "google", model: "gemini-2.5-flash", input: 0.3, output: 2.5, asOf: "2025-08-07" },
-  { provider: "google", model: "gemini-2.0-flash", input: 0.1, output: 0.4, asOf: "2025-08-07" },
+  {
+    provider: "google",
+    model: "gemini-4-neon",
+    input: 3,
+    output: 15,
+    cacheRead: 0.15,
+    cacheWrite: 3,
+    asOf: "2026-12-03",
+  },
+  {
+    provider: "google",
+    model: "gemini-4-hydrogen",
+    input: 1.5,
+    output: 7.5,
+    cacheRead: 0.075,
+    cacheWrite: 1.5,
+    asOf: "2026-12-03",
+  },
 ];
 
 /** Rows a server's owner gave, checked: a row that is not a price is refused with its place named. */
@@ -108,14 +395,23 @@ export function parsePrices(raw: unknown): PriceRow[] {
   });
 }
 
+/** Whether a model id is the row's model itself or a dated snapshot of it. */
+function names(id: string, model: string): boolean {
+  if (!id.startsWith(model)) return false;
+  const rest = id.slice(model.length);
+  return rest === "" || /^[-@]\d{4}(-?\d{2}){2}$/.test(rest) || rest === "-latest";
+}
+
 /** The table a server prices with: its owner's rows first, then the list prices. */
 export class PriceTable {
-  private readonly rows: PriceRow[];
+  private readonly own: PriceRow[];
+  private readonly listed: PriceRow[];
 
   constructor(own: readonly PriceRow[] = []) {
-    // The owner's rows win; within each, the longest prefix is tried first.
+    // The longest name is tried first, so a row for a tier wins over the row for its family.
     const byLength = (a: PriceRow, b: PriceRow) => b.model.length - a.model.length;
-    this.rows = [...[...own].sort(byLength), ...[...PRICES].sort(byLength)];
+    this.own = [...own].sort(byLength);
+    this.listed = [...PRICES].sort(byLength);
   }
 
   /** The row that prices a model of a provider, or null when no price is known. */
@@ -124,11 +420,19 @@ export class PriceTable {
     const id = model.toLowerCase();
     // A gateway names a model `vendor/model`: the part after the last slash is the model.
     const bare = id.slice(id.lastIndexOf("/") + 1);
+    // The owner's rows win, and match by how the id begins: whoever wrote `llama3` meant
+    // `llama3:8b` too. The list prices name one model each.
+    const mine = this.own.find(
+      (r) =>
+        r.provider === provider &&
+        (id.startsWith(r.model.toLowerCase()) || bare.startsWith(r.model.toLowerCase())),
+    );
+    if (mine) return mine;
     return (
-      this.rows.find(
+      this.listed.find(
         (r) =>
           r.provider === provider &&
-          (id.startsWith(r.model.toLowerCase()) || bare.startsWith(r.model.toLowerCase())),
+          (names(id, r.model.toLowerCase()) || names(bare, r.model.toLowerCase())),
       ) ?? null
     );
   }
