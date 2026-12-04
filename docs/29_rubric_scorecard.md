@@ -131,12 +131,13 @@ Still true, and a reason not to adopt for some:
   from the hosted server in Chrome, Firefox, Safari or Edge. Mail for the same things needs a
   mailer, which the hosted server does not have, and there is no native phone push
   (`docs/30_notifications.md`).
-- **Two documents still hold everyone.** Every team and project of every workspace is one
-  document, and every person another, so one workspace's change rewrites both. The lists
-  that were sent whole (the people directory, a workspace's members, the usage report, the
-  manager's page) are pages now, and the recorded audit rows are read as they are needed
-  (`docs/17_performance.md`, "Lists at the size of a company"). Measured at 1,000 people,
-  200 projects and 10,000 sessions; not beyond.
+- **Lists and registries are measured to a size, not beyond it.** Each workspace has its
+  own documents for its teams, people and invitations, so one workspace's change writes a
+  few kilobytes and not everyone's rows (`docs/17_performance.md`). The lists that were sent
+  whole (the people directory, a workspace's members, the usage report, the manager's page)
+  are pages, and the audit rows are derived as they are needed. Measured at 200 workspaces
+  and 20,000 people for the registry, and at 1,000 people, 200 projects and 10,000 sessions
+  for the lists.
 - **A sign-in the provider ended is noticed only where the provider says so.** The server
   takes a back-channel logout and, with a client secret, asks the provider's introspection
   endpoint; a provider that offers neither is believed until the token expires. Without

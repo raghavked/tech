@@ -28,6 +28,25 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Added
 
+- Directory sync (SCIM 2.0). An identity provider adds, changes and removes people and
+  groups with a provisioning token an admin makes in Settings (shown once, stored hashed,
+  audited); a person it deactivates is taken out at once. Tested against stand-ins with the
+  request shapes Okta and Microsoft Entra ID document, not against the live services
+  (`docs/07_security_and_compliance.md`).
+- Company sign-in can be ended early: OpenID Connect back-channel logout, and token
+  introspection with `HENOSIS_OIDC_CLIENT_SECRET`. What a person's directory groups gave
+  lapses after `HENOSIS_OIDC_ABSENT_DAYS` (7) without a valid sign-in.
+- The secret that seals model keys can come from a file or a command
+  (`HENOSIS_KEYS_SECRET_FILE`, `HENOSIS_KEYS_SECRET_COMMAND`), and `henosis keys rotate`
+  changes it without downtime while `HENOSIS_KEYS_SECRET_PREVIOUS` still opens what the old
+  one sealed. `/api/health` says what is still sealed under the previous secret.
+- Spend limits can be typed in dollars, beside or instead of tokens, held against the
+  estimated cost at list price. A model with no known price is held by tokens only, and the
+  card says which those are.
+- A workspace can give an approval or a plan nobody answers a lifetime (off by default, 72
+  hours when turned on). When it passes the log says so, nothing is approved, and the agent
+  and the people it waited on are told once.
+
 - A person is reached when the app is closed. Web push goes to the devices they turn on in
   Settings, Notifications, with no outside service of ours (`henosis vapid`,
   `HENOSIS_VAPID_*`). Only things that wait on that person are sent, one notice per thing,
@@ -198,6 +217,22 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Changed
 
+- [server] A server of workspaces keeps a document per workspace for its teams and
+  projects, its people and its invitations, so one workspace's change no longer rewrites
+  everyone's. A store in the old shape is moved on its first start; an older build started
+  on a moved store sees no workspaces, so take a backup before upgrading
+  (`docs/20_hosting.md`). At 200 workspaces and 20,000 people a member joining wrote 3,985 kB
+  before and 5.6 kB after. One organisation keeps `orgs.json` and `users.json` whole.
+- [web] An idle tab no longer polls the inbox, the glance and the unread chat: the server
+  says so on the socket the tab holds (`you`), and a tab without one asks `GET /api/you`
+  every 15 seconds. A tab with a session open made 20 requests a minute idle and now makes 2.
+- [server] The audit trail keeps a bounded number of derived rows, and the folder store no
+  longer keeps every log it reads: memory after the audit questions on a 10,000-session
+  store went from 898 MB to 524 MB. A page deep in the trail and an export take about twice
+  as long, because rows are derived again.
+- [kernel] One event on a long session no longer copies its finished turns, notes and
+  checkpoints: 12 ms to 0.5 ms per event at 32,000 events.
+
 - [server] The members, the chat directory, the usage report and the audit trail are
   answered by page and filtered on the server; a manager's page is one request. Recorded
   audit rows are read as needed, and an export walks the trail a page at a time.
@@ -292,6 +327,10 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
   council members and rounds, and writes per person all have a ceiling.
 
 ### Fixed
+
+- The browser flows run in the full Chromium build in CI. Playwright's default headless
+  shell has no notifications in it, so the flows for notices while the app is closed had
+  failed in CI since they were added while passing locally.
 
 - A new session is made with the plan-first setting and the token budget its creator chose,
   however busy the server is. The page could reach a busy server before the session was
