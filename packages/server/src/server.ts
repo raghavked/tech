@@ -3482,6 +3482,8 @@ export class HenosisServer {
             title: msg.title ?? msg.sessionId,
             ownerId: ownerForNew,
             ownerName: this.orgs.user(userId)?.name ?? actor.name,
+            // Used only when this join makes the session: an existing one keeps its policy.
+            policy: msg.policy,
           });
           const sessionOwner = host.session.state().ownerId;
           const derived = ref ? this.orgs.sessionRole(userId, ref, sessionOwner) : null;

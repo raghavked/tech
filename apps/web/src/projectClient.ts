@@ -3,6 +3,7 @@
  * When the socket drops it re-dials with backoff and resubscribes; the fresh project
  * snapshot replaces what it held.
  */
+
 import {
   foldProject,
   type ProjectClientMessage,
@@ -13,6 +14,7 @@ import {
 } from "@henosis/fleet";
 import type { SessionPolicyPatch } from "@henosis/protocol";
 import { getIdentity } from "./identity.js";
+import { holdPolicy } from "./pendingPolicy.js";
 import { Reconnector, type Retry } from "./reconnect.js";
 
 /**
@@ -48,6 +50,7 @@ export function createSession(
     policy: SessionPolicyPatch;
   },
 ): Promise<void> {
+  holdPolicy(input.sessionId, input.policy);
   return new Promise((resolve) => {
     let ws: WebSocket;
     try {

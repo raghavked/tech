@@ -15,6 +15,7 @@ import type {
 import { copy } from "./copy.js";
 import { getIdentity } from "./identity.js";
 import { isQueueable, OfflineQueue, type QueuedMessage, queueKey } from "./offlineQueue.js";
+import { pendingPolicy, settlePolicy } from "./pendingPolicy.js";
 import { Reconnector, type Retry } from "./reconnect.js";
 import { wsBase } from "./shell.js";
 import { toast } from "./toast.js";
@@ -138,6 +139,9 @@ export class HenosisClient {
       // does not resend the whole list for every arrival.
       presence: "delta",
     };
+    // A session this browser is creating: the join makes it as asked if it gets there first.
+    const policy = pendingPolicy(opts.sessionId);
+    if (policy) join.policy = policy;
     return join;
   }
 
@@ -179,6 +183,8 @@ export class HenosisClient {
       const msg = JSON.parse(String(m.data)) as ServerMessage;
       switch (msg.type) {
         case "snapshot":
+          // The session exists: whatever it was made with is its policy from here on.
+          settlePolicy(opts.sessionId);
           this.reconnector.reset();
           this.emit({ reconnecting: false, retry: null });
           this.applySnapshot(msg.events, opts);

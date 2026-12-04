@@ -158,6 +158,47 @@ describe("websocket server", () => {
     b.close();
   });
 
+  it("a join that makes a session makes it as its creator asked; a session that exists keeps its policy", async () => {
+    // The page that opens a new session can reach a busy server before `session.create` was
+    // answered. Its join carries the same choices, so the session is not made with defaults.
+    const a = new Client(url);
+    await a.open();
+    a.send({
+      type: "join",
+      sessionId: "s-join-policy",
+      actor: ana,
+      token: "secret",
+      branch: "main",
+      policy: { planFirst: true, tokenBudget: 20000 },
+    });
+    const made = await a.until((s) => s.participants.ana?.role === "owner");
+    expect(made.policy.planFirst).toBe(true);
+    expect(made.policy.tokenBudget).toBe(20000);
+    // The `session.create` that arrives late changes nothing, and neither does another join.
+    a.send({ type: "project.subscribe", projectId: "default", userId: "ana" } as never);
+    a.send({
+      type: "session.create",
+      sessionId: "s-join-policy",
+      title: "Late",
+      policy: { planFirst: false, tokenBudget: 1 },
+    } as never);
+    const b = new Client(url);
+    await b.open();
+    b.send({
+      type: "join",
+      sessionId: "s-join-policy",
+      actor: bo,
+      token: "secret",
+      branch: "main",
+      policy: { planFirst: false, tokenBudget: 5 },
+    });
+    const seen = await b.until((s) => Boolean(s.participants.bo));
+    expect(seen.policy.planFirst).toBe(true);
+    expect(seen.policy.tokenBudget).toBe(20000);
+    a.close();
+    b.close();
+  });
+
   it("creates a plan-first session over the wire; a rating approves the plan and resumes the agent", async () => {
     const a = new Client(url);
     await a.open();

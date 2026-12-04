@@ -805,6 +805,13 @@ export const ClientMessage = z.discriminatedUnion("type", [
      * Absent (or `full`): the whole list every time anyone's presence changes, as before.
      */
     presence: z.enum(["full", "delta"]).optional(),
+    /**
+     * The creator's choices (plan first, a token budget) for a session this join creates.
+     * A session that already exists keeps the policy it was made with. The page that opens a
+     * new session sends them here as well as in `session.create`, so whichever of the two
+     * reaches a busy server first makes the session as the person asked.
+     */
+    policy: SessionPolicyPatch.optional(),
   }),
   z.object({ type: z.literal("directive"), input: DirectiveInput }),
   z.object({ type: z.literal("withdraw"), directiveId: z.string() }),
