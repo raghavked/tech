@@ -36,6 +36,10 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   use: {
     baseURL: `http://127.0.0.1:${WEB_PORT}`,
+    // The full Chromium build, headless. Playwright's default for headless runs is a cut-down
+    // "headless shell" that has no notifications or push in it: it says every permission is
+    // denied and the page crashes when a worker is handed a push (test/push.spec.ts).
+    channel: "chromium",
     // A preinstalled Chromium can be used instead of a download (e.g. cloud sandboxes).
     launchOptions: process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {},
   },
