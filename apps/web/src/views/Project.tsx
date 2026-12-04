@@ -166,18 +166,22 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
     plansWaiting > 0 ? copy.project.plansWait(plansWaiting) : null,
   ].filter((line): line is string => line !== null);
   // onboarding-empty-states: the new-session row's open state lives here so empty states can open it.
-  const [newOpen, setNewOpen] = useState(() => location.hash.includes("new=1"));
+  // Someone who reads this project (it is another team's) is not offered a session to start:
+  // the server would refuse it, so the page says who can let them in.
+  const mine = me?.projects.find((p) => p.projectId === projectId);
+  const readsOnly = mine?.role === "observer";
+  const [newOpen, setNewOpen] = useState(() => !readsOnly && location.hash.includes("new=1"));
   // "New session" pressed again while this page is already up: the address changes and the
   // page does not, so the form is opened and brought on screen from here.
   useEffect(() => {
     const onHash = () => {
-      if (!location.hash.includes("new=1")) return;
+      if (!location.hash.includes("new=1") || readsOnly) return;
       setNewOpen(true);
       showNewSessionForm();
     };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
-  }, []);
+  }, [readsOnly]);
   const inContention = new Set(open.flatMap((c) => c.sessionIds));
 
   // A project the server does not know (a mistyped or stale link): say so, with a way back,
@@ -269,7 +273,11 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                   spot="open"
                   title={copy.project.noSessionsOn(ref.name)}
                   text={copy.project.emptyLine}
-                  action={{ label: copy.project.startOne, onClick: () => setNewOpen(true) }}
+                  {...(readsOnly
+                    ? {}
+                    : {
+                        action: { label: copy.project.startOne, onClick: () => setNewOpen(true) },
+                      })}
                   ghost={
                     <>
                       <span>
@@ -336,30 +344,36 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
                     </button>
                   </div>
                 )}
-                <NewSessionRow
-                  open={newOpen}
-                  onOpen={setNewOpen}
-                  onCreate={(id, title, policy, priv) => {
-                    // A private session is private before it exists: the id is put on its
-                    // maker's list first, and nothing is made if that did not hold.
-                    const first = priv
-                      ? deskApi.setPrivacy(identity.userId, projectId, id, { private: true })
-                      : Promise.resolve(null);
-                    first
-                      .then(() =>
-                        // A socket of its own that waits for the server's answer, so the session exists
-                        // with its policy before the page opens it, even while this socket re-dials.
-                        createSession(wsUrl(), {
-                          projectId,
-                          userId: identity.userId,
-                          sessionId: id,
-                          title,
-                          policy,
-                        }).finally(() => navigate(paths.session(projectId, id, title))),
-                      )
-                      .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
-                  }}
-                />
+                {readsOnly ? (
+                  <p className="rowitem small muted" data-reads-only>
+                    {copy.project.readsOnly(mine?.teamName ?? null)}
+                  </p>
+                ) : (
+                  <NewSessionRow
+                    open={newOpen}
+                    onOpen={setNewOpen}
+                    onCreate={(id, title, policy, priv) => {
+                      // A private session is private before it exists: the id is put on its
+                      // maker's list first, and nothing is made if that did not hold.
+                      const first = priv
+                        ? deskApi.setPrivacy(identity.userId, projectId, id, { private: true })
+                        : Promise.resolve(null);
+                      first
+                        .then(() =>
+                          // A socket of its own that waits for the server's answer, so the session exists
+                          // with its policy before the page opens it, even while this socket re-dials.
+                          createSession(wsUrl(), {
+                            projectId,
+                            userId: identity.userId,
+                            sessionId: id,
+                            title,
+                            policy,
+                          }).finally(() => navigate(paths.session(projectId, id, title))),
+                        )
+                        .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
+                    }}
+                  />
+                )}
               </div>
             </section>
             {/* every artifact has its session: what the sessions wrote, and the way back (work/ProjectWork.tsx) */}
@@ -470,7 +484,7 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
               projectId={projectId}
               seq={slow}
               me={identity}
-              onStart={() => setNewOpen(true)}
+              onStart={() => !readsOnly && setNewOpen(true)}
             />
           </aside>
         </div>

@@ -33,6 +33,8 @@ export interface ProjectRef {
   teamName: string;
   projectId: string;
   name: string;
+  /** What the person may do in the project's sessions. `observer` reads and starts none. */
+  role?: string;
 }
 
 export interface Me {

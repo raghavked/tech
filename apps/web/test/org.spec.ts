@@ -184,6 +184,18 @@ test("an admin places people in teams, a lead manages their own, and someone out
       )
       .first(),
   ).toBeVisible({ timeout: 15_000 });
+  // The project's own page does not offer her a session to start there, even by the link
+  // that opens the form: it says who can add her.
+  await deePage.goto(`/#/p/${api}?new=1`);
+  await expect(deePage.locator("[data-reads-only]")).toHaveText(
+    "You read this project: it is the Payments team's. A lead of Payments or an admin of the workspace can add you to the team; then you can start sessions here.",
+  );
+  await expect(deePage.getByLabel("Title", { exact: true })).toHaveCount(0);
+  // She still works somewhere, so the sidebar's New session leads to a project she works in.
+  await expect(deePage.locator(".sidebar a.new, nav a.new").first()).toHaveAttribute(
+    "href",
+    new RegExp(`#/p/${org}-main\\?new=1$`),
+  );
   // In the team nobody was placed in, she works as before.
   await deePage.goto(`/#/p/${org}-main/s/dee-main-${t}`);
   const deeBox = deePage.getByLabel("Directive", { exact: true });

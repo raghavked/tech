@@ -1289,6 +1289,11 @@ export const copy = {
   },
 
   project: {
+    /** In place of "New session" for someone who reads the project and cannot start one. */
+    readsOnly: (team: string | null) =>
+      team
+        ? `You read this project: it is the ${team} team's. A lead of ${team} or an admin of the workspace can add you to the team; then you can start sessions here.`
+        : "You read this project. An admin can add you to its team; then you can start sessions here.",
     sessions: "Sessions",
     agents: "Agents",
     withOthers: (names: string[]) => ` with ${names.join(", ")}`,

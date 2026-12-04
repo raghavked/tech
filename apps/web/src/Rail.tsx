@@ -265,6 +265,11 @@ export const Rail = memo(function Rail({
     return [...out.values()];
   }, [projects]);
   const firstProject = projects[0]?.projectId ?? "default";
+  // Where "New session" leads: a project the person works in. Someone who only reads here
+  // (every project is another team's) is offered none, since the server would refuse it.
+  const workable = projects.filter((p) => p.role !== "observer");
+  const readsOnly = projects.length > 0 && workable.length === 0;
+  const startIn = workable[0]?.projectId ?? firstProject;
   // memory-browser: one "Memory" item per org (the default org when none is known).
   const loaded = me !== null;
   const shared = loaded && me.tenancy !== "workspaces";
@@ -305,7 +310,8 @@ export const Rail = memo(function Rail({
   const counts = railCounts(summary);
   const needsYou = glance.report?.needsYou ?? 0;
   const waiting = glance.report?.approvals ?? 0;
-  const newHref = unplaced ? paths.home() : paths.fleet(firstProject) + (identity ? "?new=1" : "");
+  const newHref =
+    unplaced || readsOnly ? paths.home() : paths.fleet(startIn) + (identity ? "?new=1" : "");
   const [collapsed, toggleCollapsed] = useRailCollapsed();
   useRailKeys(newHref);
   // On a phone the rail is a drawer over the page: opening it moves focus into it (to its
@@ -592,7 +598,7 @@ export const Rail = memo(function Rail({
           </div>
         )}
         {/* In no workspace yet there is no project to start a session in: nothing is offered. */}
-        {!unplaced && (
+        {!unplaced && !readsOnly && (
           <a className="new" href={newHref} title={copy.shell.newSessionKey}>
             <Icon d={ICONS.plus} />
             <span className="lbl">{copy.shell.newSession}</span>
