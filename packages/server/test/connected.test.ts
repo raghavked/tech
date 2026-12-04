@@ -354,10 +354,10 @@ describe("a connected document beside the chat", () => {
     expect(searched?.returned?.[0]).toMatchObject({ tool: "drive.search", count: 50 });
     expect(searched?.returned?.[0]?.ids).toHaveLength(20);
     const personal = rows.find((r) => r.sessionId === "offer" && r.returned);
-    expect(personal?.returned?.[0]).toMatchObject({
-      connector: "ana's Notes",
-      ids: ["Offer notes · https://notes.example.com/ana/offer"],
-    });
+    // A personal connector's answer is counted and never named: the title of a person's own
+    // document is not an admin's to read.
+    expect(personal?.returned?.[0]).toMatchObject({ connector: "ana's Notes", count: 1, ids: [] });
+    expect(JSON.stringify(rows)).not.toContain("Offer notes");
 
     // Nothing a document says, no signed link, and no connector's token is in any row.
     const all = JSON.stringify(rows);

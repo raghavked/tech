@@ -4974,7 +4974,7 @@ export const copy = {
         `${tool}: ${countWord(count)} ${count === 1 ? "item" : "items"}`,
       more: (shown: number, count: number) =>
         `${countWord(shown)} of ${countWord(count)} named. A call keeps 20 names at most.`,
-      foot: "Names and addresses only, never what a document says. An address is kept without its query.",
+      foot: "Names and addresses only, never what a document says. An address is kept without its query. What a personal connector returned is counted and not named.",
     },
     usage: {
       codeRuns: (n: number) =>

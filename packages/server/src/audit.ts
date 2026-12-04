@@ -526,12 +526,19 @@ export function sessionRows(session: Session, ctx: SessionRowContext): AuditRow[
           const label = e.payload.result.connector?.label ?? call?.name.split(".")[0];
           if (!call || !label) break;
           cur.destinations.add(label);
-          // What came back, by name and count (never the content), bounded per run.
+          // What came back, by name and count (never the content), bounded per run. A personal
+          // connector's answer is its owner's own data: the row keeps how many, not their names.
           const back = e.payload.result.returned;
+          const own = (e.payload.result.private?.length ?? 0) > 0;
           if (back && (cur.row.returned?.length ?? 0) < MAX_RETURNED_CALLS)
             cur.row.returned = [
               ...(cur.row.returned ?? []),
-              { connector: label, tool: call.name, count: back.count, ids: back.ids.slice(0, 20) },
+              {
+                connector: label,
+                tool: call.name,
+                count: back.count,
+                ids: own ? [] : back.ids.slice(0, 20),
+              },
             ];
           if (call.risk === "read") {
             push(cur.row.touched.connectors, label);

@@ -28,6 +28,17 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Added
 
+- An admin can let a workspace's agents run code in the model provider's own sandbox, so a
+  hosted workspace has code execution without a process on our server. Anthropic only, off
+  by default, audited; each run is in the session with its code and output, and its output
+  is untrusted to the guard. Tested against a stand-in, never against the provider. The
+  provider bills sandbox time itself, so no limit or estimate here includes it.
+- A document an agent read through a connector opens read-only in the Work panel for the
+  people who have that connector, with its source link and a passage to ask about. It is a
+  copy of what the connector returned, not the document's own editor.
+- The audit trail and its export name what each connector call returned: a count and
+  identifiers, never content, and a count only for a personal connector.
+- An agent is handed the text of a resource a connector's answer embeds.
 - Directory sync (SCIM 2.0). An identity provider adds, changes and removes people and
   groups with a provisioning token an admin makes in Settings (shown once, stored hashed,
   audited); a person it deactivates is taken out at once. Tested against stand-ins with the

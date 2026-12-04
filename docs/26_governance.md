@@ -143,9 +143,9 @@ from the answer's own structure (`packages/runner/src/connected.ts`): an answer 
 prose has a count and no names. The detail of a row lists them under "What connectors
 returned", and the export has them in `connector_returned`.
 
-An admin reads these for a personal connector too: the title of a document a person's own
-connector returned is in the trail, its text is not. A reader a private session's row is
-withheld from does not get them, and neither does a row of a deleted session.
+For a personal connector a row keeps the count and no identifiers: the title of a document a
+person's own connector returned is not an admin's to read. A reader a private session's row is
+withheld from gets neither, and neither does a row of a deleted session.
 
 **Desk answers** record how many sources were read, not their titles: the desk answers from
 what the asker may read, and an admin may not read all of it.

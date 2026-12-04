@@ -14,7 +14,8 @@ criterion by criterion, with where each claim can be checked in this repository.
   matters.
 - **Most of what is marked here was verified with automated tests on a scripted model**,
   not by a team using it for weeks with real provider keys. The provider adapters, the
-  guard and the connectors are tested against stand-ins this repository runs itself.
+  provider's code sandbox, the guard, the connectors and directory sync are tested against
+  stand-ins this repository runs itself.
 - **The rubric does not measure whether a product holds up at size.** We ran Henosis as a
   12-person company, a 250-person company and a Fortune 10 pilot before this page was
   written, and all three runs said "cannot adopt today". What they found and what has been
@@ -32,13 +33,13 @@ rates each criterion not important (left out), somewhat important (counts once) 
 | --- | --- | --- | --- |
 | 1 | A non-technical team can set it up without engineers | Fully (1) | On the hosted product a person makes an account, names a workspace, pastes a model key and invites people by link, all in the browser (`apps/web/test/accounts.spec.ts`, `workspaces.spec.ts`). Self-run needs someone who can run Docker (`docs/28_private_cloud.md`) |
 | 2 | Agents live next to software work, with a view of the work | Fully (1) | The work panel beside the conversation shows the files a session wrote, their diffs version to version, and a static preview of a page the agent built (`docs/23_work_panel.md`, `apps/web/test/work.spec.ts`). The preview is static files, not a running server process. A pull request is a session through the GitHub adapter on a self-run server |
-| 3 | Agents live next to document work, with a view of the work | Partly (0.5) | Documents a session writes are read, steered passage by passage and edited beside the chat. They are Henosis's own documents. There is no view of a Google Doc or a Notion page, which is what the rubric names |
-| 4 | Agents act in the team's tools, run code, and use a browser | Partly (0.5) | Tools: yes, through connectors (remote MCP servers, `docs/24_connectors.md`). Code: a self-run server gives agents a shell; the hosted product removes it, because the process would run beside every workspace's data, and has no sandbox to put it in. Browser: agents fetch and read web pages through the firewall (`docs/21_network_and_guard.md`); they do not drive a browser |
+| 3 | Agents live next to document work, with a view of the work | Partly (0.5) | Documents a session writes are read, steered passage by passage and edited beside the chat. A document an agent read through a connector (a Google Drive or Notion connector's answer) opens read-only beside the chat for the people who have that connector, with its source link and a passage to ask about (`docs/23_work_panel.md`). That is a copy of what the connector returned, not Google's or Notion's own editor, which is what the rubric names |
+| 4 | Agents act in the team's tools, run code, and use a browser | Partly (0.5) | Tools: yes, through connectors (remote MCP servers, `docs/24_connectors.md`). Code: a self-run server gives agents a shell; the hosted product removes it, because the process would run beside every workspace's data, and an admin can instead let agents run code in the model provider's own sandbox. That works with Anthropic only and is tested against a stand-in, never against the provider (`docs/21_network_and_guard.md`). Browser: agents fetch and read web pages through the firewall; they do not drive a browser |
 | 5 | The same session is reachable from the team's surfaces and devices | Partly (0.5) | Web on desktop and phone, a desktop shell (`docs/16_desktop_release.md`), and Slack and GitHub adapters on a self-run server. The hosted product has no Slack or GitHub connection, there is no Notion surface, and the mobile shell in `apps/mobile` is not in any app store |
 | 6 | Sessions are open to the team by default and can be made private | Fully (1) | Every session is open to its workspace; a private one is private before it exists and is no session at all to anyone off its list (`docs/25_desk_and_followups.md`, `packages/server/src/privacy.ts`) |
 | 7 | Agents remember across the whole team | Fully (1) | Organisation memory: what sessions learned is kept for the workspace, searched by every agent, with where each entry came from (`docs/14_organisation_memory.md`) |
 | 8 | Skills are captured from what worked and shared | Fully (1) | A correction that ended well is drafted as a skill from the session; a lead keeps it, or the workspace sets drafts to be kept without asking; the next session follows it (`docs/22_skills.md`, `apps/web/test/skills.spec.ts`) |
-| 9 | You can benchmark agents on your own workflows | Fully (1) | Finished sessions are proposed as benchmarks without anyone setting them up; an admin keeps or dismisses each; kept ones are run across models and the score is kept over time (`docs/27_benchmarks.md`). A score is a similarity to what the team approved, not a proof of correctness |
+| 9 | You can benchmark agents on your own workflows | Fully (1) | Finished sessions are proposed as benchmarks without anyone setting them up; each is kept unless a lead dismisses it; kept ones are run across models and the score is kept over time (`docs/27_benchmarks.md`). A score is a similarity to what the team approved, not a proof of correctness |
 | 10 | One agent answers, asks a named person, and follows up unprompted | Fully (1) | The workspace's desk agent answers from memory and past sessions, asks a named person when it lacks something and waits for them, and raises threads that went stale (`docs/25_desk_and_followups.md`) |
 | 11 | Agents can run in your own private cloud | Fully (1) | A standard option: two images and a compose file with Postgres, built and run end to end (`docs/28_private_cloud.md`). You build the images from source; none are published. One server serves at a time; a standby takes over in seconds, and nothing shares load |
 | 12 | Several models from different providers work on the same task | Fully (1) | A council seats agents on different providers at one table for one question (`docs/19_council.md`), and a workspace connects several providers at once |
@@ -69,10 +70,12 @@ and the two kinds of number should not be read side by side as if they were the 
 
 - **2** if "a running app preview" must be a live process and not static files: half.
 - **8 and 9** if "automatically" means with no person confirming: skills can be set to keep
-  themselves, benchmarks always wait for an admin. Half for 9.
+  themselves; a benchmark is made and kept by itself, but nothing runs one until a lead
+  starts it. Half for 9.
 - **11** if "standard option" means published images and a supported upgrade path: half.
 - **15** if "what data they accessed" must include every row a connector returned: the trail
-  names the connector and the call, not the rows.
+  names the connector, the call, how many items came back and their names where the answer
+  names them (a count only for a personal connector); not the rows or the text.
 - **16** if a limit in money must follow the provider's bill and not an estimate at list
   price: half.
 

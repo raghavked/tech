@@ -226,12 +226,10 @@ refused. `packages/server/test/work.test.ts` holds the probes.
 
 ## Limits, said plainly
 
-- **Hosted function.** Blobs live under `HENOSIS_DIR`, which on the hosted function is `/tmp`
-  and does not outlive an instance (docs/20_hosting.md). The log, and so the tree, the authors,
-  the turns and the causes, is in Postgres and survives; a file's content does not survive a
-  cold start there, and the panel says "This server no longer holds this version". A session
-  can still be resumed months later; its files can be read months later on a self-hosted
-  server, not yet on the hosted one. A `blobs` table is the fix.
+- **Hosted function.** On Postgres a file's content is kept in the database (the `blobs`
+  table), with the log, so both survive a cold start and a session's files can be read
+  months later on the hosted server as on a self-run one. With a folder store the contents
+  are under `HENOSIS_DIR` and live as long as that folder does.
 - **Text only.** The workspace holds text. Images and other binary files are not shown.
 - **No syntax colouring**, and no comments or suggestions on a document: a passage is steered
   through the composer, or edited directly.
