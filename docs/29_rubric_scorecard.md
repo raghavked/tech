@@ -40,7 +40,7 @@ rates each criterion not important (left out), somewhat important (counts once) 
 | 8 | Skills are captured from what worked and shared | Fully (1) | A correction that ended well is drafted as a skill from the session; a lead keeps it, or the workspace sets drafts to be kept without asking; the next session follows it (`docs/22_skills.md`, `apps/web/test/skills.spec.ts`) |
 | 9 | You can benchmark agents on your own workflows | Fully (1) | Finished sessions are proposed as benchmarks without anyone setting them up; an admin keeps or dismisses each; kept ones are run across models and the score is kept over time (`docs/27_benchmarks.md`). A score is a similarity to what the team approved, not a proof of correctness |
 | 10 | One agent answers, asks a named person, and follows up unprompted | Fully (1) | The workspace's desk agent answers from memory and past sessions, asks a named person when it lacks something and waits for them, and raises threads that went stale (`docs/25_desk_and_followups.md`) |
-| 11 | Agents can run in your own private cloud | Fully (1) | A standard option: two images and a compose file with Postgres, built and run end to end (`docs/28_private_cloud.md`). You build the images from source; none are published. One server process, no failover |
+| 11 | Agents can run in your own private cloud | Fully (1) | A standard option: two images and a compose file with Postgres, built and run end to end (`docs/28_private_cloud.md`). You build the images from source; none are published. One server serves at a time; a standby takes over in seconds, and nothing shares load |
 | 12 | Several models from different providers work on the same task | Fully (1) | A council seats agents on different providers at one table for one question (`docs/19_council.md`), and a workspace connects several providers at once |
 | 13 | In a shared conversation the agent uses only connectors everyone present can use | Fully (1) | Checked per person at each call: a personal connector is used only when every person in the conversation shares it (`docs/24_connectors.md`, `packages/server/src/connectors.ts`) |
 | 14 | Agents are firewalled, with intelligent filtering of risky actions | Fully (1) | An allow list of hosts per workspace, empty until an admin fills it, and a model-based guard that holds an outbound write for a person once the session has read private or untrusted content, with its reason (`docs/21_network_and_guard.md`, `apps/web/test/network.spec.ts`) |
@@ -109,16 +109,23 @@ Found and fixed since:
 
 Still true, and a reason not to adopt for some:
 
-- **One server process serves a database.** There is no second server to fail over to and no
-  way to spread load across servers.
+- **One server process serves a database at a time.** A second one can now run as a standby
+  and takes over when the first is gone: in the length of the lease plus the time it takes
+  to read the database, 6 to 16 seconds as measured, with nothing a browser was shown lost
+  and a running agent turn carried on (`docs/28_private_cloud.md`, "Standby"). It is active
+  and standby, measured on one machine. There is still no way to spread load across servers,
+  and the standby reads the whole database when it takes over.
 - **No directory sync (SCIM), no keys held in the customer's key-management service, no
   regional stores.**
 - **On the hosted product nothing reaches a person when the app is closed.** The hosted
   server has no mailer set, and push to a phone or a browser has no delivery service behind
   it yet.
-- **Some answers are still whole lists.** The people directory and a workspace's members
-  are sent in full, the audit rows are all held in memory, and every team and project of a
-  workspace is one document. Fine at 250 people; not measured beyond 1,000.
+- **Two documents still hold everyone.** Every team and project of every workspace is one
+  document, and every person another, so one workspace's change rewrites both. The lists
+  that were sent whole (the people directory, a workspace's members, the usage report, the
+  manager's page) are pages now, and the recorded audit rows are read as they are needed
+  (`docs/17_performance.md`, "Lists at the size of a company"). Measured at 1,000 people,
+  200 projects and 10,000 sessions; not beyond.
 - **A sign-in token revoked before it expires is not noticed** under company sign-in, and a
   person removed from the directory stays listed until the mapping changes.
 - **The hosted product runs on a demo-grade function and a shared database.** It is fine for

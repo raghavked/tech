@@ -4709,6 +4709,20 @@ export const copy = {
         "Your email address is not confirmed, so nothing is mailed. Confirm it under Account.",
     },
   },
+
+  /** Lists the server pages and filters: the members, the directory, a team's page, the trail's people. */
+  paged: {
+    /** A project the team's one answer did not carry (it was made a moment ago). */
+    notInAnswer: "This project was not in the server's answer. Look at the page again in a moment.",
+    /** The audit trail's person filter: a name is typed and the server offers the people who match. */
+    personFind: "type a name",
+    personFinding: "Looking for people.",
+    personNone: "Nobody in the workspace matches.",
+    personPick: "Choose one of the names offered.",
+    personMore: (n: number) =>
+      `Choose one of the names offered. ${countWord(n)} more match: type more of the name.`,
+    personChosen: (name: string) => `Only what ${name} asked for.`,
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

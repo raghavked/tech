@@ -87,6 +87,38 @@ export const PLAN_WAITING_SUMMARY = "plan proposed: waiting for ratings";
 
 const PLAN_TOOLS = new Set(["plan.propose", "plan.step"]);
 
+/**
+ * What a turn says in its session when it is picked up after the process that ran it stopped
+ * (it crashed, or another server took over). Calls that had begun and left no result are
+ * named: they are run again, and what they do outside the session may happen twice.
+ */
+export function resumeNote(
+  pending: readonly ToolCall[],
+  begun: ReadonlySet<string>,
+  waiting: ReadonlySet<string> = new Set(),
+): string {
+  const head = "The server stopped while this turn was running. The turn carries on from the log.";
+  if (pending.length === 0)
+    return `${head} No tool call was in progress; the model is asked again for the step it was on.`;
+  const names = (ids: ReadonlySet<string>) =>
+    pending.filter((c) => ids.has(c.id)).map((c) => c.name);
+  const twice = names(begun);
+  const held = names(waiting);
+  const fresh = pending.length - twice.length - held.length;
+  const parts: string[] = [];
+  if (twice.length)
+    parts.push(
+      `${twice.join(", ")} had begun and left no result, and ${twice.length === 1 ? "is" : "are"} run again now: what ${twice.length === 1 ? "it does" : "they do"} outside this session may happen twice. A call that needs approval is asked for again first.`,
+    );
+  if (held.length)
+    parts.push(`${held.join(", ")} still ${held.length === 1 ? "waits" : "wait"} for approval.`);
+  if (fresh > 0)
+    parts.push(
+      `${fresh === 1 ? "1 tool call" : `${fresh} tool calls`} had been decided and not begun, and ${fresh === 1 ? "is" : "are"} run now, once.`,
+    );
+  return `${head} ${parts.join(" ")}`;
+}
+
 export class Runner {
   private driving = false;
   private pending = false;
@@ -201,6 +233,8 @@ export class Runner {
   async runTurn(): Promise<TurnOutcome> {
     const { session, branch, agent } = this;
     let s = this.state();
+    // A turn that is open before this runner began one was left by a process that stopped.
+    const resuming = s.currentTurn !== null;
     if (!s.currentTurn) {
       session.turnStarted(branch, agent.id);
       s = this.state();
@@ -213,10 +247,21 @@ export class Runner {
       // An approved plan always has a step running while the agent works.
       this.autoStartStep();
       // Resume: finish tool calls the model already decided on but the dead runner never ran.
-      const open = s.currentTurn;
+      const open = resuming ? s.currentTurn : null;
       if (open) {
         const done = new Set(open.toolResults.map((r) => r.callId));
         const pending = open.toolCalls.filter((c) => !done.has(c.id));
+        // The log says what happened, in the session, before anything is run again.
+        const waiting = new Set(
+          Object.values(s.approvals)
+            .filter((a) => a.status === "pending")
+            .map((a) => a.call.id),
+        );
+        session.note(
+          branch,
+          agent.id,
+          resumeNote(pending, this.begun(open.startedSeq, done, waiting), waiting),
+        );
         if (pending.length) {
           log(`resuming turn ${turn}: ${pending.length} pending tool calls`);
           const yielded = await this.executeCalls(pending);
@@ -256,6 +301,27 @@ export class Runner {
     } catch (err) {
       return this.end("error", err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /**
+   * The calls of the open turn that had begun and have no result: `agent.tool.requested` is
+   * written before a call runs and `agent.tool.completed` after. A call that still waits for
+   * its approval has begun nothing.
+   */
+  private begun(
+    startedSeq: number,
+    done: ReadonlySet<string>,
+    waiting: ReadonlySet<string>,
+  ): Set<string> {
+    const begun = new Set<string>();
+    const events = this.session.events(this.branch);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (!e || e.seq < startedSeq) break;
+      const id = e.kind === "agent.tool.requested" ? e.payload.call.id : null;
+      if (id && !done.has(id) && !waiting.has(id)) begun.add(id);
+    }
+    return begun;
   }
 
   /** Execute calls in order, yielding at safe points. Returns the yield point, if any. */

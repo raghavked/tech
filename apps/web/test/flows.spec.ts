@@ -3,7 +3,9 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 /**
  * Flows beyond the smoke: project direction, peer contention, fork and fold, memory, inbox.
  * Each flow runs in its own project (see test/fixtures/orgs.json) because path claims are per
- * project and never expire: two sessions writing PLAN.md in one project would refuse each other.
+ * project and are held while their session is at work (they are let go when it comes to rest
+ * or says nothing for an hour): two sessions writing PLAN.md in one project at the same time
+ * would refuse each other.
  * Locators use roles and labels only, and every test stays under thirty seconds against the
  * scripted model.
  */

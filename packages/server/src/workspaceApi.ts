@@ -6,7 +6,9 @@
  *                                                teams and projects, and what each runs on
  *   POST   /api/workspaces            { name }   make one; the caller is its admin
  *   PUT    /api/workspaces/:org       { name }   rename (admin)
- *   GET    /api/workspaces/:org/members          members; for an admin, the invitations too
+ *   GET    /api/workspaces/:org/members?q=&role=&limit=&offset=
+ *            a page of the members (50 unless asked, 200 at most), filtered by name, address
+ *            or id and by role, with how many there are in all; for an admin, the invitations too
  *   PUT    /api/workspaces/:org/members/:user { role }   admin or member (admin)
  *   DELETE /api/workspaces/:org/members/:user    remove a member (admin), or leave (oneself)
  *   POST   /api/workspaces/:org/invites { role?, email? }   an invitation link; the token is
@@ -39,6 +41,17 @@ import { bearerOf, RequestError, readJson } from "./http.js";
 import { cleanKey, type KeyStatus, type KeyVault } from "./keys.js";
 import type { ModelFactory, ModelSource } from "./models.js";
 import { type OrgRegistry, WorkspaceError, type WorkspaceRole } from "./orgs.js";
+
+/** Members on one page of `GET /api/workspaces/:org/members`, and the most one request may ask for. */
+export const MEMBERS_PAGE = 50;
+export const MEMBERS_PAGE_MAX = 200;
+
+/** A whole number from the query, at least 0 and at most `max`; `fallback` when absent or not one. */
+export function intParam(url: URL, key: string, fallback: number, max: number): number {
+  const raw = url.searchParams.get(key);
+  const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+  return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+}
 
 export const WORKSPACES_PATH =
   /^\/api\/workspaces(?:\/([^/]+)(?:\/(members|invites|teams|projects|model|models)(?:\/([^/]+))?)?)?$/;
@@ -293,12 +306,43 @@ export function handleWorkspaceApi(
     if (part === "members") {
       // People's addresses are for the people of the workspace.
       const inside = ctx.orgs.isMember(userId, orgId);
-      const answer = () =>
-        json(200, {
-          members: ctx.orgs.members(orgId).map((p) => (inside ? p : { ...p, email: null })),
-          invites: isAdmin() ? ctx.orgs.invitesOf(orgId) : [],
+      // A page, never the whole workspace: the filter and the place in the list ride on the
+      // request, also on one that changes a role or removes a person, so the answer to a
+      // change is the page the person is looking at.
+      const answer = () => {
+        const all = ctx.orgs.members(orgId);
+        const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+        const role = url.searchParams.get("role");
+        const matched = all.filter((p) => {
+          if ((role === "admin" || role === "member") && p.role !== role) return false;
+          if (!q) return true;
+          return (
+            p.name.toLowerCase().includes(q) ||
+            p.id.toLowerCase().includes(q) ||
+            Boolean(inside && p.email?.toLowerCase().includes(q))
+          );
+        });
+        const limit = Math.max(1, intParam(url, "limit", MEMBERS_PAGE, MEMBERS_PAGE_MAX));
+        let offset = intParam(url, "offset", 0, Number.MAX_SAFE_INTEGER);
+        // A page that emptied (its last person was removed) is answered as the one before it.
+        if (offset > 0 && offset >= matched.length)
+          offset = Math.max(0, Math.floor((matched.length - 1) / limit) * limit);
+        return json(200, {
+          // People's addresses are for the people of the workspace.
+          members: matched
+            .slice(offset, offset + limit)
+            .map((p) => (inside ? p : { ...p, email: null })),
+          total: all.length,
+          matched: matched.length,
+          admins: all.filter((p) => p.role === "admin").length,
+          offset,
+          next: offset + limit < matched.length ? offset + limit : null,
+          // The invitations still open: the ones an admin can act on. A used or withdrawn
+          // one is in the audit trail, not in every answer about the members.
+          invites: isAdmin() ? ctx.orgs.invitesOf(orgId).filter((i) => i.state === "open") : [],
           canManage: isAdmin(),
         });
+      };
       if (!item) return method === "GET" ? answer() : json(405, { error: "GET" });
       if (method === "PUT") {
         needAdmin("change a role");

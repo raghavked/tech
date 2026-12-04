@@ -3,7 +3,8 @@
  * folder; every log folds to the same head hash on each side, and a copy that does not is
  * refused.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chat } from "@henosis/chat";
@@ -166,5 +167,69 @@ describe("henosis migrate", () => {
     expect(table).toContain("MISMATCH (head hash differs)");
     expect(table).toContain("5 of 7 did not verify; the migration is not complete.");
     await pg.close();
+  });
+
+  it("copies the contents of the files sessions wrote into the database and back, and checks each against its hash", async () => {
+    const root = mkdtempSync(join(tmpdir(), "henosis-mig-files-"));
+    const out = mkdtempSync(join(tmpdir(), "henosis-mig-files-back-"));
+    try {
+      const source = seed(root);
+      // The versions of two sessions' files, as a folder store keeps them beside each log.
+      const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+      const files = { demo: ["# hi", "# hi there", "export const a = 1;\n"], other: ["notes"] };
+      for (const [id, versions] of Object.entries(files)) {
+        mkdirSync(join(root, "sessions", id, "blobs"), { recursive: true });
+        for (const text of versions)
+          writeFileSync(join(root, "sessions", id, "blobs", sha(text)), text);
+      }
+      const db = newDb();
+      const pg = new PostgresStore(memPool(db));
+      await pg.ensureSchema();
+      const up = await migrateStore(source, pg);
+      expect(up.ok).toBe(true);
+      expect(up.rows.filter((r) => r.kind === "files")).toEqual([
+        { kind: "files", id: "demo", branches: 0, events: 3, from: "3", to: "3", ok: true },
+        { kind: "files", id: "other", branches: 0, events: 1, from: "1", to: "1", ok: true },
+      ]);
+      expect(renderMigrateTable(up)).toContain(
+        "7 verified; every head hash matches. 4 file versions of 2 sessions copied.",
+      );
+      // The database holds each one under its hash, with the content it names.
+      const held = await pg.readBlobs(null, 100);
+      expect(held.map((b) => `${b.scope}:${b.content}`).sort()).toEqual(
+        ["demo:# hi", "demo:# hi there", "demo:export const a = 1;\n", "other:notes"].sort(),
+      );
+      expect(held.every((b) => sha(b.content) === b.hash)).toBe(true);
+      // A second run copies nothing twice and still verifies.
+      expect((await migrateStore(source, pg)).ok).toBe(true);
+      expect(await pg.readBlobs(null, 100)).toHaveLength(4);
+
+      // And back out into a folder: the files are beside the logs again.
+      const target = new FileStore(out);
+      const down = await migrateStore(pg, target);
+      expect(down.ok).toBe(true);
+      for (const [id, versions] of Object.entries(files))
+        for (const text of versions)
+          expect(readFileSync(join(out, "sessions", id, "blobs", sha(text)), "utf8")).toBe(text);
+
+      // A version whose content is not what its name says is not copied, and the run says so.
+      writeFileSync(join(root, "sessions", "other", "blobs", sha("gone")), "something else");
+      const again = new PostgresStore(memPool(newDb()));
+      await again.ensureSchema();
+      const bad = await migrateStore(source, again);
+      expect(bad.ok).toBe(false);
+      expect(bad.rows.find((r) => r.kind === "files" && r.id === "other")).toMatchObject({
+        ok: false,
+        from: "2",
+        to: "1",
+        reason: "1 file version did not match the hash in the name",
+      });
+      expect(bad.rows.find((r) => r.kind === "files" && r.id === "demo")?.ok).toBe(true);
+      await pg.close();
+      await again.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 });

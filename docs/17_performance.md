@@ -353,11 +353,96 @@ desktop and 64 px past it on a phone; it now ends at the track's edge on both (5
 - The idle tab's 20 requests a minute are the rail (2), the inbox, the glance and the chat's
   unread counts (6 each). The last three still poll every 10 seconds. The rail's answer is
   326 kB at this size, since it lists eight sessions at rest for every project.
-- `GET /api/workspaces/:org/members` and `GET /api/chat/:org/directory` still answer everyone
-  (the new-group sheet reads 3.5 MB at this size); the pages filter and page what they draw,
-  and the chat page now reads the directory once a minute instead of every five seconds.
-- The project page still waits on `GET /api/usage`, which reads sessions at rest from the
-  store.
-- The audit page's person and project filters are still `<select>` lists of everyone.
-- The manager's page still reads each project of its team (a page of its sessions and its
-  state); a team of twenty projects is 74 requests.
+- The members, the directory, the usage report, the audit page's person filter and the
+  manager's page were whole lists here; "Lists at the size of a company" below is what they
+  are now.
+
+## Lists at the size of a company
+
+The answers that were whole lists are pages now, filtered on the server, and answered from
+what is already summarised.
+
+### What changed
+
+- **`GET /api/workspaces/:org/members`** answers a page (50 unless `limit` asks, 200 at
+  most) with `q` (name, address, id) and `role`, and says how many people there are and how
+  many matched. A change to a member is answered with the page the person was looking at.
+  Settings asks for ten at a time and sends what is typed to the server. An admin's answer
+  carries the invitations that are still open (at most `HENOSIS_MAX_INVITES`), no longer the
+  used and withdrawn ones.
+- **`GET /api/chat/:org/directory`** answers a page of people, of agents and of member models
+  (50 each unless `limit` asks), filtered by `q`, with totals. It opens no project: the
+  agents are the sessions each project's summary lists (the live ones and the latest eight
+  at rest), with what each is on and what it has spent kept in the summary. `ids` and
+  `sessions` name the people and agents the page must be able to name whatever page they are
+  on (the members of the groups on screen). The new-group sheet asks the server for what is
+  typed. A session that has been at rest for long is not offered by the directory; it is on
+  its project's page.
+- **`GET /api/teams/:team/board`** is the manager's page in one request: each project of the
+  team with its live sessions and its latest twenty (`recent`, 100 at most), the people its
+  ledger names and what is contended.
+- **`GET /api/usage`** sends its two long lists a page at a time (`sessions`, `people`: 100
+  unless asked, 500 at most) with `sessionsTotal`, `usersTotal` and `turnsCounted`; the
+  totals, the projects, the providers and the forecast are still over everything in scope.
+  It reads only the ledgers and logs in scope (a report on one project used to read every
+  log on the server), and what a session at rest added is kept in memory once counted, so a
+  second report reads no log. The memory is the process's: the first report after a start
+  reads each log in scope once.
+- **The audit trail** (`GET /api/governance/:org/audit`) is picked a page at a time out of
+  the stream of rows, without building and sorting the whole trail. The recorded rows
+  (`audit-rows.<workspace>.<n>`, documents of 500) are no longer all in memory: a server
+  counts them from the names of the documents and the length of the last, reads the
+  documents a question needs, and keeps 16 of them (8,000 rows) at the most. An export walks
+  the trail a page of 10,000 rows at a time. The person filter is a name typed and looked up
+  among the workspace's members; the project filter lists the workspace's projects. A page
+  that would begin past the first 20,000 rows is refused with a sentence that says to narrow
+  the filter or export.
+
+### Numbers
+
+One workspace of 1,000 people, 200 projects in ten teams, 10,000 finished sessions (one
+turn of the scripted model each) and 20,000 recorded audit rows on the folder store (455 MB),
+made and measured with `scripts/lists-at-size.mjs`. "Before" is commit 21dfe2a. Each route
+was asked once after a start (cold) and five more times (warm, the median); the machine was
+doing other work, so two runs of each build are given as a range.
+
+| | Before | After |
+| --- | --- | --- |
+| Members, as a member reads them | 76 kB (all 1,000), 3 to 5 ms | 3.9 kB (50 of 1,000), 2 to 5 ms |
+| Members, a name typed | 76 kB (the filter was the page's) | 0.2 kB, 1 to 3 ms |
+| Directory | 2,461 kB; 860 to 1,890 ms cold, 51 to 112 ms warm; opened all 200 projects (memory 144 to 351 MB) | 29 kB; 21 to 59 ms cold, 6 to 10 ms warm; opened none (memory 118 to 122 MB) |
+| Directory, a name typed | 2,461 kB | 0.4 kB, 5 to 12 ms |
+| Manager's page, a team of 20 projects | 60 requests, 1,757 kB, 67 to 94 ms with every project already open | 1 request, 600 kB, 8 to 12 ms |
+| Usage of the workspace | 2,347 kB; 943 to 1,421 ms cold, 789 to 1,504 ms warm; memory to 1,407 MB | 188 kB; 1,778 to 3,034 ms cold, 85 to 178 ms warm; memory to 440 MB |
+| Usage of one project | 673 to 1,539 ms (every log on the server was read) | 2 to 5 ms |
+| Audit, first page | 112 kB; 2,182 to 2,732 ms cold, 117 to 159 ms warm | 78 kB; 1,998 to 3,397 ms cold, 207 to 417 ms warm |
+| Audit export, CSV (30,000 rows, 6.5 MB) | 193 to 325 ms | 1,378 to 2,327 ms |
+| Memory after start | 139 to 140 MB | 102 to 114 MB |
+| Memory after all of the above | 1,608 to 1,712 MB | 1,236 to 1,283 MB |
+
+Three of these got slower, on purpose or as a cost:
+
+- The first usage report after a start folds the 200 ledgers and reads the 10,000 logs once
+  (before, the directory had already paid for opening every project). Every report after it
+  is about a tenth of what it was.
+- An audit page on the folder store reads the documents of recorded rows from disk as it
+  walks them, since only 16 are kept. On Postgres the documents are already in the mirror's
+  memory and that cost is not there.
+- An export makes one pass over the trail for every 10,000 rows it sends, in exchange for
+  holding one page at a time.
+
+### What is not done
+
+- The memory after an audit question is still large (1.2 GB here). It is not the recorded
+  rows any more: it is the rows derived from the 10,000 session logs, which are computed
+  once per session and kept. They are not bounded yet.
+- The usage report's `byProvider` still lists every person under each provider, and
+  `byProject` every project.
+- The directory's `models` are a page with `q`, and the convene sheet still shows the page
+  it gets without a search of its own.
+- A project with more than 500 sessions shows a budget only on the 500 that spent the most.
+- The audit page's project filter is a `<select>` of the workspace's projects (1,000 at the
+  most).
+- Every team and project of every workspace is still one document (`orgs`), and every
+  person one (`users`).
+- The three polls of an idle tab are as they were.

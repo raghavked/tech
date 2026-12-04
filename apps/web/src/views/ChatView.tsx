@@ -80,8 +80,23 @@ export function ChatView({
   const s = snap.state;
   const meId = identity.userId;
   const orgName = me?.projects.find((p) => p.orgId === orgId)?.orgName ?? orgId;
-  // The pickers' source: who is in the organisation and which agents are live; looked at now and then.
-  const directory = useFetch(() => api.chatDirectory(orgId), orgId);
+  // Who is in the organisation and which agents are live: a page of each, and beside it the
+  // people and agents of the groups this person is in, so every member can be named and every
+  // agent's state shown whatever page of the workspace they are on. Looked at now and then.
+  const need = useMemo(() => {
+    const ids = new Set<string>();
+    const sessions = new Set<string>();
+    for (const g of Object.values(s?.groups ?? {})) {
+      if (!g.members.some((m) => m.kind === "human" && m.userId === meId)) continue;
+      for (const m of g.members) {
+        if (m.kind === "human") ids.add(m.userId);
+        else sessions.add(m.sessionId);
+      }
+    }
+    return { ids: [...ids].sort().slice(0, 200), sessions: [...sessions].sort().slice(0, 200) };
+  }, [s?.groups, meId]);
+  const needKey = `${need.ids.join(",")}|${need.sessions.join(",")}`;
+  const directory = useFetch(() => api.chatDirectory(orgId, need), `${orgId}|${needKey}`);
   useEffect(() => {
     // The directory is the whole organisation: read on a slow beat while the tab is on screen,
     // when it wakes, and when the fleet changes; never every few seconds.

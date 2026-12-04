@@ -13,7 +13,7 @@ and nothing else.
 | --- | --- |
 | `Dockerfile`, target `server` | the Henosis server (`henosis serve`), port 7700, running as the unprivileged `node` user, state under `/data` or in Postgres |
 | `Dockerfile`, target `web` | the landing page and the web app as files behind Caddy, which also passes `/ws` and `/api/*` to the server |
-| `deploy/compose.yaml` | the two images and a Postgres database on one machine |
+| `deploy/compose.yaml` | the two images and a Postgres database on one machine, and with the `standby` profile a second server that takes over when the first is gone |
 | `deploy/Caddyfile` | the web front's routes, the same ones `vercel.json` gives the hosted deployment |
 | `deploy/.env.example` | the settings to fill in |
 
@@ -31,7 +31,8 @@ until an admin connects a model key in Settings, Workspace (`docs/20_hosting.md`
 and keys").
 
 `GET /api/health` on the same port answers what is running: the store, the sign-in mode,
-whether keys can be connected.
+whether keys can be connected. `GET /api/ready` answers 200 only from a server that is
+serving (see "Standby").
 
 ### Settings
 
@@ -56,6 +57,8 @@ whether keys can be connected.
 | `HENOSIS_OFFLINE` | `0` by default; `1` | `1` blocks every call to a model provider: connected keys are kept and not used |
 | `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | optional | what one workspace and one person may hold; the defaults (200 teams, 1000 projects, 500 open invitations) suit a company of a few hundred (`docs/20_hosting.md`, "Limits") |
 | `HENOSIS_METRICS_TOKEN` | optional; a long random string | lets your monitoring read `GET /api/metrics` in the Prometheus text format (`docs/20_hosting.md`, "Metrics and request ids") |
+| `COMPOSE_PROFILES`, `HENOSIS_SERVER` | optional; `standby` and `server:7700 standby:7700` | start a second server that waits, and tell the web front about both (see "Standby") |
+| `HENOSIS_LEASE_TTL` | optional; seconds, 3 to 300, 15 by default | how long a server that stopped is waited for before the other takes over, and how long a server may go without reaching the database before it must stop (see "Standby") |
 
 ### TLS
 
@@ -120,11 +123,161 @@ themselves and pick up from the last event they hold. People see "Reconnecting" 
 as the start takes. The store's tables are created and brought up to date by the server
 when it starts; there is no separate migration step.
 
+## Standby
+
+A second server can run beside the first. It serves nothing while the first serves. When the
+first is gone (its process died, its machine stopped, it froze), the second takes the
+database, reads it, and serves; open browsers reconnect to it by themselves. This is active
+and standby. It is not two servers sharing the load.
+
+```
+# in deploy/.env
+COMPOSE_PROFILES=standby
+HENOSIS_SERVER=server:7700 standby:7700
+
+docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
+```
+
+### How it works
+
+- **One server holds the database's lease** (a row in the `leases` table) and renews it
+  every third of its length. The lease is 15 seconds unless `HENOSIS_LEASE_TTL` says
+  otherwise. Both servers run `henosis serve --standby`: one that finds the lease held
+  waits, asking about once a second, instead of ending.
+- **When the lease runs out, a waiting server takes it**, reads the database into memory,
+  and serves. If Docker has already started the stopped server again by then, either of the
+  two may be the one that takes it; the other waits.
+- **A server that comes back after another took the lease ends itself.** A process that was
+  frozen finds out the first time it looks at its lease when it wakes, writes
+  `another server now serves this database; stopping`, and exits; Docker starts it again
+  and it waits. What it still wanted to write is refused by the database: every write
+  checks the lease row in its own transaction, so a server that lost the lease changes
+  nothing, whatever it had queued.
+- **The lease is counted on the database's clock.** Each server measures how far its own
+  clock is from the database's and compares the database's time, so two machines whose
+  clocks disagree do not take the database from each other.
+- **The web front sends requests to the server that serves.** It asks each server
+  `GET /api/ready` once a second (`deploy/Caddyfile`) and passes `/ws` and `/api/*` to the
+  one that answers 200.
+
+| Route | A server that serves | A standby that waits | A server that is loading, or lost the lease, or cannot reach the database |
+| --- | --- | --- | --- |
+| `GET /api/health` | 200, `"serving": true` | 200, `"serving": false, "waiting": true` | 503 with `Retry-After` |
+| `GET /api/ready` | 200 | 503 with `Retry-After` | 503 with `Retry-After` |
+| anything else | answered | 503 with `Retry-After` | 503 with `Retry-After` |
+
+So the container's own health check (`/api/health`) leaves a waiting standby alone, and
+nothing that routes by `/api/ready` sends it a request.
+
+### What a person sees during a takeover
+
+- The page says "Reconnecting" from the moment its socket drops until the other server
+  serves. It does not reload. When it is back, the session carries on from the last event
+  the browser holds: the server sends only what came after it.
+- If the server froze instead of dying, its sockets stay open and say nothing. The web app
+  asks "are you there" on every open socket every five seconds, and treats one that did not
+  answer by the next time as dropped. So a frozen server is noticed after 5 to 10 seconds.
+- A page that asks for something meanwhile shows one line, "the server is busy", and asks
+  again by itself. A change that was sent and not answered was not made: the app says so and
+  never sends it twice.
+- Nothing a person was shown is lost. An event is sent to a browser only after the database
+  has it.
+- **An agent turn that was running carries on.** The server that takes over opens the
+  sessions that were at work (within a few seconds of starting, or at once when someone
+  opens one), and the turn goes on from the log. The first thing it writes into the session
+  is a note that says what happened, for example:
+  "The server stopped while this turn was running. The turn carries on from the log.
+  workspace.write had begun and left no result, and is run again now: what it does outside
+  this session may happen twice. A call that needs approval is asked for again first."
+  A tool call the model had decided and the old server had not begun runs once. One that
+  had begun and left no result is run again, and the note names it. One that was waiting
+  for an approval still waits for the same approval.
+
+### How long it takes
+
+A takeover takes what is left of the lease (between two thirds of it and all of it), plus the
+time a server takes to read the database, plus up to a second for the web front to notice.
+Measured with `scripts/standby-check.mjs` on one machine with `deploy/compose.yaml`: six
+sessions each in the middle of an agent turn, one of them open in a browser, the serving
+server's process sent SIGKILL or SIGSTOP.
+
+| Lease | Database | Signal | Runs | A server serves again after | Sockets back after | The browser said "Reconnecting" |
+| --- | --- | --- | --- | --- | --- | --- |
+| 15 s (default) | under 40,000 events | SIGKILL | 3 | 11.5 to 15.6 s | 11.8 to 15.6 s | from 0.1 to 0.2 s until 11.8 to 17.5 s |
+| 15 s (default) | under 40,000 events | SIGSTOP | 3 | 14.1 to 14.9 s | 14.8 to 15.3 s | from 9.0 to 9.1 s until 14.4 to 15.3 s |
+| 6 s | under 60,000 events | SIGKILL | 4 | 4.6 to 7.2 s | 5.4 to 8.3 s | from 0.2 s until 6.0 to 8.2 s |
+| 6 s | under 60,000 events | SIGSTOP | 4 | 4.6 to 8.4 s | 8.6 to 9.7 s | from 9.0 to 9.4 s until 9.9 to 10.4 s |
+| 6 s | about 150,000 events | SIGKILL | 2 | 6.5 to 7.9 s | 7.1 to 8.6 s | from 0.3 s until 7.1 to 8.5 s |
+| 6 s | about 150,000 events | SIGSTOP | 2 | 10.3 to 10.8 s | 10.5 to 11.1 s | from 8.2 to 8.6 s until 10.2 to 11.0 s |
+| 6 s | 269,000 events, 23,000 file versions, 202 MB | SIGKILL | 4 | 9.2 to 9.4 s | 9.8 to 11.4 s | from 0.2 to 0.5 s until 9.8 to 11.0 s |
+| 6 s | the same | SIGSTOP | 2 | 8.4 to 8.6 s | 9.3 to 9.4 s | from 9.0 s until 10.0 s |
+
+In all 24 runs every event a browser had been shown before the stop was in the log
+afterwards, at the same place (between 2,500 and 3,700 events a run), and the browser came
+back without a reload. In the 22 runs that held a turn open in each of the six sessions,
+all six said so in their session as the first thing the new server wrote, and ended once
+the approval they waited for was given to it. A frozen server ended itself 0.2 to 1.0
+seconds after it woke and was waiting again 1.8 to 3.7 seconds after it woke. Three more
+runs were stopped by the check script itself, which at first watched only the standby and
+did not expect the stopped server's own container to be the one that took over; it now
+watches both.
+
+Reading the database took about half a second under 40,000 events and 2.6 to 3.9 seconds at
+269,000: that part grows with what the database holds (`docs/17_performance.md`). With a
+6-second lease a frozen server is replaced before a browser has noticed it is frozen (the
+"are you there" takes 5 to 10 seconds), so the sockets come back 9 to 10 seconds after the
+freeze whatever the lease. The two SIGSTOP runs at 150,000 events took two seconds longer
+than the ones at 269,000 and we do not know why.
+
+The turns in these runs were waiting for an approval inside the turn, because a turn of the
+scripted model is over in milliseconds: the model had decided a call, the call had been asked
+for, nothing had run. A tool call cut off in the middle of running is covered by a test
+(`packages/server/test/standby.test.ts`: the call runs again on the server that takes over,
+and the note names it), not by these runs.
+
+### A shorter lease
+
+`HENOSIS_LEASE_TTL=6` (seconds; 3 at the least) makes a takeover that much faster. The
+trade: the lease is also how long a serving server may go without reaching the database. A
+server that cannot renew for a whole lease (the database restarted, the network between
+them dropped, the machine stalled) stops answering, and if another server took the lease
+meanwhile it ends itself. With a standby running, a short lease turns a database pause of
+that length into a takeover. Without a standby it only makes the server stop answering
+sooner. Keep it well above the longest pause your database has in normal running (a
+failover of a managed Postgres is often 30 seconds or more; the server waits that out
+without a standby, and with one the two will swap). Set the same value on both servers.
+
+### On two machines
+
+The compose file runs both servers on one machine, which covers a process that dies or
+freezes and nothing else. For a standby that outlives a machine, run the server image on a
+second machine with the same `HENOSIS_DATABASE_URL` and `HENOSIS_KEYS_SECRET`, the same
+`HENOSIS_LEASE_TTL`, and `--standby`, and put the two behind a web front or a load balancer
+that asks each `GET /api/ready` and sends requests to the one that answers 200. The server
+keeps nothing a takeover needs on its own disk.
+
+### What is still not there
+
+- **It is active and standby.** One server answers at a time. A second server adds no
+  capacity.
+- **The standby is cold.** It reads the whole database when it takes over, so the takeover
+  grows with the data. It does not follow the serving server's writes while it waits.
+- **The database is one database.** If Postgres is down, both servers wait for it. Its own
+  replication and failover are yours.
+- **A request in flight when the server died is not answered.** The app asks again for
+  reads. A change is reported as not made; the person does it again.
+- **A tool call in flight is run again**, with the note above. A tool that sends something
+  outside (a connector's write) may send it twice. A call that needed approval is asked for
+  again before it runs.
+- **This was measured on one machine.** Two machines, a cut network between a server and
+  the database, and a load balancer other than the Caddy in this repository follow from how
+  the lease works and were not run.
+
 ## Your own database
 
 To use a Postgres you already run (a managed service, a cluster your team operates), drop
 the `db` service and set `HENOSIS_DATABASE_URL` on `server` to it. The server creates its
-tables (`branches`, `events`, `docs`, `leases`) in the first schema of the role's
+tables (`branches`, `events`, `docs`, `blobs`, `leases`) in the first schema of the role's
 `search_path`, so give it a role that owns one schema and nothing else. Use a direct
 connection or a session-mode pooler, as the hosted deployment does; a transaction-mode
 pooler has not been tried.
@@ -134,15 +287,20 @@ pooler has not been tried.
 There are no manifests in this repository. The two images run anywhere containers do, under
 these rules:
 
-- **One server replica.** A server folds its logs in memory and is the only writer of its
-  database (`docs/20_hosting.md`, "Known limits"). A second replica that starts beside it
-  does not corrupt anything: it waits, answering 503 with `Retry-After`, until the first is
-  gone. So use one replica and a `Recreate` strategy, not a rolling update with two.
+- **One server serves.** A server folds its logs in memory and is the only writer of its
+  database (`docs/20_hosting.md`, "Known limits"). A second one that starts beside it does
+  not corrupt anything: without `--standby` it answers 503 for a lease's length and ends;
+  with `--standby` it waits and takes over when the first is gone ("Standby"). Either one
+  replica with a `Recreate` strategy, or two that both run `--standby` with the readiness
+  probe below, so that only the one that serves gets traffic.
 - **The web front can have as many replicas as you like.** It holds no state.
 - **Route `/ws` and `/api/*` to the server and everything else to the web front**, or put
   the web front in front and let it do that, as the compose file does. `/ws` is a websocket:
   the ingress must allow upgrades and an idle timeout longer than a minute.
-- **Health:** `GET /api/health` on the server, port 7700.
+- **Health:** `GET /api/health` on the server, port 7700, says the process is alive: use it
+  as the liveness probe, with room for a start (it answers 503 while the database is read).
+  `GET /api/ready` says the process is serving: use it as the readiness probe. A standby
+  that waits is alive and not ready.
 - **Metrics:** `GET /api/metrics` on the same port, with `Authorization: Bearer` and the
   value of `HENOSIS_METRICS_TOKEN`. It reports memory, open sockets, hosted sessions, the
   database queue and whether the database is away, and request counts and durations.
@@ -168,9 +326,9 @@ for a registry mirror of the three base images.
 
 ## What this is not, yet
 
-- **No second server to fail over to.** One process serves a database. If its machine dies,
-  the server is down until it starts again somewhere, and then it reads back what Postgres
-  holds. Nobody can work during it.
+- **One server answers at a time.** A standby takes over when the serving server is gone, in
+  about the length of the lease plus the time it takes to read the database ("Standby").
+  Nobody can work during those seconds, and two servers do not share load.
 - **Memory follows the data.** The server keeps what it serves in memory. Plan the machine
   by the size of the organisation and watch it (`docs/17_performance.md`).
 - **No directory sync (SCIM), no keys held in your key-management service, no outbound
@@ -192,4 +350,7 @@ above; a person creates an account and a workspace in a browser; the server cont
 restarted; the same browser comes back signed in with its workspace, read back from Postgres.
 The server runs as uid 1000. Sign-in through an identity provider (`HENOSIS_AUTH=oidc`) is
 covered by the server's own tests and was not run in these containers. The Kubernetes rules
-above follow from how the server works and were not run on a cluster.
+above follow from how the server works and were not run on a cluster. The standby was run in
+these containers with both signals and both lease lengths ("Standby", "How long it takes");
+the write check against the lease and a frozen server's open write being ended by the
+database were also run against Postgres 17 by hand.

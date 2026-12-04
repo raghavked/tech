@@ -734,14 +734,51 @@ export function matches(r: AuditRow, q: AuditQuery): boolean {
 }
 
 /** Newest first; runs without a time after those with one, in log order. */
+/** The trail's order: the latest first, rows without a time last, then a stable tie-break. */
+export function compareRows(a: AuditRow, b: AuditRow): number {
+  if (a.at !== null && b.at !== null && a.at !== b.at) return b.at - a.at;
+  if ((a.at === null) !== (b.at === null)) return a.at === null ? 1 : -1;
+  if (a.sessionId === b.sessionId && a.branch === b.branch && a.proof && b.proof)
+    return b.proof.firstSeq - a.proof.firstSeq;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
 export function sortRows(rows: AuditRow[]): AuditRow[] {
-  return rows.sort((a, b) => {
-    if (a.at !== null && b.at !== null && a.at !== b.at) return b.at - a.at;
-    if ((a.at === null) !== (b.at === null)) return a.at === null ? 1 : -1;
-    if (a.sessionId === b.sessionId && a.branch === b.branch && a.proof && b.proof)
-      return b.proof.firstSeq - a.proof.firstSeq;
-    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-  });
+  return rows.sort(compareRows);
+}
+
+/**
+ * The first `keep` rows of a stream in the trail's order, without holding the stream: a row
+ * is kept only while it is among the first `keep` seen so far. `after` leaves out everything
+ * up to and including that row (the next page of an export). Answers the rows and how many
+ * rows the stream had past `after`.
+ */
+export function firstRows(
+  rows: Iterable<AuditRow>,
+  keep: number,
+  after: AuditRow | null = null,
+): { rows: AuditRow[]; total: number } {
+  const best: AuditRow[] = [];
+  let total = 0;
+  const size = Math.max(0, Math.floor(keep));
+  for (const row of rows) {
+    if (after && compareRows(row, after) <= 0) continue;
+    total += 1;
+    if (size === 0) continue;
+    const last = best[best.length - 1];
+    if (best.length >= size && last && compareRows(row, last) >= 0) continue;
+    // Where it goes among the kept: a binary search on the order.
+    let lo = 0;
+    let hi = best.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareRows(best[mid] as AuditRow, row) <= 0) lo = mid + 1;
+      else hi = mid;
+    }
+    best.splice(lo, 0, row);
+    if (best.length > size) best.pop();
+  }
+  return { rows: best, total };
 }
 
 function parseTime(raw: string | null): number | undefined {

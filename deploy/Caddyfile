@@ -5,13 +5,42 @@
 #                       balancer or an ingress in front that ends TLS. A name such as
 #                       "henosis.example.com" makes Caddy fetch and renew a certificate for it
 #                       itself; that needs ports 80 and 443 reachable from the internet.
-# HENOSIS_SERVER        where the server listens; "server:7700" in deploy/compose.yaml.
+# HENOSIS_SERVER        where the server listens: one address, or two with a space between
+#                       when there is a standby ("server:7700 standby:7700" in
+#                       deploy/compose.yaml). Each is asked GET /api/ready once a second and
+#                       requests go to the one that answers 200: the server that serves. A
+#                       standby that waits, a server that is loading and one that stopped
+#                       answering get nothing.
 {$HENOSIS_SITE_ADDRESS::80} {
 	encode zstd gzip
 
 	@server path /ws /api/*
 	handle @server {
-		reverse_proxy {$HENOSIS_SERVER:server:7700}
+		reverse_proxy {$HENOSIS_SERVER:server:7700} {
+			lb_policy first
+			health_uri /api/ready
+			health_interval 1s
+			health_timeout 2s
+			health_passes 1
+			health_fails 2
+			# A request that arrives in the second before a server is seen to serve waits for it.
+			lb_try_duration 2s
+			lb_try_interval 200ms
+			transport http {
+				dial_timeout 2s
+			}
+		}
+	}
+
+	# Nobody serves right now (a restart, a takeover): the web app is told to ask again, in the
+	# words and with the header the server itself uses, and shows one line while it does.
+	handle_errors 502 503 504 {
+		@api path /api/*
+		handle @api {
+			header Retry-After 2
+			header Content-Type application/json
+			respond `{"ok":false,"error":"The server is not answering. Try again in a moment."}` 503
+		}
 	}
 
 	handle {

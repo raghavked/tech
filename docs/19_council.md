@@ -78,7 +78,9 @@ turn summary back as `council.reported`: done when the turn finished, blocked wh
 on a refusal or when the last thing the agent tried was denied by the team. When every step
 reports done, the host concludes with one line ("5 of 5 steps done."); the steps' reports and
 the dissent stay in the log beside it, and each surface draws them from there. One council has
-at most 8 member models, 5 discussion rounds and a plan of 6 rounds, so one `convene` is a
+at most 8 member models unless whoever runs the server sets another number
+(`HENOSIS_MAX_COUNCIL_MEMBERS`, 24 at the most; `docs/20_hosting.md`, "Limits"), 5 discussion
+rounds and a plan of 6 rounds, so one `convene` is a
 bounded number of model calls; in a workspace on its own key a council has a budget of 400,000
 tokens when the convener names none.
 A council stops early when the budget is spent, when the convener ends it ("Ended by Ana."),

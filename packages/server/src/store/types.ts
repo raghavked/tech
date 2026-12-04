@@ -174,6 +174,17 @@ export class StoreConflictError extends Error {
   }
 }
 
+/**
+ * A write refused because the store's lease is another server's now (postgresStore.ts,
+ * `fence`). The same end as any conflict: this process's memory is older than the database.
+ */
+export class StoreLostError extends StoreConflictError {
+  constructor() {
+    super("another server holds this store's lease; this one writes nothing more");
+    this.name = "StoreLostError";
+  }
+}
+
 /** The store is being served by another process: this one does not open it. */
 export class StoreBusyError extends Error {
   constructor(

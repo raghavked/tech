@@ -25,6 +25,7 @@ import {
   type Store,
   StoreConflictError,
   type StoredBlob,
+  StoreLostError,
   type StoreOp,
   type VersionedDoc,
 } from "./types.js";
@@ -104,6 +105,20 @@ export class PostgresStore implements Store {
    * proxy closed it). The pool drops the connection and opens another when it is next asked.
    */
   onPoolError: ((err: Error) => void) | null = null;
+
+  /**
+   * The lease this process writes under (lease.ts). With one, every write looks at the lease
+   * row inside its own transaction and is refused when the row names another holder: a server
+   * that was frozen while another took the store writes nothing when it wakes, whatever it
+   * still had queued. The look locks the row for the length of the write, so a taker either
+   * waits for the write and then reads it, or took the store first and the write is refused.
+   *
+   * `idleMs`: the database ends a write of this process that has sat idle in its transaction
+   * for that long. A server frozen in the middle of a write would otherwise keep the lease
+   * row locked for as long as it is frozen, and the server that takes over would wait for it.
+   * With the lease's length here, that lock is gone by the time the lease is.
+   */
+  fence: { name: string; holder: string; idleMs?: number | undefined } | null = null;
 
   constructor(private readonly pool: PgPool) {
     // Without a listener `pg` throws this from the event loop and the process ends.
@@ -378,6 +393,14 @@ export class PostgresStore implements Store {
     ]);
   }
 
+  /** The database's own time in milliseconds: what a lease's end is compared with (lease.ts). */
+  async clock(): Promise<number> {
+    const r = await this.pool.query(
+      "select (extract(epoch from clock_timestamp()) * 1000)::float8 as now",
+    );
+    return Number(r.rows[0]?.now);
+  }
+
   /** Leave a note beside a lease (lease.ts, "hand over"): `who` wants it, until the note runs out. */
   async askLease(name: string, who: string, ttlMs: number, now = Date.now()): Promise<void> {
     await this.pool.query(
@@ -425,7 +448,13 @@ export class PostgresStore implements Store {
 
   /** Write a document whole; answers its new version (one more than the store held). */
   async writeDoc(name: string, json: unknown): Promise<number> {
-    return this.writeDocIn(this.pool, checkId("doc", name), json);
+    checkId("doc", name);
+    if (!this.fence) return this.writeDocIn(this.pool, name, json);
+    let version = 0;
+    await this.transaction(async (c) => {
+      version = await this.writeDocIn(c, name, json);
+    });
+    return version;
   }
 
   private async writeDocIn(c: PgQueryable, name: string, json: unknown): Promise<number> {
@@ -480,7 +509,8 @@ export class PostgresStore implements Store {
 
   /** Keep a file version of a session; content already kept under that hash is left as it is. */
   async putBlob(scope: string, hash: string, content: string): Promise<void> {
-    await this.putBlobIn(this.pool, scope, hash, content);
+    if (!this.fence) return this.putBlobIn(this.pool, scope, hash, content);
+    await this.transaction((c) => this.putBlobIn(c, scope, hash, content));
   }
 
   private async putBlobIn(c: PgQueryable, scope: string, hash: string, content: string): Promise<void> {
@@ -536,6 +566,7 @@ export class PostgresStore implements Store {
     try {
       await c.query("begin");
       try {
+        await this.checkFence(c);
         await fn(c);
         await c.query("commit");
       } catch (err) {
@@ -546,6 +577,17 @@ export class PostgresStore implements Store {
       events.removeListener?.("error", quiet);
       c.release();
     }
+  }
+
+  /** Refuse the write this transaction is for when the store's lease is another server's now. */
+  private async checkFence(c: PgQueryable): Promise<void> {
+    const fence = this.fence;
+    if (!fence) return;
+    const idle = Math.round(fence.idleMs ?? 0);
+    if (idle > 0) await c.query(`set local idle_in_transaction_session_timeout = ${idle}`);
+    const r = await c.query("select holder from leases where name = $1 for share", [fence.name]);
+    const holder = String(r.rows[0]?.holder ?? "");
+    if (holder !== fence.holder) throw new StoreLostError();
   }
 
   /**

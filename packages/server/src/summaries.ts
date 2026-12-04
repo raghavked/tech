@@ -22,7 +22,7 @@ import {
   type SessionStatusReport,
 } from "@henosis/fleet";
 import { fold, type SerializedLog, type SessionState } from "@henosis/kernel";
-import { MAIN_BRANCH } from "@henosis/protocol";
+import { MAIN_BRANCH, usageTotal } from "@henosis/protocol";
 import type { LiveStore } from "./store/index.js";
 
 /** What the glance reads of a session: who may vote, what waits, and for whom. */
@@ -60,6 +60,10 @@ export interface SessionLine {
   /** The order sessions were made in; a list's cursor. */
   registeredSeq: number;
   crew: string | null;
+  /** What it is on, in one line: its goal, else its last summary. Absent in older summaries. */
+  doing?: string | null;
+  /** Tokens it has spent so far. Absent in older summaries. */
+  tokens?: number;
 }
 
 export interface ProjectSummary {
@@ -216,6 +220,21 @@ export function restedByReport(report: SessionStatusReport | null): boolean {
   return report.summary.startsWith("DONE");
 }
 
+/** A session's goal as text, whatever shape its intent keeps it in. */
+function goalOf(st: SessionState | null): string | null {
+  const goal: unknown = st?.intent.goal;
+  if (typeof goal === "string") return goal || null;
+  if (goal && typeof goal === "object" && "text" in goal && typeof goal.text === "string")
+    return goal.text || null;
+  return null;
+}
+
+/** The first line of a goal or a summary as it was written, cut to what a list keeps. */
+function oneLine(text: string | null): string | null {
+  const line = text?.split("\n")[0]?.trim();
+  return line ? line.slice(0, 240) : null;
+}
+
 function glanceStateOf(st: SessionState): GlanceState {
   // A copy: the session's own state is changed in place as events land, and a summary that
   // was kept must go on saying what it said.
@@ -263,6 +282,8 @@ export function summarise(
       turn: st?.turn ?? s.report?.turn ?? 0,
       registeredSeq: s.registeredSeq,
       crew: s.crew,
+      doing: oneLine(goalOf(st) ?? s.report?.goal ?? s.report?.summary ?? null),
+      tokens: usageTotal(st?.usage ?? s.report?.usage),
     });
     if (!s.open) continue;
     open += 1;

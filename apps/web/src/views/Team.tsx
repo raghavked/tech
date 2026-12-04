@@ -24,7 +24,7 @@ import { EmptyState, openDemoSession } from "../empty.js";
 import { foldedSentence, needsYouOf, useGlance } from "../glance.js";
 import { type Identity, initials } from "../identity.js";
 import { notifyPermission, requestNotifications } from "../notify.js";
-import { mergeRows, useWindow } from "../paged.js";
+import { useWindow } from "../paged.js";
 import { useRailSummary } from "../rail.js";
 import { paths } from "../router.js";
 import { budgetedSpend } from "../SpendRing.js";
@@ -153,31 +153,29 @@ export function Team({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the identity of `projects`; `tick` forces a refetch
   useEffect(() => {
     let alive = true;
-    Promise.all(
-      projects.map(async (ref): Promise<ProjectData> => {
-        try {
-          // A small team reads every session of its projects, as it always did. A large one
-          // reads the live ones and the latest page of each: the rest are on the project's page.
-          const [sessions, state] = await Promise.all([
-            large
-              ? Promise.all([
-                  api.sessionsPage(ref.projectId, { limit: 100, live: true }),
-                  api.sessionsPage(ref.projectId, { limit: TEAM_RECENT }),
-                ]).then(([live, recent]) => mergeRows(recent.rows, live.rows).reverse())
-              : api.sessions(ref.projectId),
-            api.projectLean(ref.projectId),
-          ]);
-          return { ref, sessions, state, error: null };
-        } catch (e) {
-          return {
-            ref,
-            sessions: [],
-            state: null,
-            error: e instanceof Error ? e.message : String(e),
-          };
-        }
-      }),
-    ).then((d) => alive && setData(d));
+    // One request for the whole team (GET /api/teams/:team/board): each project's live
+    // sessions and its latest few, the people its ledger names and what is contended. A small
+    // team gets up to a hundred sessions of each project; a large one the latest page, and
+    // the rest are on the project's own page.
+    api
+      .teamBoard(teamId, large ? TEAM_RECENT : 100)
+      .then((board): ProjectData[] =>
+        projects.map((ref) => {
+          const p = board.projects.find((x) => x.projectId === ref.projectId);
+          return p
+            ? { ref, sessions: p.sessions, state: p.state, error: null }
+            : { ref, sessions: [], state: null, error: copy.paged.notInAnswer };
+        }),
+      )
+      .catch((e: unknown): ProjectData[] =>
+        projects.map((ref) => ({
+          ref,
+          sessions: [],
+          state: null,
+          error: e instanceof Error ? e.message : String(e),
+        })),
+      )
+      .then((d) => alive && setData(d));
     api
       .notifications(identity.userId)
       .then((r) => alive && setInbox(r.notifications))
@@ -185,7 +183,7 @@ export function Team({
     return () => {
       alive = false;
     };
-  }, [key, identity.userId, tick, large]);
+  }, [key, teamId, identity.userId, tick, large]);
   // The range control drives every number: the usage report is re-read per range.
   const turns = RANGES.find((r) => r.key === range)?.turns ?? null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `tick` forces a refetch
@@ -356,7 +354,9 @@ export function Team({
   const against = budgetedSpend(usage?.byProject ?? []);
   const loading = projects.length > 0 && data.length === 0;
   // Every agent turn in the range (the forecast's own count is the budgeted projects' only).
-  const turnsCounted = (usage?.bySession ?? []).reduce((n, r) => n + r.turns, 0);
+  // The server's count over every session in scope; the rows on the page are a page of them.
+  const turnsCounted =
+    usage?.turnsCounted ?? (usage?.bySession ?? []).reduce((n, r) => n + r.turns, 0);
   // The phone's titlebar (mobile-manager): the sentence in 23 px serif on navy, counts in white,
   // the needs clause in apricot with a pulsing dot, green when quiet; it folds to the subtitle.
   const sentence =

@@ -10,7 +10,7 @@
  */
 import { type ChatMember, type ChatScope, GROUP_NAME_MAX } from "@henosis/chat";
 import { useEffect, useId, useRef, useState } from "react";
-import type { ChatDirectoryListing, Me } from "../api.js";
+import { api, type ChatDirectoryListing, type Me, useFetch } from "../api.js";
 import { copy } from "../copy.js";
 import { initials } from "../identity.js";
 import { matchName } from "../paged.js";
@@ -72,10 +72,40 @@ export function NewGroupSheet({
   useModal(box, onClose);
   const projects = (me?.projects ?? []).filter((p) => p.orgId === orgId);
   const teams = [...new Map(projects.map((p) => [p.teamId, p.teamName])).entries()];
-  const people = (directory?.people ?? []).filter((p) => p.id !== meId);
-  const agents = directory?.agents ?? [];
+  // The lists are the server's: what is typed is asked for there, a moment after the last
+  // key, and a page of matches comes back with how many there are. Until the first answer
+  // (and on a server that cannot be asked) the page the chat already holds is shown.
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q]);
+  const found = useFetch(
+    () => api.chatDirectory(orgId, { q: asked, limit: PICK_LIMIT * 2 }),
+    `pick:${orgId}:${asked}`,
+  );
+  // The answer that goes with what is typed now; an older one is not shown under newer words.
+  const fresh = found.data && asked === q.trim() ? found.data : null;
+  const source = fresh ?? directory;
+  // What was picked stays in hand, whatever the list shows next.
+  const [kept, setKept] = useState<{
+    people: Map<string, ChatDirectoryListing["people"][number]>;
+    agents: Map<string, ChatDirectoryListing["agents"][number]>;
+  }>(() => ({ people: new Map(), agents: new Map() }));
+  const withKept = <T,>(rows: readonly T[], held: Map<string, T>, keyOf: (row: T) => string) => {
+    const seen = new Set(rows.map(keyOf));
+    return [...rows, ...[...held.values()].filter((r) => !seen.has(keyOf(r)))];
+  };
+  const people = withKept(source?.people ?? [], kept.people, (p) => p.id).filter(
+    (p) => p.id !== meId,
+  );
+  const agents = withKept(source?.agents ?? [], kept.agents, (a) => a.sessionId);
   const nameOf = (id: string) =>
-    id === meId ? meName : (directory?.people.find((p) => p.id === id)?.name ?? id);
+    id === meId
+      ? meName
+      : (people.find((p) => p.id === id)?.name ??
+        directory?.people.find((p) => p.id === id)?.name ??
+        id);
   const trimmed = name.trim();
   // The name check, a beat after typing stops; the answer lands in `names`.
   useEffect(() => {
@@ -102,6 +132,14 @@ export function NewGroupSheet({
   };
   const listedPeople = pickFirst(shownPeople, (p) => `human:${p.id}`);
   const listedAgents = pickFirst(shownAgents, (a) => `agent:${a.projectId}/${a.sessionId}`);
+  // How many more the server has for these words than the lists show.
+  const morePeople =
+    Math.max(
+      shownPeople.length,
+      (fresh?.peopleTotal ?? 0) - (fresh?.people.some((p) => p.id === meId) ? 1 : 0),
+    ) - listedPeople.length;
+  const moreAgents =
+    Math.max(shownAgents.length, liveOnly ? 0 : (fresh?.agentsTotal ?? 0)) - listedAgents.length;
   // The scope cards: every team and project while they fit; past that, a filter and the first
   // matches, with the one chosen always among them.
   const scopeItems = [
@@ -119,6 +157,16 @@ export function NewGroupSheet({
       ]
     : scopeItems;
   const toggle = (key: string) => {
+    // The row goes with the pick: it is still listed when the filter moves on.
+    const person = people.find((p) => `human:${p.id}` === key);
+    const agent = agents.find((a) => `agent:${a.projectId}/${a.sessionId}` === key);
+    if (person || agent)
+      setKept((k) => {
+        const next = { people: new Map(k.people), agents: new Map(k.agents) };
+        if (person) next.people.set(person.id, person);
+        if (agent) next.agents.set(agent.sessionId, agent);
+        return next;
+      });
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -355,7 +403,10 @@ export function NewGroupSheet({
                   <span className="lbl">
                     {copy.chat.people}
                     <span className="hint">
-                      {copy.chat.picked(pickedPeople.length + 1, people.length + 1)}
+                      {copy.chat.picked(
+                        pickedPeople.length + 1,
+                        source?.peopleInAll ?? people.length + 1,
+                      )}
                     </span>
                   </span>
                   <label className="pick you">
@@ -394,12 +445,10 @@ export function NewGroupSheet({
                       </label>
                     );
                   })}
-                  {shownPeople.length > listedPeople.length && (
-                    <span className="help">
-                      {copy.scale.lists.moreMatches(shownPeople.length - listedPeople.length)}
-                    </span>
+                  {morePeople > 0 && (
+                    <span className="help">{copy.scale.lists.moreMatches(morePeople)}</span>
                   )}
-                  {directory && people.length === 0 && (
+                  {directory && people.length === 0 && !needle && (
                     <span className="help">{copy.chat.nobodyToAdd}</span>
                   )}
                 </fieldset>
@@ -407,7 +456,7 @@ export function NewGroupSheet({
                   <span className="lbl">
                     {copy.chat.liveAgents}
                     <span className="hint">
-                      {copy.chat.picked(pickedAgents.length, agents.length)}
+                      {copy.chat.picked(pickedAgents.length, source?.agentsInAll ?? agents.length)}
                     </span>
                   </span>
                   {listedAgents.map((a) => {
@@ -446,12 +495,10 @@ export function NewGroupSheet({
                       </label>
                     );
                   })}
-                  {shownAgents.length > listedAgents.length && (
-                    <span className="help">
-                      {copy.scale.lists.moreMatches(shownAgents.length - listedAgents.length)}
-                    </span>
+                  {moreAgents > 0 && (
+                    <span className="help">{copy.scale.lists.moreMatches(moreAgents)}</span>
                   )}
-                  {directory && agents.length === 0 && (
+                  {directory && agents.length === 0 && !needle && (
                     <span className="help">{copy.chat.noAgentsToAdd}</span>
                   )}
                 </fieldset>

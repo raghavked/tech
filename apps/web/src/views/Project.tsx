@@ -132,7 +132,11 @@ function ProjectPage({ projectId, identity, me, ctx }: ProjectProps) {
   const liveSessions = pages.live ?? 0;
   const liveRows = { data: pages.rows, loading: pages.loading };
   // The usage report knows every session's budget (from its log); the ledger only what was reported.
-  const usage = useFetch(() => api.usage({ project: projectId }), `${projectId}:u:${slow}`);
+  // Budgets ride on the usage rows: ask for as many sessions as one request may carry.
+  const usage = useFetch(
+    () => api.usage({ project: projectId }, { sessions: 500 }),
+    `${projectId}:u:${slow}`,
+  );
   const budgets = useMemo(
     () => new Map((usage.data?.bySession ?? []).map((r) => [r.sessionId, r.budget])),
     [usage.data],
@@ -901,7 +905,7 @@ function SpendCard({
             {cap !== null &&
               tone === "near" &&
               `${copy.usage.leftOf(formatTokens(cap - total))} · `}
-            {copy.project.sessionsCounted(usage?.bySession.length ?? 0)}
+            {copy.project.sessionsCounted(usage?.sessionsTotal ?? usage?.bySession.length ?? 0)}
           </span>
         </p>
       </div>

@@ -28,6 +28,7 @@ import {
   PROJECT_RANK,
   ProjectClientMessage,
   type ProjectEvent,
+  type ProjectState,
   TeamTheme,
 } from "@henosis/fleet";
 import { KernelError, type SerializedLog, type Session } from "@henosis/kernel";
@@ -43,7 +44,6 @@ import {
   type SessionPolicy,
   type UsageQuery,
   type UsageReport,
-  usageTotal,
 } from "@henosis/protocol";
 import {
   checkClaudeKey,
@@ -115,7 +115,7 @@ import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privac
 import { leanState, ProjectHost, type ProjectSubscriber } from "./projectHost.js";
 import { handleProvidersApi, providerCalls } from "./providersApi.js";
 import { handleMailStop, handlePushApi } from "./pushApi.js";
-import { handleRailApi, sessionList } from "./railApi.js";
+import { handleRailApi, type SessionPage, type SessionRow, sessionList } from "./railApi.js";
 import { Reach } from "./reach.js";
 import { schemaSentence } from "./schemaSentence.js";
 import {
@@ -142,7 +142,7 @@ import {
 } from "./store/index.js";
 import { type ProjectSummary, Summaries, summariseStored } from "./summaries.js";
 import { handleTeamsApi } from "./teamsApi.js";
-import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
+import { computeUsage, pageUsage, USAGE_PATH, UsageMemo, usageQueryOf } from "./usageApi.js";
 import type { Vapid } from "./webpush.js";
 import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
@@ -328,9 +328,33 @@ const MemoryActionInput = z.object({
   note: z.string().max(2000).optional(),
 });
 
-function isHealthPath(path: string): boolean {
-  return path === "/health" || path === "/api/health";
+/** `GET /api/teams/:team/board`: a team's projects for its manager's page, in one answer. */
+const TEAM_BOARD_PATH = /^\/api\/teams\/([^/]+)\/board$/;
+/** The latest sessions of each project it lists beside the live ones, unless `recent` asks. */
+export const TEAM_BOARD_RECENT = 20;
+
+/** Rows of each list on one page of `GET /api/chat/:org/directory`, and the most one request may ask for. */
+export const DIRECTORY_PAGE = 50;
+export const DIRECTORY_PAGE_MAX = 200;
+
+/** The one message a socket sends to ask whether the server is there, and its answer. */
+const BEAT = '{"type":"beat"}';
+
+function isBeat(raw: RawData): boolean {
+  return Buffer.isBuffer(raw) && raw.length === BEAT.length && raw.toString() === BEAT;
 }
+
+function isHealthPath(path: string): boolean {
+  return path === "/health" || path === "/api/health" || path === READY_PATH;
+}
+
+/**
+ * `GET /api/ready`: 200 only from a server that holds the store and answers requests. A
+ * standby that waits, a server that is still loading, one whose database is away and one that
+ * lost the store all answer 503, so a load balancer in front of two servers sends requests to
+ * the one that serves (docs/28_private_cloud.md, "Standby").
+ */
+const READY_PATH = "/api/ready";
 
 /** Ids the system writes under (the curator, an agent, a model, a session): never a person's. */
 const NOT_A_PERSON = /^(curator|agent|system|council|anonymous|unknown)$|^(model|session|agent):/;
@@ -406,6 +430,8 @@ export class HenosisServer {
   readonly accounts: Accounts | null;
   /** Tokens per person per calendar day, for the glance's "tokens today" (glance.ts); a file under `root` in every edition. */
   readonly usageDays: UsageDays;
+  /** What the usage report keeps between two requests (usageApi.ts). */
+  readonly usageMemo = new UsageMemo();
   /** "Keep this search": saved queries per person, persisted at <root>/searches.json. */
   readonly searches: SavedSearches;
   /** Live adapter status; mutable so an adapter started after `listen` can report itself. */
@@ -1639,20 +1665,52 @@ export class HenosisServer {
   }
 
   /** People and live agents a group can be made of, for the web app's pickers. */
-  private chatDirectoryListing(orgId: string, viewer: string | null = null) {
+  /**
+   * `GET /api/chat/:org/directory`: who and which agents a group can be made of, by page.
+   *
+   * Nothing here opens a project or reads a log. People are the workspace's members; agents
+   * are the sessions each project's summary lists (the live ones and the latest few at rest,
+   * summaries.ts), so a session that has been at rest for long is found on its project's page
+   * and not offered here. `q` filters all three lists by name; each is answered a page at a
+   * time with how many matched. `ids` and `sessions` name people and agents the page must be
+   * able to name whatever page they are on (the members of the groups on screen), and the
+   * person who asks is always among the people.
+   */
+  private chatDirectoryListing(
+    orgId: string,
+    viewer: string | null = null,
+    query?: URLSearchParams,
+  ) {
     const org = this.orgs.orgs.orgs.find((o) => o.id === orgId);
     if (!org) throw new KernelError("not_found", `unknown organisation ${orgId}`);
     const dir = this.chatDirectory(orgId);
+    const q = (query?.get("q") ?? "").trim().toLowerCase();
+    const num = (key: string, fallback: number, max: number): number => {
+      const raw = query?.get(key) ?? null;
+      const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+      return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+    };
+    const limit = Math.max(1, num("limit", DIRECTORY_PAGE, DIRECTORY_PAGE_MAX));
+    const listOf = (key: string): string[] =>
+      (query?.get(key) ?? "")
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, DIRECTORY_PAGE_MAX);
     const people = new Map<string, { id: string; name: string }>();
-    for (const u of this.orgs.users.values()) {
-      const p = dir.person(u.id);
-      if (p) people.set(p.id, p);
+    if (this.orgs.strict) {
+      for (const m of this.orgs.members(orgId)) people.set(m.id, { id: m.id, name: m.name });
+    } else {
+      for (const u of this.orgs.users.values()) {
+        const p = dir.person(u.id);
+        if (p) people.set(p.id, p);
+      }
+      for (const [id] of this.names) {
+        const p = dir.person(id);
+        if (p && !people.has(id)) people.set(id, p);
+      }
     }
-    for (const [id] of this.names) {
-      const p = dir.person(id);
-      if (p && !people.has(id)) people.set(id, p);
-    }
-    const agents: {
+    type AgentListing = {
       projectId: string;
       projectName: string;
       sessionId: string;
@@ -1664,31 +1722,32 @@ export class HenosisServer {
       /** Tokens spent so far, for the pickers' spend figure. */
       tokens: number;
       crew: string | null;
-    }[] = [];
+    };
+    const agents: AgentListing[] = [];
     for (const t of org.teams)
       for (const pr of t.projects) {
-        const ph = this.project(pr.id);
-        for (const m of Object.values(ph.state().members)) {
-          const p = dir.person(m.userId);
-          if (p && !people.has(p.id)) people.set(p.id, { id: p.id, name: m.name });
-        }
-        for (const s of Object.values(ph.state().sessions)) {
-          if (!s.open) continue;
+        // A project that is open knows the people its ledger names; none is opened for this.
+        const open = this.projects.get(pr.id);
+        if (open && !this.orgs.strict)
+          for (const m of Object.values(open.state().members)) {
+            const p = dir.person(m.userId);
+            if (p && !people.has(p.id)) people.set(p.id, { id: p.id, name: m.name });
+          }
+        for (const line of this.summaryOf(pr.id)?.recent ?? []) {
+          if (!line.open) continue;
           // A private session's agent is offered to the people on its list only.
-          if (!this.privacy.reads(viewer, s.sessionId)) continue;
-          const live = ph.hosts.get(s.sessionId)?.session.state() ?? null;
+          if (!this.privacy.reads(viewer, line.sessionId)) continue;
           agents.push({
             projectId: pr.id,
             projectName: pr.name,
-            sessionId: s.sessionId,
-            title: s.title,
-            ownerId: s.ownerId,
-            live: live?.status ?? null,
-            doing: doingLine(
-              goalText(live?.intent.goal) ?? s.report?.goal ?? s.report?.summary ?? null,
-            ),
-            tokens: usageTotal(live?.usage ?? s.report?.usage),
-            crew: s.crew,
+            sessionId: line.sessionId,
+            title: line.title,
+            ownerId: line.ownerId,
+            // A session at rest is idle; one that is live says what it is doing.
+            live: line.phase === "rested" ? (line.status ?? "idle") : line.status,
+            doing: doingLine(line.doing ?? null),
+            tokens: line.tokens ?? 0,
+            crew: line.crew,
           });
         }
       }
@@ -1714,27 +1773,79 @@ export class HenosisServer {
       (userId ? (this.orgs.user(userId)?.teams ?? []) : [])
         .filter((m) => m.role === "manager" && teamIds.includes(m.teamId))
         .map((m) => m.teamId);
-    const models = this.orgs.agentProfiles(orgId).map((p) => ({
-      profileId: p.id,
-      name: p.name,
-      ownerId: p.ownerId,
-      provider: p.provider,
-      model: p.model,
-      // What it runs on in this workspace right now: the provider's name and the model id.
-      runs: this.models.runsOn(orgId, p),
-      manages: managesOf(p.ownerId),
-    }));
-    return {
+    const personRow = (p: { id: string; name: string }) => ({
+      ...p,
+      teams: teamsOf(p.id),
       // Each person with the member model they bring to a council and the model id it runs on.
-      people: [...people.values()]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((p) => ({
-          ...p,
-          teams: teamsOf(p.id),
-          agent: this.agentRowIn(orgId, this.orgs.personalAgent(p.id, p.name)),
-        })),
-      agents,
-      models,
+      agent: this.agentRowIn(orgId, this.orgs.personalAgent(p.id, p.name)),
+    });
+    const has = (...fields: (string | null | undefined)[]) =>
+      !q || fields.some((f) => f?.toLowerCase().includes(q));
+    const page = <T>(rows: T[], key: string) => {
+      const offset = num(key, 0, Number.MAX_SAFE_INTEGER);
+      return {
+        rows: rows.slice(offset, offset + limit),
+        total: rows.length,
+        next: offset + limit < rows.length ? offset + limit : null,
+      };
+    };
+    const everyone = [...people.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const somePeople = page(
+      everyone.filter((p) => has(p.name, p.id)),
+      "peopleOffset",
+    );
+    const nameOf = (id: string) => people.get(id)?.name ?? null;
+    const someAgents = page(
+      agents
+        .filter((a) => has(a.title, a.projectName, nameOf(a.ownerId)))
+        // The ones at work first, then by name: what a person is most likely to add.
+        .sort(
+          (a, b) =>
+            Number(b.live === "running") - Number(a.live === "running") ||
+            a.title.localeCompare(b.title),
+        ),
+      "agentsOffset",
+    );
+    const someModels = page(
+      this.orgs.agentProfiles(orgId).filter((p) => has(p.name, p.model, nameOf(p.ownerId ?? ""))),
+      "modelsOffset",
+    );
+    // The people the page must be able to name, wherever in the list they are.
+    const asked = new Set([...listOf("ids"), ...(viewer ? [viewer] : [])]);
+    const shown = new Set(somePeople.rows.map((p) => p.id));
+    const named = [...asked].flatMap((id) => {
+      const p = people.get(id);
+      return p && !shown.has(id) ? [personRow(p)] : [];
+    });
+    const wanted = new Set(listOf("sessions"));
+    const listed = new Set(someAgents.rows.map((a) => a.sessionId));
+    const live = wanted.size
+      ? agents.filter((a) => wanted.has(a.sessionId) && !listed.has(a.sessionId))
+      : [];
+    return {
+      people: somePeople.rows.map(personRow),
+      peopleTotal: somePeople.total,
+      peopleNext: somePeople.next,
+      // In the workspace whatever the filter says: what the picker's "of N" counts.
+      peopleInAll: everyone.length,
+      named,
+      agents: someAgents.rows,
+      agentsTotal: someAgents.total,
+      agentsNext: someAgents.next,
+      agentsInAll: agents.length,
+      live,
+      models: someModels.rows.map((p) => ({
+        profileId: p.id,
+        name: p.name,
+        ownerId: p.ownerId,
+        provider: p.provider,
+        model: p.model,
+        // What it runs on in this workspace right now: the provider's name and the model id.
+        runs: this.models.runsOn(orgId, p),
+        manages: managesOf(p.ownerId),
+      })),
+      modelsTotal: someModels.total,
+      modelsNext: someModels.next,
     };
   }
 
@@ -2134,7 +2245,7 @@ export class HenosisServer {
       const m = path.match(re);
       return m ? decodeURIComponent(m[1] as string) : null;
     };
-    const team = part(/^\/api\/teams\/([^/]+)\/theme$/);
+    const team = part(/^\/api\/teams\/([^/]+)\/(?:theme|board)$/);
     if (team) return this.orgs.orgOfTeam(team) ?? undefined;
     const org =
       part(/^\/api\/agents\/([^/]+)$/) ??
@@ -2534,9 +2645,11 @@ export class HenosisServer {
     const json = jsonOn(res);
     try {
       const strict = this.orgs.strict;
+      if (url.pathname === READY_PATH) return json(200, { ok: true, serving: true });
       if (url.pathname === "/health" || url.pathname === "/api/health")
         return json(200, {
           ok: true,
+          serving: true,
           ...this.describe(),
           // The route is open to anyone, so where people sign in it tells a stranger
           // nothing of what the server holds.
@@ -2939,22 +3052,29 @@ export class HenosisServer {
           200,
           // A private session's spend is the workspace's money: counted for everyone, listed
           // without its title for a lead, and not listed for anyone else off its list.
-          redactUsage(
-            // A benchmark run's tokens are the workspace's spend too (benchmarksApi.ts).
-            this.withBenchmarkRuns(
-              computeUsage(
-                {
-                  root: this.opts.root,
-                  store: this.store,
-                  projects: this.projects,
-                  chats: this.chats,
-                  orgs: this.orgs,
-                },
+          // The two long lists go out a page at a time, cut after what is private was withheld.
+          pageUsage(
+            redactUsage(
+              // A benchmark run's tokens are the workspace's spend too (benchmarksApi.ts).
+              this.withBenchmarkRuns(
+                computeUsage(
+                  {
+                    root: this.opts.root,
+                    store: this.store,
+                    projects: this.projects,
+                    chats: this.chats,
+                    orgs: this.orgs,
+                    cache: this.usageMemo,
+                    // A project that is not open cannot move: its summary says where it stands.
+                    ledgerSeq: (id) => this.summaryOf(id)?.seq ?? null,
+                  },
+                  usageQueryOf(url.searchParams),
+                ),
                 usageQueryOf(url.searchParams),
               ),
-              usageQueryOf(url.searchParams),
+              see,
             ),
-            see,
+            url.searchParams,
           ),
         );
       if (url.pathname === "/api/integrations") return json(200, { ...this.integrations });
@@ -3209,7 +3329,8 @@ export class HenosisServer {
       if (cm) {
         const orgId = decodeURIComponent(cm[1] as string);
         const host = this.chat(orgId);
-        if (cm[2] === "directory") return json(200, this.chatDirectoryListing(orgId, viewer));
+        if (cm[2] === "directory")
+          return json(200, this.chatDirectoryListing(orgId, viewer, url.searchParams));
         if (cm[2] === "unread") {
           const user = url.searchParams.get("user") ?? "";
           const st = host.state();
@@ -3273,6 +3394,59 @@ export class HenosisServer {
         )
       )
         return true;
+      // A team's page in one answer (the manager's view): each of its projects with the
+      // sessions that are live and the latest few, the people its ledger names and what is
+      // contended, instead of two or three requests for every project of the team.
+      const board = url.pathname.match(TEAM_BOARD_PATH);
+      if (board) {
+        const teamId = decodeURIComponent(board[1] as string);
+        const orgId = this.orgs.orgOfTeam(teamId);
+        const team = this.orgs.orgs.orgs
+          .find((o) => o.id === orgId)
+          ?.teams.find((t) => t.id === teamId);
+        if (!team) return json(404, { error: "not found" });
+        const raw = Number(url.searchParams.get("recent"));
+        const recent = Number.isInteger(raw) && raw > 0 ? Math.min(raw, 100) : TEAM_BOARD_RECENT;
+        return json(200, {
+          teamId,
+          projects: team.projects.map((pr) => {
+            const p = this.project(pr.id);
+            const isPrivate = (id: string) => this.privacy.isPrivate(id);
+            const page = (phase: string | null, limit: number) =>
+              sessionList(p, viewer, see, isPrivate, {
+                limit: String(limit),
+                phase,
+              }) as SessionPage;
+            const live = page("live", 100);
+            const latest = page(null, recent);
+            const rows = new Map<string, SessionRow>();
+            for (const r of [...latest.rows, ...live.rows]) rows.set(r.sessionId, r);
+            const st = p.stateFor(viewer);
+            const contentions = Object.fromEntries(
+              Object.entries(st.contentions).filter(([, c]) => !c.resolved),
+            );
+            // The state as the page reads it: the people, what is contended, and the rows of
+            // the sessions listed or contended. Not every session the project ever had.
+            const named = new Set(rows.keys());
+            for (const c of Object.values(contentions))
+              for (const id of c.sessionIds) named.add(id);
+            const sessions: ProjectState["sessions"] = {};
+            for (const id of named) {
+              const ss = st.sessions[id];
+              if (ss) sessions[id] = { ...ss, briefs: [] };
+            }
+            return {
+              projectId: pr.id,
+              name: pr.name,
+              total: latest.total,
+              open: latest.open,
+              live: latest.live,
+              sessions: [...rows.values()].sort((a, b) => a.registeredSeq - b.registeredSeq),
+              state: { ...st, sessions, contentions, claims: {} },
+            };
+          }),
+        });
+      }
       const m = url.pathname.match(
         /^\/api\/projects\/([^/]+)(?:\/(sessions|brief|state|policy))?$/,
       );
@@ -3412,6 +3586,16 @@ export class HenosisServer {
     // `join` finishes before the directive that follows it is looked at.
     let chain: Promise<void> = Promise.resolve();
     ws.on("message", (raw) => {
+      // "Are you there": answered at once, ahead of whatever this socket is waiting behind,
+      // and only by a server that serves. A client that hears nothing dials again.
+      if (isBeat(raw)) {
+        void this.serving().then((mine) => {
+          if (ws.readyState !== ws.OPEN) return;
+          if (mine) ws.send(BEAT);
+          else ws.close(1013, "try again");
+        });
+        return;
+      }
       chain = chain.then(() => handle(raw));
     });
     // A frame past the size limit (or any other protocol error) closes the socket; nothing to do.
@@ -3695,14 +3879,6 @@ function doingLine(text: string | null): string | null {
     .split("\n")[0]
     ?.trim();
   return line || null;
-}
-
-/** The goal as one line, whatever shape the intent keeps it in. */
-function goalText(goal: unknown): string | null {
-  if (!goal) return null;
-  if (typeof goal === "string") return goal;
-  if (typeof goal === "object" && "text" in goal && typeof goal.text === "string") return goal.text;
-  return null;
 }
 
 function isChatMessage(m: AnyClientMessage): m is ChatClientMessage {

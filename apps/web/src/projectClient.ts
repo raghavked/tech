@@ -15,7 +15,7 @@ import {
 import type { SessionPolicyPatch } from "@henosis/protocol";
 import { getIdentity } from "./identity.js";
 import { holdPolicy } from "./pendingPolicy.js";
-import { Reconnector, type Retry } from "./reconnect.js";
+import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
 
 /**
  * How much of a ledger a page asks for: the state as it stands and the latest events, not every
@@ -156,6 +156,7 @@ export class ProjectClient {
     const { url, projectId, userId } = target;
     const ws = new WebSocket(url);
     this.ws = ws;
+    watchSocket(ws);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.emit({ connected: true });

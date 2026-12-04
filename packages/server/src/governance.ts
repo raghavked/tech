@@ -7,7 +7,9 @@
  *   that have no log of their own (a desk answer, a skill draft, a guard screen, an export, a
  *   delete, an admin's act, the emptied rows of a deleted session) in `audit-rows.<org>.<n>`:
  *   documents of 500 rows each, added to and never dropped, so the trail has no cap and one
- *   more row rewrites one small document.
+ *   more row rewrites one small document. They are read a document at a time as a question
+ *   needs them and a bounded few are kept in memory (auditRows.ts); a page of the trail is
+ *   picked out of the stream of rows without holding the stream (`queryPage`).
  * - Spend caps: `policy.spend[orgId]`, enforced before every model call (models.ts calls
  *   `admit` and `record`). The totals of the day and the month are running counters per
  *   workspace, person, provider, team and project, rebuilt from the audit rows the first time
@@ -33,11 +35,13 @@ import {
   blankRow,
   councilRows,
   emptiedRow,
+  firstRows,
   matches,
   sessionRows,
   sortRows,
   withholdRow,
 } from "./audit.js";
+import { AUDIT_ROWS_CHUNK, AUDIT_ROWS_DOC, AUDIT_ROWS_PREFIX, RecordedRows } from "./auditRows.js";
 import type { ChatHost } from "./chatHost.js";
 import { dayOf } from "./glance.js";
 import type { ModelMeter, ModelUse } from "./models.js";
@@ -53,15 +57,14 @@ import type { LiveStore } from "./store/index.js";
 /** The clock: when each turn started, when each session last moved, which notices were sent. */
 export const AUDIT_DOC = "audit";
 /** The rows that have no log of their own, and the rows kept of deleted sessions. */
-export const AUDIT_ROWS_DOC = "audit-rows";
+export { AUDIT_ROWS_CHUNK, AUDIT_ROWS_DOC, AUDIT_ROWS_PREFIX };
+
 /** The clock is written at most this often while events arrive; the rows, as they are recorded. */
 const CLOCK_WRITE_MS = 1000;
 /** The retention sweep looks at the settings at most this often, however many requests ask. */
 const SWEEP_LOOK_MS = 60_000;
-/** Recorded rows are kept in documents of this many: one more row rewrites one of them. */
-export const AUDIT_ROWS_CHUNK = 500;
-/** `audit-rows.<workspace>.<n>`: the nth document of a workspace's recorded rows. */
-export const AUDIT_ROWS_PREFIX = `${AUDIT_ROWS_DOC}.`;
+/** The deepest a page of the trail may begin: past it, narrow the filter or export. */
+export const AUDIT_WINDOW_MAX = 20_000;
 /** The part of a row document's name that stands for the workspace: its id, or a hash of one that is no name. */
 const rowsKey = (orgId: string): string =>
   /^[a-zA-Z0-9_-]{1,40}$/.test(orgId)
@@ -168,8 +171,6 @@ interface OrgAudit {
   seen: Record<string, number>;
   /** Wall clock of a `council.said`, by its seq in the chat log. */
   council: Record<string, number>;
-  /** Recorded rows and the emptied rows of deleted sessions, in the order they were recorded. */
-  rows: AuditRow[];
   /** Notices already sent, by `<period>|<scope>|<level>`. */
   marks: Record<string, number>;
   sweptAt: number;
@@ -215,6 +216,8 @@ export interface GovernanceDeps {
   removeSession: (projectId: string, sessionId: string) => void;
   /** What models cost, for the estimate beside tokens; the list prices when absent. */
   prices?: PriceTable | undefined;
+  /** Documents of recorded audit rows kept in memory at once (auditRows.ts); 16 when absent. */
+  rowsWindow?: number | undefined;
   now?: (() => number) | undefined;
   log?: ((line: string) => void) | undefined;
 }
@@ -356,10 +359,21 @@ export class Governance {
   private readonly counters = new Map<string, Counters>();
   private readonly cache = new Map<string, { key: string; rows: AuditRow[] }>();
   private counter = 0;
+  /**
+   * Recorded rows and the emptied rows of deleted sessions, in the order they were recorded:
+   * read from their documents as they are needed, a bounded few in memory (auditRows.ts).
+   */
+  private readonly rows: RecordedRows;
 
   constructor(private readonly deps: GovernanceDeps) {
     this.prices = deps.prices ?? new PriceTable();
+    this.rows = new RecordedRows(deps.store, rowsKey, deps.rowsWindow);
     this.reload();
+  }
+
+  /** How many documents of recorded rows are in memory, and how many were read from the store. */
+  rowsHeld(): { documents: number; reads: number } {
+    return { documents: this.rows.inMemory, reads: this.rows.reads };
   }
 
   now(): number {
@@ -375,7 +389,7 @@ export class Governance {
     // Rows from before they were kept in documents of their own: taken in below, once.
     const rowsDoc = this.deps.store.readDoc(AUDIT_ROWS_DOC);
     const rowsOf = isRecord(rowsDoc) && isRecord(rowsDoc.orgs) ? rowsDoc.orgs : {};
-    const chunks = this.readChunks();
+    this.rows.reset();
     const file: Record<string, OrgAudit> = {};
     const nums = (v: unknown): Record<string, number> => {
       const out: Record<string, number> = {};
@@ -383,15 +397,15 @@ export class Governance {
         for (const [k, n] of Object.entries(v)) if (typeof n === "number") out[k] = n;
       return out;
     };
-    const legacy: string[] = [];
-    for (const orgId of new Set([...Object.keys(orgs), ...Object.keys(rowsOf), ...chunks.keys()])) {
+    const legacy = new Map<string, AuditRow[]>();
+    for (const orgId of new Set([...Object.keys(orgs), ...Object.keys(rowsOf)])) {
       const raw = isRecord(orgs[orgId]) ? (orgs[orgId] as Record<string, unknown>) : {};
       const kept = isRecord(rowsOf[orgId]) ? (rowsOf[orgId] as Record<string, unknown>) : {};
       const old = [
         ...(Array.isArray(kept.rows) ? (kept.rows as AuditRow[]) : []),
         ...(Array.isArray(kept.kept) ? (kept.kept as AuditRow[]) : []),
       ];
-      if (old.length) legacy.push(orgId);
+      if (old.length) legacy.set(orgId, old);
       const stamps: Record<string, Record<string, number>> = {};
       if (isRecord(raw.stamps))
         for (const [id, v] of Object.entries(raw.stamps)) stamps[id] = nums(v);
@@ -399,7 +413,6 @@ export class Governance {
         stamps,
         seen: nums(raw.seen),
         council: nums(raw.council),
-        rows: [...old, ...(chunks.get(orgId) ?? [])],
         marks: nums(raw.marks),
         sweptAt: typeof raw.sweptAt === "number" ? raw.sweptAt : 0,
       };
@@ -407,9 +420,12 @@ export class Governance {
     this.file = file;
     this.counters.clear();
     // The old document's rows move to documents of their own, then leave it: nothing is in both.
-    if (legacy.length) {
+    if (legacy.size) {
       try {
-        for (const orgId of legacy) this.persistRows(orgId, 0);
+        // A workspace that already has documents of its own was moved before (the move was
+        // cut short after writing them): its old rows are not written a second time.
+        for (const [orgId, old] of legacy)
+          if (this.rows.count(orgId) === 0) this.rows.append(orgId, old);
         this.deps.store.writeDoc(AUDIT_ROWS_DOC, { orgs: {}, moved: true });
       } catch (err) {
         this.deps.log?.(
@@ -419,31 +435,10 @@ export class Governance {
     }
   }
 
-  /** Every workspace's recorded rows as the store holds them, in the order they were recorded. */
-  private readChunks(): Map<string, AuditRow[]> {
-    const parts = new Map<string, { n: number; rows: AuditRow[] }[]>();
-    for (const name of this.deps.store.listDocs()) {
-      if (!name.startsWith(AUDIT_ROWS_PREFIX)) continue;
-      const doc = this.deps.store.readDoc(name);
-      if (!isRecord(doc) || typeof doc.orgId !== "string" || !Array.isArray(doc.rows)) continue;
-      const n = Number(name.slice(name.lastIndexOf(".") + 1));
-      const own = parts.get(doc.orgId) ?? [];
-      own.push({ n: Number.isFinite(n) ? n : 0, rows: doc.rows as AuditRow[] });
-      parts.set(doc.orgId, own);
-    }
-    const out = new Map<string, AuditRow[]>();
-    for (const [orgId, own] of parts)
-      out.set(
-        orgId,
-        own.sort((a, b) => a.n - b.n).flatMap((p) => p.rows),
-      );
-    return out;
-  }
-
   private org(orgId: string): OrgAudit {
     let o = this.file[orgId];
     if (!o) {
-      o = { stamps: {}, seen: {}, council: {}, rows: [], marks: {}, sweptAt: 0 };
+      o = { stamps: {}, seen: {}, council: {}, marks: {}, sweptAt: 0 };
       this.file[orgId] = o;
     }
     return o;
@@ -473,23 +468,10 @@ export class Governance {
     }));
   }
 
-  /**
-   * Write a workspace's recorded rows from the row at `from` on: the document that row is in
-   * and every later one. A new row rewrites the last document only; nothing is ever dropped.
-   */
-  private persistRows(orgId: string, from: number): void {
-    const rows = this.org(orgId).rows;
-    const key = rowsKey(orgId);
+  /** Add recorded rows; a store that refuses is said in the log, as every write here is. */
+  private append(orgId: string, rows: AuditRow[]): void {
     try {
-      for (
-        let n = Math.floor(Math.max(0, from) / AUDIT_ROWS_CHUNK);
-        n * AUDIT_ROWS_CHUNK < rows.length;
-        n++
-      )
-        this.deps.store.writeDoc(`${AUDIT_ROWS_PREFIX}${key}.${n}`, {
-          orgId,
-          rows: rows.slice(n * AUDIT_ROWS_CHUNK, (n + 1) * AUDIT_ROWS_CHUNK),
-        });
+      this.rows.append(orgId, rows);
     } catch (err) {
       this.deps.log?.(`audit: not written: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -497,7 +479,7 @@ export class Governance {
 
   /** How many rows a workspace has recorded (the runs and acts with no log of their own). */
   recorded(orgId: string): number {
-    return this.org(orgId).rows.length;
+    return this.rows.count(orgId);
   }
 
   /** An event moved the clock: it is written within a moment, once for a burst of events. */
@@ -521,10 +503,17 @@ export class Governance {
 
   // ---- what the logs do not hold: when ---------------------------------------------------
 
-  /** Every session event passes here: a turn's start is clocked, and the session's last event. */
+  /**
+   * Every session event passes here: a turn's start is clocked, and the session's last event.
+   * Someone opening a session and closing it again writes a join and a leave; neither is
+   * work, and neither moves the clock retention counts from. A session that has no time yet
+   * takes one from whatever event comes first.
+   */
   onSessionEvent(orgId: string, sessionId: string, e: SessionEvent): void {
     const o = this.org(orgId);
     const now = this.now();
+    const looking = e.kind === "participant.joined" || e.kind === "participant.left";
+    if (looking && o.seen[sessionId] !== undefined) return;
     o.seen[sessionId] = now;
     if (e.kind === "agent.turn.started") {
       const own = o.stamps[sessionId] ?? {};
@@ -654,13 +643,62 @@ export class Governance {
     });
   }
 
-  /** Every row of a workspace, as the logs hold them: nothing withheld, nothing filtered. */
+  /**
+   * Every row of a workspace, one at a time: the rows of each session's log, the council's,
+   * then the recorded ones a document at a time. Nothing withheld, nothing filtered, in no
+   * particular order.
+   */
+  *eachRow(orgId: string): Generator<AuditRow, void, undefined> {
+    for (const ref of this.sessions(orgId)) yield* this.rowsOfSession(orgId, ref);
+    yield* this.councilRowsOf(orgId);
+    yield* this.rows.each(orgId);
+  }
+
+  /** Every row of a workspace at once; a caller that can read them one by one uses `eachRow`. */
   allRows(orgId: string): AuditRow[] {
-    const o = this.org(orgId);
-    const out: AuditRow[] = [];
-    for (const ref of this.sessions(orgId)) out.push(...this.rowsOfSession(orgId, ref));
-    out.push(...this.councilRowsOf(orgId), ...o.rows);
-    return out;
+    return [...this.eachRow(orgId)];
+  }
+
+  /** The rows one person may read that match a question, one at a time, in no particular order. */
+  private *readable(
+    orgId: string,
+    reader: { userId: string; admin: boolean; leads: (projectId: string) => boolean },
+    q: AuditQuery,
+  ): Generator<AuditRow, void, undefined> {
+    for (const row of this.eachRow(orgId)) {
+      if (!reader.admin && !(row.projectId && reader.leads(row.projectId))) continue;
+      const shown =
+        row.sessionId &&
+        !row.deleted &&
+        this.deps.privacy.isPrivate(row.sessionId) &&
+        !this.deps.privacy.reads(reader.userId, row.sessionId)
+          ? withholdRow(row)
+          : row;
+      if (matches(shown, q)) yield shown;
+    }
+  }
+
+  /**
+   * One page of the trail, the latest first, and how many rows the question matched in all.
+   * The rows are read as a stream and only the page (and what comes before it) is held, so
+   * a first page costs the same memory whatever the trail's length. `after` asks for the
+   * rows that follow that row instead of the ones at an offset: how an export walks the whole
+   * trail a page at a time.
+   */
+  queryPage(
+    orgId: string,
+    reader: { userId: string; admin: boolean; leads: (projectId: string) => boolean },
+    q: AuditQuery = {},
+    page: { offset?: number; limit: number; after?: AuditRow | null } = { limit: 50 },
+  ): { rows: AuditRow[]; total: number } {
+    const offset = page.after ? 0 : Math.max(0, page.offset ?? 0);
+    if (offset + page.limit > AUDIT_WINDOW_MAX)
+      throw new GovernanceError(
+        "invalid",
+        `A page of the trail begins within its first ${AUDIT_WINDOW_MAX.toLocaleString("en-US")} rows. Narrow the filter (a person, a project, dates), or export the trail.`,
+      );
+    const first = firstRows(this.readable(orgId, reader, q), offset + page.limit, page.after);
+    return { rows: first.rows.slice(offset), total: first.total };
   }
 
   /**
@@ -673,19 +711,7 @@ export class Governance {
     reader: { userId: string; admin: boolean; leads: (projectId: string) => boolean },
     q: AuditQuery = {},
   ): AuditRow[] {
-    const out: AuditRow[] = [];
-    for (const row of this.allRows(orgId)) {
-      if (!reader.admin && !(row.projectId && reader.leads(row.projectId))) continue;
-      const shown =
-        row.sessionId &&
-        !row.deleted &&
-        this.deps.privacy.isPrivate(row.sessionId) &&
-        !this.deps.privacy.reads(reader.userId, row.sessionId)
-          ? withholdRow(row)
-          : row;
-      if (matches(shown, q)) out.push(shown);
-    }
-    return sortRows(out);
+    return sortRows([...this.readable(orgId, reader, q)]);
   }
 
   /** Record a run or an act that has no log of its own. */
@@ -693,7 +719,7 @@ export class Governance {
     orgId: string,
     seed: { kind: AuditKind } & Partial<Omit<AuditRow, "id" | "kind" | "orgId">>,
   ): AuditRow {
-    const o = this.org(orgId);
+    this.org(orgId);
     const at = seed.at ?? this.now();
     this.counter += 1;
     const row = blankRow({
@@ -702,8 +728,7 @@ export class Governance {
       orgId,
       at,
     });
-    o.rows.push(row);
-    this.persistRows(orgId, o.rows.length - 1);
+    this.append(orgId, [row]);
     return row;
   }
 
@@ -743,14 +768,18 @@ export class Governance {
     who: string | null,
     more: Partial<Omit<AuditRow, "id" | "kind" | "orgId">>,
   ): void {
-    const o = this.org(orgId);
     const now = this.now();
-    for (let i = o.rows.length - 1; i >= 0 && i >= o.rows.length - 20; i--) {
-      const r = o.rows[i] as AuditRow;
+    const n = this.rows.count(orgId);
+    for (let i = n - 1; i >= 0 && i >= n - 20; i--) {
+      const r = this.rows.at(orgId, i);
+      if (!r) continue;
       if (r.kind !== kind || r.spender !== who || r.outcome !== "" || now - (r.at ?? 0) > 120_000)
         continue;
-      o.rows[i] = { ...r, ...more, outcome: more.outcome || "answered" };
-      this.persistRows(orgId, i);
+      try {
+        this.rows.replace(orgId, i, { ...r, ...more, outcome: more.outcome || "answered" });
+      } catch (err) {
+        this.deps.log?.(`audit: not written: ${err instanceof Error ? err.message : String(err)}`);
+      }
       return;
     }
     this.record(orgId, {
@@ -873,7 +902,7 @@ export class Governance {
     if (!c) {
       // Rebuilt from the logs: every row of this month that has a time and tokens.
       c = { day, month, d: emptyBucket(), m: emptyBucket() };
-      for (const r of this.allRows(orgId)) {
+      for (const r of this.eachRow(orgId)) {
         if (r.at === null || r.tokens <= 0) continue;
         const rowDay = dayOf(r.at);
         if (!rowDay.startsWith(month)) continue;
@@ -1635,10 +1664,13 @@ export class Governance {
       byName: how.by ? this.deps.nameOf(how.by) : null,
       reason: how.reason,
     };
-    const first = o.rows.length;
-    for (const row of this.rowsOfSession(orgId, ref))
-      o.rows.push({ ...emptiedRow(row, mark), id: `gone:${now.toString(36)}:${row.id}` });
-    this.persistRows(orgId, first);
+    this.append(
+      orgId,
+      this.rowsOfSession(orgId, ref).map((row) => ({
+        ...emptiedRow(row, mark),
+        id: `gone:${now.toString(36)}:${row.id}`,
+      })),
+    );
     this.deps.removeSession(ref.projectId, sessionId);
     this.deps.store.deleteLog("session", sessionId);
     rmSync(sessionDir(this.deps.root, sessionId), { recursive: true, force: true });

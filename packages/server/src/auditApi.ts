@@ -67,6 +67,11 @@ type Json = (code: number, body: unknown) => boolean;
 const NO_WORKSPACE = "That workspace does not exist.";
 const STATUS = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 } as const;
 export const AUDIT_PAGE = 50;
+/**
+ * Rows an export reads and sends at a time. Each page is one pass over the trail, so a larger
+ * page is fewer passes and more rows in memory while it is sent.
+ */
+export const AUDIT_EXPORT_PAGE = 10_000;
 export const AUDIT_PAGE_MAX = 200;
 
 /** What a person may read of a workspace's trail: all of it, the projects they lead, or nothing. */
@@ -194,68 +199,69 @@ export function handleAuditApi(
     if (part === "audit" || part === "audit.csv" || part === "audit.json") {
       if (method !== "GET") return json(405, { error: "GET" });
       const r = reader();
-      const matched = g.query(orgId, r, auditQueryOf(url.searchParams));
-      // An export is the whole query as a stream, or one page of it when `limit` is given.
+      const q = auditQueryOf(url.searchParams);
       const pageOf = (k: string): number | null => {
         const raw = url.searchParams.get(k);
         const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
         return Number.isInteger(n) && n >= 0 ? n : null;
       };
-      const exportLimit = part === "audit" ? null : pageOf("limit");
-      const exportFrom = exportLimit === null ? 0 : (pageOf("offset") ?? 0);
-      const rows =
-        exportLimit === null
-          ? matched
-          : matched.slice(exportFrom, exportFrom + Math.min(Math.max(1, exportLimit), 10_000));
-      const paging: Record<string, string> =
-        exportLimit === null
-          ? {}
-          : {
-              "x-henosis-total": String(matched.length),
-              "x-henosis-next":
-                exportFrom + rows.length < matched.length ? String(exportFrom + rows.length) : "",
-              "access-control-expose-headers": "x-henosis-total, x-henosis-next",
-            };
-      if (part !== "audit")
+      if (part !== "audit") {
+        // An export is the whole query as a stream, or one page of it when `limit` is given.
+        // Either way the trail is walked a page at a time: the rows after the last one sent
+        // are asked for again, so what is in memory is one page, whatever the trail's length.
+        const exportLimit = pageOf("limit");
+        const exportFrom = exportLimit === null ? 0 : (pageOf("offset") ?? 0);
+        const want =
+          exportLimit === null
+            ? Number.POSITIVE_INFINITY
+            : Math.min(Math.max(1, exportLimit), 10_000);
+        const firstPage = g.queryPage(orgId, r, q, {
+          offset: exportFrom,
+          limit: Math.min(want, AUDIT_EXPORT_PAGE),
+        });
+        const matched = firstPage.total;
+        const sending = Math.max(0, Math.min(want, matched - exportFrom));
+        const paging: Record<string, string> =
+          exportLimit === null
+            ? {}
+            : {
+                "x-henosis-total": String(matched),
+                "x-henosis-next":
+                  exportFrom + sending < matched ? String(exportFrom + sending) : "",
+                "access-control-expose-headers": "x-henosis-total, x-henosis-next",
+              };
         g.recordAdmin(
           orgId,
           userId,
           "trail exported",
-          `Exported ${rows.length} rows of the audit trail as ${part === "audit.csv" ? "CSV" : "JSON"}`,
+          `Exported ${sending} rows of the audit trail as ${part === "audit.csv" ? "CSV" : "JSON"}`,
         );
-      if (part === "audit.csv") {
+        const csv = part === "audit.csv";
         res.writeHead(200, {
-          ...download(`audit-${orgId}.csv`, "text/csv; charset=utf-8"),
+          ...download(
+            `audit-${orgId}.${csv ? "csv" : "json"}`,
+            csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+          ),
           ...paging,
         });
-        await send(res, `${AUDIT_CSV_COLUMNS.join(",")}\r\n`);
-        for (let i = 0; i < rows.length; i += 500)
+        await send(res, csv ? `${AUDIT_CSV_COLUMNS.join(",")}\r\n` : '{"rows":[');
+        let sent = 0;
+        let rows = firstPage.rows;
+        while (rows.length && sent < sending) {
+          const chunk = rows.slice(0, sending - sent);
           await send(
             res,
-            `${rows
-              .slice(i, i + 500)
-              .map(auditCsvLine)
-              .join("\r\n")}\r\n`,
+            csv
+              ? `${chunk.map(auditCsvLine).join("\r\n")}\r\n`
+              : (sent ? "," : "") + chunk.map((row) => JSON.stringify(row)).join(","),
           );
-        res.end();
-        return true;
-      }
-      if (part === "audit.json") {
-        res.writeHead(200, {
-          ...download(`audit-${orgId}.json`, "application/json; charset=utf-8"),
-          ...paging,
-        });
-        await send(res, '{"rows":[');
-        for (let i = 0; i < rows.length; i += 500)
-          await send(
-            res,
-            (i ? "," : "") +
-              rows
-                .slice(i, i + 500)
-                .map((row) => JSON.stringify(row))
-                .join(","),
-          );
-        res.end("]}\n");
+          sent += chunk.length;
+          const last = chunk[chunk.length - 1];
+          if (!last || sent >= sending) break;
+          // The next page: the rows after the last one sent, in the trail's order.
+          rows = g.queryPage(orgId, r, q, { limit: AUDIT_EXPORT_PAGE, after: last }).rows;
+        }
+        res.end(csv ? undefined : "]}\n");
         return true;
       }
       const num = (k: string, fallback: number, max: number) => {
@@ -265,29 +271,31 @@ export function handleAuditApi(
       };
       const limit = Math.max(1, num("limit", AUDIT_PAGE, AUDIT_PAGE_MAX));
       const offset = num("offset", 0, Number.MAX_SAFE_INTEGER);
-      const page = rows.slice(offset, offset + limit);
-      // What the filters offer: the people, agents and projects of the rows this reader may read.
-      const all = g.query(orgId, r);
+      // The page is picked out of the stream of rows; the trail is not held or sorted whole.
+      const { rows: page, total } = g.queryPage(orgId, r, q, { offset, limit });
+      // What the filters offer. The projects are the ones this reader may read, as the
+      // workspace lists them. The people are the ones on this page and the one filtered by:
+      // a person is found by name (GET /api/workspaces/:org/members?q=), not picked from a
+      // list of everyone who ever asked for something.
       const people = new Map<string, string>();
-      const projects = new Set<string>();
-      for (const row of all) {
-        for (const p of row.askedBy) people.set(p.id, p.name);
-        if (row.projectId) projects.add(row.projectId);
-      }
+      for (const row of page) for (const p of row.askedBy) people.set(p.id, p.name);
+      if (q.person && !people.has(q.person)) people.set(q.person, ctx.nameOf(q.person));
+      const projects = (ctx.orgs.orgs.orgs.find((o) => o.id === orgId)?.teams ?? [])
+        .flatMap((t) => t.projects)
+        .filter((p) => r.admin || r.leads(p.id));
       return json(200, {
         rows: page,
-        total: rows.length,
+        total,
         offset,
-        next: offset + limit < rows.length ? offset + limit : null,
+        next: offset + limit < total ? offset + limit : null,
         standing: r.admin ? "admin" : "lead",
         facets: {
           people: [...people]
             .map(([id, name]) => ({ id, name }))
             .sort((a, b) => a.name.localeCompare(b.name)),
-          projects: [...projects].sort().map((id) => ({
-            id,
-            name: ctx.orgs.project(id)?.name ?? id,
-          })),
+          projects: projects
+            .map((p) => ({ id: p.id, name: p.name }))
+            .sort((a, b) => a.id.localeCompare(b.id)),
           kinds: AUDIT_KINDS,
           actions: AUDIT_ACTIONS,
         },

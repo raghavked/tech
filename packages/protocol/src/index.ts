@@ -317,9 +317,14 @@ export interface UsageTurnBucket {
 
 export interface UsageReport {
   totals: Usage;
+  /** A page of the sessions in scope, heaviest first; `sessionsTotal` says how many there are. */
   bySession: UsageSessionRow[];
-  /** Per person: their sessions' spend plus what their models said in councils. */
+  /** Per person: their sessions' spend plus what their models said in councils. A page, heaviest first. */
   byUser: UsageUserRow[];
+  /** How many sessions and people the whole lists held, and the agent turns counted in all (absent on older servers). */
+  sessionsTotal?: number;
+  usersTotal?: number;
+  turnsCounted?: number;
   /** Per project: the sessions' spend; council deliberation is in `byCouncil`. */
   byProject: UsageProjectRow[];
   /** Per person, the council deliberation spend alone; a row only for those whose models spoke. */

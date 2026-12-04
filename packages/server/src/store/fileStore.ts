@@ -25,6 +25,7 @@ import {
   type LogKind,
   type Store,
   StoreConflictError,
+  type StoredBlob,
 } from "./types.js";
 
 /** Hand-edited documents keep the pretty layout they always had; the rest are compact. */
@@ -138,6 +139,39 @@ export class FileStore implements Store, LiveStore {
       .filter((d) => d.isFile() && d.name.endsWith(".json"))
       .map((d) => basename(d.name, ".json"))
       .sort();
+  }
+
+  /**
+   * A session's file versions, as the folder keeps them (`sessions/<id>/blobs/<sha256>`), a
+   * page at a time in the order of session then hash: what `henosis migrate` copies into a
+   * database. A running server reads and writes them through storage.ts, not through here.
+   */
+  readBlobs(after: { scope: string; hash: string } | null, limit: number): StoredBlob[] {
+    const out: StoredBlob[] = [];
+    const dir = join(this.root, "sessions");
+    if (!existsSync(dir)) return out;
+    for (const scope of readdirSync(dir).sort()) {
+      if (after && scope < after.scope) continue;
+      const blobs = join(dir, scope, "blobs");
+      if (!existsSync(blobs)) continue;
+      for (const hash of readdirSync(blobs).sort()) {
+        if (!/^[0-9a-f]{64}$/.test(hash)) continue;
+        if (after && scope === after.scope && hash <= after.hash) continue;
+        out.push({ scope, hash, content: readFileSync(join(blobs, hash), "utf8") });
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
+  }
+
+  /** Keep a file version of a session in its folder; one already kept is left as it is. */
+  putBlob(scope: string, hash: string, content: string): void {
+    checkId("session", scope);
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`bad blob hash ${hash}`);
+    const path = join(this.root, "sessions", scope, "blobs", hash);
+    if (existsSync(path)) return;
+    mkdirSync(dirname(path), { recursive: true });
+    atomicWrite(path, content);
   }
 
   flush(): Promise<void> {

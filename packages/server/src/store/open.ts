@@ -5,7 +5,7 @@
  */
 import { resolve } from "node:path";
 import { FileStore } from "./fileStore.js";
-import { StoreLease } from "./lease.js";
+import { DEFAULT_LEASE_TTL_MS, StoreLease } from "./lease.js";
 import { MirrorStore } from "./mirror.js";
 import { PostgresStore } from "./postgresStore.js";
 import type { LiveStore, Store } from "./types.js";
@@ -31,6 +31,17 @@ export interface OpenStoreOptions {
   onYield?: (() => void) | undefined;
   /** `postgres`: how long to wait for a holder that stopped renewing; see `LeaseOptions.waitMs`. */
   leaseWaitMs?: number | undefined;
+  /** `postgres`: how long the lease lasts without a renewal, and how often it is renewed. */
+  leaseTtlMs?: number | undefined;
+  leaseRenewMs?: number | undefined;
+  /**
+   * `postgres`: a standby. While a live server holds the store this one waits (and
+   * `onWaiting` is called once), and it takes the store when that server is gone.
+   */
+  standby?: boolean | undefined;
+  onWaiting?: ((holder: string) => void) | undefined;
+  /** `postgres`: called once this process has the lease and begins to read the database. */
+  onLoading?: (() => void) | undefined;
   /**
    * `postgres`: false opens the database beside whoever serves it, without the lease. For a
    * short-lived reader (`henosis digest`), never for a server.
@@ -64,9 +75,19 @@ export async function openLiveStore(kind: StoreKind, opts: OpenStoreOptions): Pr
 /** Take a database's lease and mirror it; the lease is given back when the mirror closes. */
 export async function mirrorWithLease(
   pg: PostgresStore,
-  opts: Pick<OpenStoreOptions, "log" | "onLost" | "leaseWaitMs" | "generation" | "onYield"> & {
-    leaseTtlMs?: number;
-  } = {},
+  opts: Pick<
+    OpenStoreOptions,
+    | "log"
+    | "onLost"
+    | "leaseWaitMs"
+    | "leaseTtlMs"
+    | "leaseRenewMs"
+    | "standby"
+    | "onWaiting"
+    | "onLoading"
+    | "generation"
+    | "onYield"
+  > = {},
 ): Promise<MirrorStore> {
   const stop = () => opts.onLost?.();
   const lease = await StoreLease.acquire(pg, {
@@ -76,7 +97,18 @@ export async function mirrorWithLease(
     onYield: opts.onYield,
     ...(opts.leaseWaitMs !== undefined ? { waitMs: opts.leaseWaitMs } : {}),
     ...(opts.leaseTtlMs !== undefined ? { ttlMs: opts.leaseTtlMs } : {}),
+    ...(opts.leaseRenewMs !== undefined ? { renewMs: opts.leaseRenewMs } : {}),
+    ...(opts.standby ? { patient: true, onWaiting: opts.onWaiting } : {}),
   });
+  opts.onLoading?.();
+  // From here every write of this process is checked against the lease, in the database.
+  // A write that sits idle for a whole lease (its server is frozen) is ended by the database,
+  // so it does not hold up the server that takes over.
+  pg.fence = {
+    name: lease.name,
+    holder: lease.holder,
+    idleMs: opts.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+  };
   try {
     // A write the database refused means another process wrote first: the same end as a lost
     // lease. So does a write it could not store though it answered: memory is then ahead of it.

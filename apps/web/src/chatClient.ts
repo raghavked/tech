@@ -16,7 +16,7 @@ import {
   reduceChat,
 } from "@henosis/chat";
 import { getIdentity } from "./identity.js";
-import { Reconnector, type Retry } from "./reconnect.js";
+import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
 
 export interface ChatSnapshot {
   state: ChatState | null;
@@ -136,6 +136,7 @@ export class ChatClient {
     const { url, orgId, userId, name } = target;
     const ws = new WebSocket(url);
     this.ws = ws;
+    watchSocket(ws);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.emit({ connected: true });

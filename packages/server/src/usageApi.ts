@@ -1,9 +1,21 @@
 /**
  * Token usage across the store, for GET /api/usage.
  *
- *   GET /api/usage?org=&team=&project=&owner=&since=<seq>  -> UsageReport
+ *   GET /api/usage?org=&team=&project=&owner=&since=<seq>&sessions=&sessionsOffset=&people=&peopleOffset=
+ *     -> UsageReport
  *
  * `owner` narrows the report to one person's sessions; `user` is only who is asking.
+ *
+ * At size. The totals, the projects, the providers and the forecast are over everything in
+ * scope; the two lists that grow with a company are sent a page at a time, heaviest first:
+ * `bySession` (100 unless `sessions` asks, 500 at most) and `byUser` (the same with `people`),
+ * with `sessionsTotal`, `usersTotal` and `turnsCounted` saying what the whole lists held.
+ * Only the ledgers and logs in scope are read: a report on one workspace does not read
+ * another's. What a session at rest contributed is kept in memory once it was counted
+ * (`UsageMemo`) and counted again only when its ledger row says it moved, and a project
+ * that is not open keeps its folded ledger the same way, so the second report of a workspace
+ * reads no log at all. The cache is this process's: the first report after a start reads
+ * each log in scope once.
  *
  * The numbers come from the session logs: every `agent.model.completed` event carries the
  * usage the model reported, summed over the own events of every branch (inherited history is
@@ -64,6 +76,30 @@ export const USAGE_PATH = "/api/usage";
 /** Turns per bucket of the `byTurnBucket` series. */
 export const TURN_BUCKET = 10;
 
+/** What one session adds to a report over its whole log. */
+interface Contribution {
+  row: UsageSessionRow;
+  /** Usage by turn bucket: `[from, usage, calls]`. */
+  buckets: [number, Usage, number][];
+  /** Usage by provider and model: `[provider, model, usage, calls]`. */
+  spend: [string, string, Usage, number][];
+}
+
+/**
+ * What a server keeps between two reports: each session's contribution with the ledger row it
+ * was counted under, and the folded ledger of each project that is not open with the seq it
+ * was folded at.
+ */
+export class UsageMemo {
+  readonly sessions = new Map<string, { key: string; c: Contribution }>();
+  readonly ledgers = new Map<string, { seq: number; state: ProjectState }>();
+  /** Logs and ledgers read from the store by the last report (what a test and a measure read). */
+  lastRead = { logs: 0, ledgers: 0 };
+}
+
+/** The most sessions' contributions kept; past it the cache starts again. */
+const CACHE_MAX = 100_000;
+
 export interface UsageSource {
   root: string;
   /** Where the logs and ledgers not hosted live; a `FileStore` on `root` when absent. */
@@ -73,6 +109,42 @@ export interface UsageSource {
   /** Live chat hosts by org; their council events are read in memory, other orgs' from the store. */
   chats?: Map<string, ChatHost> | undefined;
   orgs: Pick<OrgRegistry, "project" | "user">;
+  /** Kept between reports; without one every report reads every log in scope. */
+  cache?: UsageMemo | undefined;
+  /**
+   * The ledger seq a project that is not open stands at (its summary says), or null when
+   * unknown. A ledger folded at that seq is not read again.
+   */
+  ledgerSeq?: ((projectId: string) => number | null) | undefined;
+}
+
+/** Rows of `bySession` and `byUser` on one page, and the most one request may ask for. */
+export const USAGE_PAGE = 100;
+export const USAGE_PAGE_MAX = 500;
+
+/**
+ * Cut the two long lists of a report to the page asked for, and say what they held. Applied
+ * last, after private sessions were withheld, so a page never counts what the reader may not see.
+ */
+export function pageUsage(report: UsageReport, params: URLSearchParams): UsageReport {
+  const num = (key: string, fallback: number, max: number): number => {
+    const raw = params.get(key);
+    const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+    return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+  };
+  const cut = <T>(rows: T[], limitKey: string, offsetKey: string): T[] => {
+    const limit = Math.max(1, num(limitKey, USAGE_PAGE, USAGE_PAGE_MAX));
+    const offset = num(offsetKey, 0, Number.MAX_SAFE_INTEGER);
+    return rows.slice(offset, offset + limit);
+  };
+  return {
+    ...report,
+    bySession: cut(report.bySession, "sessions", "sessionsOffset"),
+    byUser: cut(report.byUser, "people", "peopleOffset"),
+    sessionsTotal: report.bySession.length,
+    usersTotal: report.byUser.length,
+    turnsCounted: report.bySession.reduce((n, r) => n + r.turns, 0),
+  };
 }
 
 export function usageQueryOf(params: URLSearchParams): UsageQuery {
@@ -99,7 +171,11 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
   const warnings: string[] = [];
   const since = sinceSeq(q.since, warnings);
   const lastTurns = turnsOf(q.turns, warnings);
-  const ledgers = loadLedgers(src);
+  if (src.cache) {
+    src.cache.lastRead = { logs: 0, ledgers: 0 };
+    if (src.cache.sessions.size > CACHE_MAX) src.cache.sessions.clear();
+  }
+  const ledgers = loadLedgers(src, q);
   const rows: UsageSessionRow[] = [];
   const buckets = new Map<number, UsageTurnBucket>();
   const seen = new Set<string>();
@@ -117,15 +193,24 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
     return true;
   };
 
-  // Sessions with a log: live first, then the ones only on disk.
-  for (const [sessionId, session] of loadSessions(src)) {
-    seen.add(sessionId);
+  const cache = src.cache;
+  const whole = since === null && lastTurns === null;
+  const take = (c: Contribution) => {
+    rows.push(c.row);
+    for (const [from, usage, calls] of c.buckets) addBucket(buckets, from, usage, calls);
+    for (const [provider, model, usage, calls] of c.spend)
+      spend.add(provider, model, c.row.ownerId, usage, calls);
+  };
+  /** Fold one session's log into what it adds; null when it is out of scope. */
+  const count = (sessionId: string, session: Session): Contribution | null => {
     const st = session.state();
     const ledgerRow = ledgers.get(st.projectId)?.sessions[sessionId];
     const ownerId = st.ownerId ?? ledgerRow?.ownerId ?? "unknown";
-    if (!keep(st.projectId, ownerId)) continue;
+    if (!keep(st.projectId, ownerId)) return null;
     let usage: Usage = { ...ZERO_USAGE };
     let turns = 0;
+    const own = new Map<number, UsageTurnBucket>();
+    const calls = new Map<string, [string, string, Usage, number]>();
     // The last N turns: everything spent in turn numbers above `st.turn - N`.
     const fromTurn = lastTurns === null ? 0 : Math.max(0, st.turn - lastTurns);
     for (const branch of session.branches()) {
@@ -134,33 +219,90 @@ export function computeUsage(src: UsageSource, q: UsageQuery = {}): UsageReport 
         if (e.kind === "agent.turn.ended" && e.payload.turn > fromTurn) turns++;
         if (e.kind === "agent.model.completed" && e.payload.usage && e.payload.turn > fromTurn) {
           usage = addUsage(usage, e.payload.usage);
-          bucket(buckets, e.payload.turn, e.payload.usage);
-          spend.add(
-            providerOfCall(e.payload.provider, e.payload.model),
-            e.payload.model,
-            ownerId,
-            e.payload.usage,
-          );
+          bucket(own, e.payload.turn, e.payload.usage);
+          const provider = providerOfCall(e.payload.provider, e.payload.model);
+          const key = `${provider}\n${e.payload.model}`;
+          const had = calls.get(key) ?? [provider, e.payload.model, { ...ZERO_USAGE }, 0];
+          had[2] = addUsage(had[2], e.payload.usage);
+          had[3] += 1;
+          calls.set(key, had);
         }
       }
     }
-    rows.push({
-      projectId: st.projectId,
-      sessionId,
-      title: st.title || ledgerRow?.title || sessionId,
-      ownerId,
-      usage,
-      turns,
-      budget: st.policy.tokenBudget ?? null,
-    });
+    return {
+      row: {
+        projectId: st.projectId,
+        sessionId,
+        title: st.title || ledgerRow?.title || sessionId,
+        ownerId,
+        usage,
+        turns,
+        budget: st.policy.tokenBudget ?? null,
+      },
+      buckets: [...own.values()].map((b) => [b.from, b.usage, b.calls]),
+      spend: [...calls.values()],
+    };
+  };
+  const store = src.store ?? new FileStore(src.root);
+  const stored = (sessionId: string): Session | null => {
+    try {
+      const log = store.readLog("session", sessionId) as SerializedLog | null;
+      if (cache) cache.lastRead.logs += 1;
+      return log ? Session.fromSerialized(log) : null;
+    } catch {
+      // a malformed id or log is simply not a session
+      return null;
+    }
+  };
+
+  // Sessions that are hosted: read in memory, so events not yet written count.
+  const hosted = new Map<string, Session>();
+  for (const host of src.projects.values())
+    for (const [id, h] of host.hosts) hosted.set(id, h.session);
+  for (const [sessionId, session] of hosted) {
+    seen.add(sessionId);
+    const c = count(sessionId, session);
+    if (c) take(c);
   }
+  // Sessions at rest that a ledger in scope lists. What one added is kept with the ledger row
+  // it was counted under (its turn, its status, its tokens): a session spends only inside a
+  // turn, and a turn's end is reported to the ledger.
+  for (const [projectId, ledger] of ledgers) {
+    for (const ss of Object.values(ledger.sessions)) {
+      if (seen.has(ss.sessionId) || !keep(projectId, ss.ownerId)) continue;
+      const key = `${projectId}|${ss.ownerId}|${ss.title}|${ss.report?.turn ?? -1}|${ss.report?.status ?? ""}|${usageTotal(ss.report?.usage)}|${ss.report?.budget ?? ""}`;
+      const held = whole ? cache?.sessions.get(ss.sessionId) : undefined;
+      if (held && held.key === key) {
+        seen.add(ss.sessionId);
+        take(held.c);
+        continue;
+      }
+      const session = stored(ss.sessionId);
+      if (!session) continue;
+      seen.add(ss.sessionId);
+      const c = count(ss.sessionId, session);
+      if (!c) continue;
+      if (whole) cache?.sessions.set(ss.sessionId, { key, c });
+      take(c);
+    }
+  }
+  // A report over everything (no workspace, team or project named: a one-organisation server)
+  // also counts a log no ledger lists.
+  if (!q.org && !q.team && !q.project)
+    for (const id of store.listLogs("session")) {
+      if (seen.has(id)) continue;
+      const session = stored(id);
+      if (!session) continue;
+      seen.add(id);
+      const c = count(id, session);
+      if (c) take(c);
+    }
 
   // Sessions a ledger still lists but whose log is gone: the last report is all that is left.
   for (const [projectId, ledger] of ledgers) {
     for (const ss of Object.values(ledger.sessions)) {
       if (seen.has(ss.sessionId) || !keep(projectId, ss.ownerId)) continue;
       seen.add(ss.sessionId);
-      const whole = since === null && lastTurns === null;
       const usage = whole ? (ss.report?.usage ?? { ...ZERO_USAGE }) : { ...ZERO_USAGE };
       // Its log is gone, and with it which provider each call went to.
       if (usageTotal(usage) > 0 || usage.cacheRead > 0 || usage.cacheWrite > 0)
@@ -409,15 +551,55 @@ function bucket(buckets: Map<number, UsageTurnBucket>, turn: number, u: Usage): 
   buckets.set(from, b);
 }
 
-function loadLedgers(src: UsageSource): Map<string, ProjectState> {
+function addBucket(
+  buckets: Map<number, UsageTurnBucket>,
+  from: number,
+  u: Usage,
+  calls: number,
+): void {
+  const b = buckets.get(from) ?? {
+    from,
+    to: from + TURN_BUCKET - 1,
+    usage: { ...ZERO_USAGE },
+    calls: 0,
+  };
+  b.usage = addUsage(b.usage, u);
+  b.calls += calls;
+  buckets.set(from, b);
+}
+
+/**
+ * The ledgers a report reads: the ones in scope. A project the registry knows is in scope when
+ * the workspace, team and project asked for are its own; one it does not know only when none
+ * of the three was asked for. An open project is read in memory; one that is not is folded
+ * from the store once and kept until its seq moves.
+ */
+function loadLedgers(src: UsageSource, q: UsageQuery): Map<string, ProjectState> {
   const out = new Map<string, ProjectState>();
-  for (const [id, host] of src.projects) out.set(id, host.state());
+  const inScope = (id: string): boolean => {
+    if (q.project && q.project !== id) return false;
+    if (!q.org && !q.team) return true;
+    const ref = src.orgs.project(id);
+    if (!ref) return false;
+    return (!q.org || ref.orgId === q.org) && (!q.team || ref.teamId === q.team);
+  };
+  for (const [id, host] of src.projects) if (inScope(id)) out.set(id, host.state());
   const store = src.store ?? new FileStore(src.root);
   for (const id of store.listLogs("ledger")) {
-    if (out.has(id)) continue;
+    if (out.has(id) || !inScope(id)) continue;
+    const seq = src.ledgerSeq?.(id) ?? null;
+    const held = seq === null ? undefined : src.cache?.ledgers.get(id);
+    if (held && held.seq === seq) {
+      out.set(id, held.state);
+      continue;
+    }
     try {
       const data = store.readLog("ledger", id) as SerializedLedger | null;
-      if (data) out.set(id, Project.fromSerialized(data).state());
+      if (src.cache) src.cache.lastRead.ledgers += 1;
+      if (!data) continue;
+      const state = Project.fromSerialized(data).state();
+      out.set(id, state);
+      if (seq !== null && state.seq === seq) src.cache?.ledgers.set(id, { seq, state });
     } catch {
       // an unreadable ledger contributes nothing
     }
@@ -425,13 +607,20 @@ function loadLedgers(src: UsageSource): Map<string, ProjectState> {
   return out;
 }
 
-/** Every organisation's chat log: live hosts first, then the ones only in the store. */
-function loadChats(src: UsageSource): Map<string, { events: ChatEvent[]; state: ChatState }> {
+/**
+ * The chat logs a report reads: the one organisation asked for, else every one. Live hosts
+ * first, then the ones only in the store.
+ */
+function loadChats(
+  src: UsageSource,
+  only?: string,
+): Map<string, { events: ChatEvent[]; state: ChatState }> {
   const out = new Map<string, { events: ChatEvent[]; state: ChatState }>();
   for (const [orgId, host] of src.chats ?? [])
-    out.set(orgId, { events: host.chat.events(), state: host.state() });
+    if (!only || only === orgId)
+      out.set(orgId, { events: host.chat.events(), state: host.state() });
   const store = src.store ?? new FileStore(src.root);
-  for (const orgId of store.listLogs("chat")) {
+  for (const orgId of only ? [only] : store.listLogs("chat")) {
     if (out.has(orgId)) continue;
     try {
       const data = store.readLog("chat", orgId) as SerializedChat | null;
@@ -458,7 +647,7 @@ function councilRows(
   spend: ProviderSpend,
 ): UsageCouncilRow[] {
   const rows = new Map<string, UsageCouncilRow & { ids: Set<string> }>();
-  for (const [orgId, { events, state }] of loadChats(src)) {
+  for (const [orgId, { events, state }] of loadChats(src, q.org)) {
     if (q.org && q.org !== orgId) continue;
     for (const e of events) {
       if (e.kind !== "council.said") continue;
@@ -493,23 +682,6 @@ function councilRows(
     }
   }
   return [...rows.values()].map(({ ids: _ids, ...row }) => row);
-}
-
-function loadSessions(src: UsageSource): Map<string, Session> {
-  const out = new Map<string, Session>();
-  for (const host of src.projects.values())
-    for (const [id, h] of host.hosts) out.set(id, h.session);
-  const store = src.store ?? new FileStore(src.root);
-  for (const id of store.listLogs("session")) {
-    if (out.has(id)) continue;
-    try {
-      const log = store.readLog("session", id) as SerializedLog | null;
-      if (log) out.set(id, Session.fromSerialized(log));
-    } catch {
-      // a malformed id or log is simply not a session
-    }
-  }
-  return out;
 }
 
 function nameOfUser(

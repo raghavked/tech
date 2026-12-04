@@ -19,7 +19,15 @@ import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from 
 import { ConnectorsCard } from "./Connectors.js";
 import { FollowupsCard } from "./Desk.js";
 import { DataCard, SpendCard } from "./GovernanceCards.js";
-import { LARGE_WORKSPACE, ListFilter, ListPager, useListPage, WsFold } from "./ListTools.js";
+import {
+  LARGE_WORKSPACE,
+  LIST_PAGE,
+  ListFilter,
+  ListPager,
+  useListPage,
+  useServerList,
+  WsFold,
+} from "./ListTools.js";
 import { ModelKeys } from "./ModelKeys.js";
 import { NetworkCard } from "./NetworkCard.js";
 import { ContinuityCard, LegalHoldCard, ScopedLimitsCard, TeamsCard } from "./OrgCards.js";
@@ -275,19 +283,28 @@ function People({
   admin: boolean;
 }) {
   const me = identity.userId;
-  const fetched = useFetch(
-    () => api.workspaceMembers(me, workspace.id),
+  const [data, setData] = useState<WorkspaceMembers | null>(null);
+  // A page of people at a time, filtered by name, address or id on the server (ListTools.tsx).
+  const pageOf = (res: WorkspaceMembers) => ({
+    rows: res.members,
+    matched: res.matched ?? res.members.length,
+    total: res.total ?? res.members.length,
+  });
+  const paged = useServerList(
+    (q, offset, limit) =>
+      api.workspaceMembers(me, workspace.id, { q, offset, limit }).then((res) => {
+        setData(res);
+        return pageOf(res);
+      }),
     `${workspace.id}:${workspace.members}`,
   );
-  const [data, setData] = useState<WorkspaceMembers | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sent = useRef(false);
   const list = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    if (fetched.data) setData(fetched.data);
-  }, [fetched.data]);
+  /** The page on screen, so the answer to a change is that page again. */
+  const here = () => ({ q: paged.asked, offset: paged.offset, limit: LIST_PAGE });
   /** One change at a time: a second press while the first is on its way is not sent. */
   const apply = (work: () => Promise<WorkspaceMembers | { left: true }>, focus: () => void) => {
     if (sent.current) return;
@@ -297,7 +314,10 @@ function People({
     work()
       .then((res) => {
         if ("left" in res) void reloadMe();
-        else setData(res);
+        else {
+          setData(res);
+          paged.show(pageOf(res));
+        }
         reloadWorkspaces();
       })
       .catch((err: unknown) => setError(messageOf(err)))
@@ -317,10 +337,8 @@ function People({
     const target = row?.querySelector<HTMLElement>("[data-ws='remove']") ?? list.current;
     target?.focus();
   };
-  const members = data?.members ?? [];
-  const admins = members.filter((p) => p.role === "admin").length;
-  // A page of people at a time, with a filter by name, email or id (ListTools.tsx).
-  const paged = useListPage(members, (p) => [p.name, p.email, p.id]);
+  // Admins in the whole workspace, as the server counts them, not on this page.
+  const admins = data?.admins ?? (data?.members ?? []).filter((p) => p.role === "admin").length;
   return (
     <>
       <h3>{c.membersTitle}</h3>
@@ -351,7 +369,7 @@ function People({
                   }}
                   onYes={() =>
                     apply(
-                      () => api.removeWorkspaceMember(me, workspace.id, p.id),
+                      () => api.removeWorkspaceMember(me, workspace.id, p.id, here()),
                       () => focusRow(p.id),
                     )
                   }
@@ -368,7 +386,7 @@ function People({
                         const role = e.target.value === "admin" ? "admin" : "member";
                         const select = e.currentTarget;
                         apply(
-                          () => api.setWorkspaceRole(me, workspace.id, p.id, role),
+                          () => api.setWorkspaceRole(me, workspace.id, p.id, role, here()),
                           () => select.isConnected && select.focus(),
                         );
                       }}
@@ -410,7 +428,7 @@ function People({
           identity={identity}
           invites={data?.invites ?? []}
           onChange={(invites) => setData((d) => (d ? { ...d, invites } : d))}
-          onMade={fetched.reload}
+          onMade={paged.reload}
         />
       )}
     </>

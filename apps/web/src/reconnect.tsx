@@ -34,11 +34,64 @@ export async function serverAnswers(): Promise<boolean> {
   try {
     const res = await fetch(apiUrl("/api/health"), { cache: "no-store" });
     if (!res.ok) return false;
-    const body = (await res.json()) as { ok?: unknown };
-    return body.ok === true;
+    // A standby that waits is alive and serves nothing: it says `serving: false`.
+    const body = (await res.json()) as { ok?: unknown; serving?: unknown };
+    return body.ok === true && body.serving !== false;
   } catch {
     return false;
   }
+}
+
+/** How often an open socket asks the server whether it is still there. */
+export const BEAT_EVERY_MS = 5_000;
+
+/**
+ * A socket whose server stopped answering without closing it (a frozen process, a machine that
+ * lost its network) stays "open" for as long as the browser cares to wait, and the view would
+ * show a live session that is not one. So an open socket sends `{"type":"beat"}` every few
+ * seconds, which the server answers at once. When a whole interval passes with nothing heard,
+ * the socket is treated as closed: its `onclose` runs, and the client dials again as it does
+ * after any drop, to whichever server answers now. Returns a disposer.
+ */
+export function watchSocket(ws: WebSocket, everyMs = BEAT_EVERY_MS): () => void {
+  // A stand-in socket in a test has no listeners to add; it is not watched.
+  if (typeof ws.addEventListener !== "function") return () => {};
+  let heardAt = Date.now();
+  let askedAt = 0;
+  const heard = () => {
+    heardAt = Date.now();
+  };
+  const stop = () => {
+    clearInterval(timer);
+    ws.removeEventListener("message", heard);
+    ws.removeEventListener("close", stop);
+  };
+  const timer = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (askedAt && heardAt < askedAt) {
+      // Asked a whole interval ago and heard nothing since: nobody is there.
+      stop();
+      const onclose = ws.onclose;
+      ws.onclose = null;
+      ws.onmessage = null;
+      try {
+        ws.close();
+      } catch {
+        // already closing
+      }
+      onclose?.call(ws, new CloseEvent("close", { code: 4000, reason: "no answer" }));
+      return;
+    }
+    askedAt = Date.now();
+    try {
+      ws.send('{"type":"beat"}');
+    } catch {
+      // closing: the close handler takes it from here
+    }
+  }, everyMs);
+  ws.addEventListener("message", heard);
+  ws.addEventListener("close", stop);
+  return stop;
 }
 
 /** Call `fn` when the browser comes back online or the tab becomes visible; returns a disposer. */

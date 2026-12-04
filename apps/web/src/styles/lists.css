@@ -1,0 +1,13 @@
+/*
+ * Lists the server pages and filters (views/Audit.tsx, the person filter).
+ *
+ * The person filter of the audit trail carries a line under its field that says what was
+ * found. The fields of a row line up by their labels, so that line hangs below the row
+ * instead of lifting its own field above its neighbours.
+ */
+.audit-filters .field {
+  align-self: start;
+}
+.audit-filters .field > .small {
+  min-height: 1.4em;
+}

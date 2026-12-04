@@ -4,6 +4,7 @@
  *   Folds, Fold, FoldIndex   the Settings page as sections that fold, with a sticky index
  *   WsFold                   a card of a large workspace, closed until it is asked for
  *   useListPage, ListFilter, ListPager   a filter and pages over a list already in hand
+ *   useServerList                        the same filter and pager over a list the server pages
  *   OlderRow                 the "older" control under a list read by page
  *
  * A list of ten or fewer shows no filter and no pager: a small team's page is what it was.
@@ -79,6 +80,94 @@ export function useListPage<T>(
     from: p.from,
     to: p.to,
     long: rows.length > size,
+  };
+}
+
+/** One page as a server answered it: its rows, how many the filter kept, how many there are. */
+export interface ServerPage<T> {
+  rows: T[];
+  matched: number;
+  total: number;
+}
+
+/**
+ * The same filter and pager over a list the server filters and pages (a workspace's members):
+ * what is typed is asked for a moment after the last key, from the first page, and each page
+ * is one request. `key` names the list; `tick` asks again (a row changed). `seed` is a page
+ * that arrived some other way (the answer to a change) and is shown at once.
+ */
+export function useServerList<T>(
+  load: (q: string, offset: number, limit: number) => Promise<ServerPage<T>>,
+  key: string,
+  size = LIST_PAGE,
+): ListPage<T> & {
+  loading: boolean;
+  error: string | null;
+  reload: () => void;
+  /** Show a page the server just answered (after a change), in place of asking again. */
+  show: (page: ServerPage<T>) => void;
+  /** The filter as the server was last asked, and where the page on screen begins. */
+  asked: string;
+  offset: number;
+} {
+  const [text, setText] = useState("");
+  const [asked, setAsked] = useState("");
+  const [page, setPage] = useState(0);
+  const [data, setData] = useState<ServerPage<T> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setAsked(text.trim());
+      setPage(0);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` and `tick` name the request; `load` is read through a ref
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    loadRef
+      .current(asked, page * size, size)
+      .then((d) => {
+        if (!alive) return;
+        setData(d);
+        setError(null);
+        // The page asked for is past the end (rows were removed): the last one that exists.
+        const pages = Math.max(1, Math.ceil(d.matched / size));
+        if (page > pages - 1) setPage(pages - 1);
+      })
+      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [key, asked, page, size, tick]);
+  const matched = data?.matched ?? 0;
+  const total = data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(matched / size));
+  const from = matched === 0 ? 0 : page * size + 1;
+  return {
+    rows: data?.rows ?? [],
+    q: text,
+    setQ: setText,
+    page,
+    setPage,
+    matched,
+    total,
+    pages,
+    from,
+    to: Math.min(matched, page * size + (data?.rows.length ?? 0)),
+    long: total > size,
+    loading,
+    error,
+    reload: useCallback(() => setTick((t) => t + 1), []),
+    show: setData,
+    asked,
+    offset: page * size,
   };
 }
 

@@ -13,6 +13,7 @@ import {
   readLastSeen,
   reconnectDelay,
   rememberLastSeen,
+  watchSocket,
 } from "../src/reconnect.js";
 
 describe("the re-dial in the snapshot", () => {
@@ -108,5 +109,102 @@ describe("what this browser last saw", () => {
     expect(hostOf("wss://henosis.payments.internal/ws")).toBe("henosis.payments.internal");
     expect(hostOf("ws://127.0.0.1:7730/ws")).toBe("127.0.0.1:7730");
     expect(hostOf("nonsense")).toBe("nonsense");
+  });
+});
+
+describe("a socket whose server stopped answering", () => {
+  /** A socket as far as the watcher goes: it can be listened to, sent on, and closed. */
+  class QuietSocket {
+    readyState = 1;
+    sent: string[] = [];
+    closes = 0;
+    onclose: ((e: { code: number }) => void) | null = null;
+    onmessage: (() => void) | null = null;
+    private readonly listeners = new Map<string, Set<() => void>>();
+    addEventListener(type: string, fn: () => void) {
+      const set = this.listeners.get(type) ?? new Set();
+      set.add(fn);
+      this.listeners.set(type, set);
+    }
+    removeEventListener(type: string, fn: () => void) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.closes += 1;
+    }
+    /** The server said something. */
+    hear() {
+      for (const fn of this.listeners.get("message") ?? []) fn();
+    }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.assign(globalThis, {
+      WebSocket: { OPEN: 1 },
+      CloseEvent: class {
+        code: number;
+        constructor(_type: string, init: { code: number }) {
+          this.code = init.code;
+        }
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(globalThis, "WebSocket");
+    Reflect.deleteProperty(globalThis, "CloseEvent");
+  });
+
+  it("asks every interval, stays open while it is answered, and is treated as dropped when a whole interval passes in silence", () => {
+    const ws = new QuietSocket();
+    let dropped: number | null = null;
+    ws.onclose = (e) => {
+      dropped = e.code;
+    };
+    watchSocket(ws as unknown as WebSocket, 5000);
+    // Answered each time: it asks again and nothing else happens.
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(5000);
+      expect(ws.sent).toHaveLength(i + 1);
+      ws.hear();
+    }
+    expect(ws.sent.every((m) => m === '{"type":"beat"}')).toBe(true);
+    expect(dropped).toBeNull();
+    // Any message counts as an answer, not only the beat's own.
+    vi.advanceTimersByTime(5000);
+    ws.hear();
+    vi.advanceTimersByTime(5000);
+    expect(dropped).toBeNull();
+    // The server freezes: the next question gets nothing, and the one after finds that out.
+    vi.advanceTimersByTime(5000);
+    expect(dropped).toBe(4000);
+    expect(ws.closes).toBe(1);
+    // It is no longer the socket's to answer: its handlers are gone and it asks nothing more.
+    expect(ws.onclose).toBeNull();
+    expect(ws.onmessage).toBeNull();
+    const asked = ws.sent.length;
+    vi.advanceTimersByTime(20_000);
+    expect(ws.sent).toHaveLength(asked);
+  });
+
+  it("asks nothing of a socket that is not open, and stops when it closes or is let go", () => {
+    const ws = new QuietSocket();
+    ws.readyState = 0;
+    const stop = watchSocket(ws as unknown as WebSocket, 5000);
+    vi.advanceTimersByTime(15_000);
+    expect(ws.sent).toEqual([]);
+    ws.readyState = 1;
+    vi.advanceTimersByTime(5000);
+    expect(ws.sent).toHaveLength(1);
+    stop();
+    vi.advanceTimersByTime(30_000);
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.closes).toBe(0);
+    // A stand-in with no listeners (a test's own socket) is not watched at all.
+    expect(watchSocket({} as WebSocket)).toBeTypeOf("function");
   });
 });

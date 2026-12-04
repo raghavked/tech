@@ -4,6 +4,11 @@
 #   cp deploy/.env.example deploy/.env      # then fill in the two secrets
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
 #   open http://localhost:8080/app/
+#
+# With a standby (docs/28_private_cloud.md, "Standby"): a second server that waits and takes
+# over when the first is gone.
+#   set COMPOSE_PROFILES=standby and HENOSIS_SERVER="server:7700 standby:7700" in deploy/.env,
+#   then the same command
 name: henosis
 
 services:
@@ -22,14 +27,18 @@ services:
       timeout: 3s
       retries: 20
 
-  server:
+  server: &server
+    image: henosis-server
     build:
       context: ..
       target: server
     restart: unless-stopped
-    # One server process serves a database (docs/20_hosting.md, "Known limits"). Do not scale this service.
-    command: ["serve", "--host", "0.0.0.0", "--port", "7700", "--dir", "/data", "--store", "postgres"]
-    environment:
+    # One server process serves a database at a time (docs/20_hosting.md, "Known limits"). Do
+    # not scale this service: a second server is the `standby` service below. `--standby` makes
+    # a server that finds the database served wait for it instead of ending, which is what
+    # this one does when it comes back after the standby took over.
+    command: ["serve", "--host", "0.0.0.0", "--port", "7700", "--dir", "/data", "--store", "postgres", "--standby"]
+    environment: &server-env
       HENOSIS_DATABASE_URL: postgres://henosis:${POSTGRES_PASSWORD}@db:5432/henosis
       HENOSIS_KEYS_SECRET: ${HENOSIS_KEYS_SECRET:?set HENOSIS_KEYS_SECRET in deploy/.env}
       HENOSIS_AUTH: ${HENOSIS_AUTH:-accounts}
@@ -62,20 +71,35 @@ services:
       HENOSIS_MAX_PERSONAL_CONNECTORS: ${HENOSIS_MAX_PERSONAL_CONNECTORS:-}
       HENOSIS_MAX_COUNCIL_MEMBERS: ${HENOSIS_MAX_COUNCIL_MEMBERS:-}
       HENOSIS_METRICS_TOKEN: ${HENOSIS_METRICS_TOKEN:-}
+      # How many seconds a server that stopped is waited for before the other takes over; 15
+      # when empty (docs/28_private_cloud.md, "Standby").
+      HENOSIS_LEASE_TTL: ${HENOSIS_LEASE_TTL:-}
     volumes:
       - data:/data
     depends_on:
       db:
         condition: service_healthy
 
+  # The standby: the same server, started only with the `standby` profile. It waits while the
+  # other serves, alive on /api/health and answering nothing else, and serves when the other
+  # is gone. Put it on another machine for it to outlive this one (docs/28_private_cloud.md).
+  standby:
+    <<: *server
+    profiles: ["standby"]
+    volumes:
+      - standby-data:/data
+
   web:
+    image: henosis-web
     build:
       context: ..
       target: web
     restart: unless-stopped
     environment:
       HENOSIS_SITE_ADDRESS: ${HENOSIS_SITE_ADDRESS:-:80}
-      HENOSIS_SERVER: server:7700
+      # With a standby both are named, "server:7700 standby:7700" (deploy/.env.example);
+      # requests go to the one that says it serves (GET /api/ready).
+      HENOSIS_SERVER: ${HENOSIS_SERVER:-server:7700}
     ports:
       - "${HENOSIS_HTTP_PORT:-8080}:80"
     volumes:
@@ -87,4 +111,5 @@ services:
 volumes:
   db:
   data:
+  standby-data:
   caddy:

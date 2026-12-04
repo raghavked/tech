@@ -512,9 +512,13 @@ is text.
   before every write and before a change that waited on its body or on the provider
   (`MirrorStore.refreshDocs`): their versions are read, and only a document another process
   changed is read whole. `henosis serve --store postgres` holds the same lease;
-  `henosis digest` reads beside it without one. The production shape is one long-lived
-  `henosis serve --store postgres` process; the Vercel function is fine for a small team
-  and for demos.
+  `henosis digest` reads beside it without one. The lease is counted on the database's
+  clock, and every write of a server checks the lease row in its own transaction, so a
+  server that lost the lease writes nothing more (`postgresStore.ts`, `fence`). The
+  production shape is one long-lived `henosis serve --store postgres` process, with a second
+  one beside it as a standby when the company wants a takeover measured in seconds
+  (`henosis serve --standby`, `docs/28_private_cloud.md`, "Standby"); the Vercel function is
+  fine for a small team and for demos.
 - **The whole store is in memory.** File contents included: a start reads every log,
   document and file version from Postgres, and memory grows with the database. Reading on
   demand is the next step.

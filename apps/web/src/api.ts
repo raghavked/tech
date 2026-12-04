@@ -154,10 +154,35 @@ export interface WorkspaceInvite {
   state: "open" | "used" | "expired" | "revoked";
 }
 
+/** One page of a workspace's members, as the server filtered them. */
 export interface WorkspaceMembers {
   members: WorkspaceMember[];
+  /** People in the workspace, people the filter kept, and admins in all (absent on older servers). */
+  total?: number;
+  matched?: number;
+  admins?: number;
+  offset?: number;
+  next?: number | null;
   invites: WorkspaceInvite[];
   canManage: boolean;
+}
+
+/** Which page of the members a request is about: the filter and the place in the list. */
+export interface MembersQuery {
+  q?: string;
+  role?: "admin" | "member";
+  offset?: number;
+  limit?: number;
+}
+
+function membersQuery(q: MembersQuery = {}): string {
+  const p = new URLSearchParams();
+  if (q.q?.trim()) p.set("q", q.q.trim());
+  if (q.role) p.set("role", q.role);
+  if (q.offset) p.set("offset", String(q.offset));
+  if (q.limit) p.set("limit", String(q.limit));
+  const qs = p.toString();
+  return qs ? `&${qs}` : "";
 }
 
 /** GET /api/invites/:token: where an invitation link leads. */
@@ -419,6 +444,59 @@ export interface ChatDirectoryListing {
   }[];
   /** The member models a council can convene (absent on a server without profiles). */
   models?: ModelRow[];
+  /**
+   * The lists are pages. How many people, agents and models the filter kept, and how many
+   * people and agents the workspace has whatever the filter says (absent on older servers,
+   * which sent everything).
+   */
+  peopleTotal?: number;
+  agentsTotal?: number;
+  modelsTotal?: number;
+  peopleInAll?: number;
+  agentsInAll?: number;
+}
+
+/** What a page of the directory is asked for. */
+export interface DirectoryQuery {
+  /** Filters people, agents and models by name. */
+  q?: string;
+  limit?: number;
+  /** People and agents the page must be able to name, wherever in the lists they are. */
+  ids?: readonly string[];
+  sessions?: readonly string[];
+}
+
+/** The wire shape: the people and agents asked for by id ride beside the pages. */
+interface DirectoryWire extends ChatDirectoryListing {
+  named?: ChatDirectoryListing["people"];
+  live?: ChatDirectoryListing["agents"];
+}
+
+/** A page of the directory with the rows asked for by id folded in, each once. */
+export function foldDirectory(wire: DirectoryWire): ChatDirectoryListing {
+  const { named = [], live = [], ...page } = wire;
+  const people = [...page.people];
+  for (const p of named) if (!people.some((x) => x.id === p.id)) people.push(p);
+  const agents = [...page.agents];
+  for (const a of live) if (!agents.some((x) => x.sessionId === a.sessionId)) agents.push(a);
+  return { ...page, people, agents };
+}
+
+/**
+ * A team's page in one answer (GET /api/teams/:team/board): each project with its live and
+ * latest sessions, and its state cut to the people, what is contended and those sessions.
+ */
+export interface TeamBoard {
+  teamId: string;
+  projects: {
+    projectId: string;
+    name: string;
+    total: number;
+    open: number;
+    live: number;
+    sessions: SessionRow[];
+    state: ProjectState;
+  }[];
 }
 
 /**
@@ -564,18 +642,26 @@ export const api = {
     }),
   renameWorkspace: (userId: string, org: string, name: string) =>
     sendJson<{ workspace: Workspace }>("PUT", wsPath(userId, org), { name }),
-  workspaceMembers: (userId: string, org: string) =>
-    getJson<WorkspaceMembers>(wsPath(userId, org, "/members")),
-  setWorkspaceRole: (userId: string, org: string, member: string, role: "admin" | "member") =>
+  /** A page of the members; the server filters by name, address or id and by role. */
+  workspaceMembers: (userId: string, org: string, page: MembersQuery = {}) =>
+    getJson<WorkspaceMembers>(`${wsPath(userId, org, "/members")}${membersQuery(page)}`),
+  /** A change answers the page the person is looking at, so `page` rides along. */
+  setWorkspaceRole: (
+    userId: string,
+    org: string,
+    member: string,
+    role: "admin" | "member",
+    page: MembersQuery = {},
+  ) =>
     sendJson<WorkspaceMembers>(
       "PUT",
-      wsPath(userId, org, `/members/${encodeURIComponent(member)}`),
+      `${wsPath(userId, org, `/members/${encodeURIComponent(member)}`)}${membersQuery(page)}`,
       { role },
     ),
-  removeWorkspaceMember: (userId: string, org: string, member: string) =>
+  removeWorkspaceMember: (userId: string, org: string, member: string, page: MembersQuery = {}) =>
     sendJson<WorkspaceMembers | { left: true }>(
       "DELETE",
-      wsPath(userId, org, `/members/${encodeURIComponent(member)}`),
+      `${wsPath(userId, org, `/members/${encodeURIComponent(member)}`)}${membersQuery(page)}`,
     ),
   /** An invitation link; the token is answered once, here. */
   createInvite: (
@@ -714,10 +800,13 @@ export const api = {
   /** settings-page: which adapters run beside the server. */
   integrations: () => getJson<Integrations>("/api/integrations"),
   /** token-usage: totals by session, user, project and turn bucket (packages/server/src/usageApi.ts). */
-  usage: (q: UsageQuery = {}) => {
+  usage: (q: UsageQuery = {}, page: { sessions?: number; people?: number } = {}) => {
     const p = new URLSearchParams();
     // `user` on any route says who is asking; the report's per-person filter is `owner`.
     for (const [k, v] of Object.entries(q)) if (v) p.set(k === "user" ? "owner" : k, v);
+    // The two long lists are pages; a view that needs more rows than the default asks.
+    if (page.sessions) p.set("sessions", String(page.sessions));
+    if (page.people) p.set("people", String(page.people));
     const qs = p.toString();
     return getJson<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
   },
@@ -797,8 +886,23 @@ export const api = {
     getJson<{ total: number; groups: ChatGroupRow[] }>(
       `/api/chat/${encodeURIComponent(org)}/unread?user=${encodeURIComponent(user)}`,
     ),
-  chatDirectory: (org: string) =>
-    getJson<ChatDirectoryListing>(`/api/chat/${encodeURIComponent(org)}/directory`),
+  /** A page of who and which agents a group can be made of; the server filters and counts. */
+  chatDirectory: (org: string, query: DirectoryQuery = {}) => {
+    const p = new URLSearchParams();
+    if (query.q?.trim()) p.set("q", query.q.trim());
+    if (query.limit) p.set("limit", String(query.limit));
+    if (query.ids?.length) p.set("ids", query.ids.slice(0, 200).join(","));
+    if (query.sessions?.length) p.set("sessions", query.sessions.slice(0, 200).join(","));
+    const qs = p.toString();
+    return getJson<DirectoryWire>(
+      `/api/chat/${encodeURIComponent(org)}/directory${qs ? `?${qs}` : ""}`,
+    ).then(foldDirectory);
+  },
+  /** A team's projects for its manager's page: one request, whatever the team's size. */
+  teamBoard: (teamId: string, recent?: number) =>
+    getJson<TeamBoard>(
+      `/api/teams/${encodeURIComponent(teamId)}/board${recent ? `?recent=${recent}` : ""}`,
+    ),
   /** The council (docs/19_council.md): where the chair's plan is, for the ratings. */
   council: (org: string, councilId: string) =>
     getJson<CouncilLookup>(

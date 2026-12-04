@@ -15,7 +15,7 @@ import {
 } from "@henosis/protocol";
 import { describe, expect, it } from "vitest";
 import type { Model, ModelRequest, ModelResponse } from "../src/model.js";
-import { PLAN_WAITING_SUMMARY, Runner } from "../src/runner.js";
+import { PLAN_WAITING_SUMMARY, Runner, resumeNote } from "../src/runner.js";
 import { ScriptedModel } from "../src/scripted.js";
 import { defaultTools } from "../src/tools.js";
 
@@ -184,6 +184,31 @@ describe("runner with the scripted model", () => {
     expect(st.workspace["src/build_a_parser.mjs"]).toBeDefined();
     expect(st.workspace["test/build_a_parser.test.mjs"]).toBeDefined();
     expect(resumed.log.verify()).toEqual({ ok: true });
+    // The session says it was picked up, once, and a turn that was not cut short says nothing.
+    const notes = st.notes.filter((n) => n.text.startsWith("The server stopped"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.actor).toBe(bot.id);
+  });
+
+  it("says in the session what a resumed turn runs again, and what it runs for the first time", () => {
+    const call = (id: string, name: string) => ({ id, name, args: {}, risk: "write" }) as never;
+    const head =
+      "The server stopped while this turn was running. The turn carries on from the log.";
+    expect(resumeNote([], new Set())).toBe(
+      `${head} No tool call was in progress; the model is asked again for the step it was on.`,
+    );
+    expect(resumeNote([call("a", "workspace.write"), call("b", "deploy")], new Set())).toBe(
+      `${head} 2 tool calls had been decided and not begun, and are run now, once.`,
+    );
+    expect(
+      resumeNote(
+        [call("a", "shell.run"), call("b", "deploy"), call("c", "workspace.write")],
+        new Set(["a"]),
+        new Set(["b"]),
+      ),
+    ).toBe(
+      `${head} shell.run had begun and left no result, and is run again now: what it does outside this session may happen twice. A call that needs approval is asked for again first. deploy still waits for approval. 1 tool call had been decided and not begun, and is run now, once.`,
+    );
   });
 
   it("records the model's token usage on the turn and the session", async () => {

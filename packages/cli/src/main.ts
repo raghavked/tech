@@ -22,6 +22,7 @@ import {
   keysSecretFrom,
   limitsFromEnv,
   listenFirst,
+  MIN_LEASE_TTL_MS,
   migrateStore,
   OrgRegistry,
   openLiveStore,
@@ -54,6 +55,9 @@ const USAGE = `henosis <command> [options]
   serve    [--port 7700] [--host 127.0.0.1] [--dir ./store] [--token T]         run the session server
            [--model scripted|claude]                                            (--host: the address to listen on)
            [--store file|postgres] [--database-url URL]                         (postgres: the Team edition's store)
+           [--standby] [--lease-ttl 15]                                         (postgres: wait while another server serves the
+                                                                                database and take over when it is gone; how many
+                                                                                seconds a server that stopped is waited for)
            [--allow host,host] [--egress allowlist|open]                        (what agents may reach on the network until an
                                                                                 admin sets it in Settings: nothing by default)
   vapid                                                                         print a new push key pair for HENOSIS_VAPID_PUBLIC_KEY
@@ -95,6 +99,7 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              reverse proxy, so limits count the real client address; with HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM
              emails are proven and passwords reset by a mailed code).
              HENOSIS_DATABASE_URL is the postgres store's connection string (or --database-url).
+             HENOSIS_STANDBY=1 is --standby and HENOSIS_LEASE_TTL is --lease-ttl, in seconds (3 to 300).
              HENOSIS_MAX_TEAMS, HENOSIS_MAX_PROJECTS, HENOSIS_MAX_INVITES, HENOSIS_MAX_WORKSPACES_PER_PERSON,
              HENOSIS_MAX_CONNECTORS, HENOSIS_MAX_PERSONAL_CONNECTORS and HENOSIS_MAX_COUNCIL_MEMBERS set what a
              workspace and a person may hold (docs/20, "Limits"). HENOSIS_METRICS_TOKEN lets a scraper read
@@ -146,28 +151,96 @@ function chatOrUsage<T>(load: () => T): T {
   }
 }
 
+/** What a server on a database is told about its lease: `--standby`, `--lease-ttl` and their variables. */
+function leaseFlags(flags: Record<string, string | true>): { standby: boolean; ttlMs?: number } {
+  const standby =
+    flags.standby === true || /^(1|true|yes)$/i.test(process.env.HENOSIS_STANDBY ?? "");
+  const raw =
+    typeof flags["lease-ttl"] === "string" ? flags["lease-ttl"] : process.env.HENOSIS_LEASE_TTL;
+  if (raw === undefined || raw.trim() === "") return { standby };
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds * 1000 < MIN_LEASE_TTL_MS || seconds > 300)
+    throw new StoreUsageError(
+      `--lease-ttl is a number of seconds from ${MIN_LEASE_TTL_MS / 1000} to 300; got "${raw}"`,
+    );
+  return { standby, ttlMs: Math.round(seconds * 1000) };
+}
+
+/** What the listener that opened first is told while the store is taken and read. */
+interface StoreProgress {
+  waiting(on: boolean): void;
+}
+
 /** The store `serve` and `slack` run on: a folder (the default) or postgres (`--store postgres`). */
-async function pickStore(flags: Record<string, string | true>, root: string, serving = true) {
+async function pickStore(
+  flags: Record<string, string | true>,
+  root: string,
+  serving = true,
+  progress?: StoreProgress,
+) {
   const databaseUrl = typeof flags["database-url"] === "string" ? flags["database-url"] : undefined;
+  const say = (line: string) => process.stderr.write(`${line}\n`);
   try {
     const kind = storeKindOf(flag(flags, "store", "file"));
+    const lease = serving ? leaseFlags(flags) : { standby: false };
+    let waitedFrom = 0;
     const store = await openLiveStore(kind, {
       root,
       databaseUrl,
       // A command that only reads (the digest) opens the database beside the server.
       lease: serving,
-      log: (l) => process.stderr.write(`${l}\n`),
+      log: say,
+      ...(lease.ttlMs !== undefined ? { leaseTtlMs: lease.ttlMs } : {}),
+      // A standby waits for as long as another server serves the database, alive on its
+      // health route and answering nothing else, and takes over when that server is gone.
+      standby: lease.standby,
+      onWaiting: () => {
+        waitedFrom = Date.now();
+        progress?.waiting(true);
+        say("henosis: another server serves this database; this one waits to take over");
+      },
+      onLoading: () => {
+        progress?.waiting(false);
+        if (waitedFrom)
+          say(
+            `henosis: the other server is gone after ${Math.round((Date.now() - waitedFrom) / 1000)}s of waiting; this one reads the database and serves it`,
+          );
+      },
       // One server serves a database at a time. Should another take it over from this one
       // (it stopped renewing its hold for a while), this one ends rather than serve old data.
       onLost: () => {
-        process.stderr.write("henosis: another server now serves this database; stopping\n");
+        say("henosis: another server now serves this database; stopping");
         process.exit(1);
       },
     });
     return { kind, store };
   } catch (err) {
+    if (err instanceof StoreUsageError) throw err;
     throw new StoreUsageError(err instanceof Error ? err.message : String(err));
   }
+}
+
+/**
+ * What `serve`, `slack` and `github` have in common: the port opens first and answers "still
+ * loading" while the store is read, and the server gets what the operator set in the
+ * environment (what a workspace may hold, the metrics token).
+ */
+async function listenAndOpen(flags: Record<string, string | true>, root: string) {
+  const port = Number(flag(flags, "port", "7700"));
+  const standby = await listenFirst(port, flag(flags, "host", "127.0.0.1"));
+  const { kind, store } = await pickStore(flags, root, true, standby).catch((err: unknown) => {
+    standby.http.close();
+    throw err;
+  });
+  return { standby, kind, store };
+}
+
+/** The operator's settings every serving command passes on (docs/20_hosting.md, "Limits"). */
+function operatorOptions(env: NodeJS.ProcessEnv) {
+  return {
+    limits: limitsFromEnv(env),
+    metricsToken: env.HENOSIS_METRICS_TOKEN?.trim() || null,
+  };
 }
 
 /** Built-in accounts mail their codes through HENOSIS_SMTP_URL, from HENOSIS_MAIL_FROM, when both are set. */
@@ -263,7 +336,6 @@ async function main(): Promise<number> {
   if (cmd === "serve" || cmd === "slack" || cmd === "github") logUnhandled();
   switch (cmd) {
     case "serve": {
-      const port = Number(flag(flags, "port", "7700"));
       const root = resolve(flag(flags, "dir", "./store"));
       const model = pickModel(flag(flags, "model", "scripted"));
       const tokenFlag = flags.token;
@@ -283,11 +355,7 @@ async function main(): Promise<number> {
       }
       // The port opens before the store is read: a database takes a while to load, and until
       // it has every request is answered "still loading, try again" instead of refused.
-      const standby = await listenFirst(port, flag(flags, "host", "127.0.0.1"));
-      const { kind, store } = await pickStore(flags, root).catch((err: unknown) => {
-        standby.http.close();
-        throw err;
-      });
+      const { standby, kind, store } = await listenAndOpen(flags, root);
       const tenancy = tenancyFromEnv(process.env);
       const pricesFile = process.env.HENOSIS_PRICES_FILE?.trim();
       const server = new HenosisServer({
@@ -300,8 +368,7 @@ async function main(): Promise<number> {
         tenancy,
         // What a workspace and a person may hold, the operator's metrics token, and the
         // operator's own prices for the cost estimate (docs/20_hosting.md).
-        limits: limitsFromEnv(process.env),
-        metricsToken: process.env.HENOSIS_METRICS_TOKEN?.trim() || null,
+        ...operatorOptions(process.env),
         ...(pricesFile
           ? { prices: parsePrices(JSON.parse(readFileSync(resolve(pricesFile), "utf8"))) }
           : {}),
@@ -351,9 +418,9 @@ async function main(): Promise<number> {
         appBaseUrl?: string;
       };
       const { BoltSlackClient, ChannelMap, SlackAdapter } = await import("@henosis/slack");
-      const port = Number(flag(flags, "port", "7700"));
       const root = resolve(flag(flags, "dir", "./store"));
-      const { store } = await pickStore(flags, root);
+      // The port opens before the store is read, as `serve` does it.
+      const { standby, store } = await listenAndOpen(flags, root);
       const server = new HenosisServer({
         root,
         store,
@@ -361,9 +428,12 @@ async function main(): Promise<number> {
         tools: defaultTools(),
         token: process.env.HENOSIS_TOKEN,
         auth: authConfigFromEnv(process.env, process.env.HENOSIS_TOKEN),
+        ...operatorOptions(process.env),
         log: (l) => process.stderr.write(`${l}\n`),
       });
-      const bound = await server.listen(port, flag(flags, "host", "127.0.0.1"));
+      server.attach(standby.http);
+      standby.ready();
+      const bound = standby.port;
       const adapter = new SlackAdapter({
         server,
         client: new BoltSlackClient({ botToken: cfg.botToken, appToken: cfg.appToken }),
@@ -395,9 +465,9 @@ async function main(): Promise<number> {
         process.stderr.write('github: a token is needed (github.json "token" or GITHUB_TOKEN)\n');
         return 2;
       }
-      const port = Number(flag(flags, "port", "7700"));
       const root = resolve(flag(flags, "dir", "./store"));
-      const { store } = await pickStore(flags, root);
+      // The port opens before the store is read, as `serve` does it.
+      const { standby, store } = await listenAndOpen(flags, root);
       const server = new HenosisServer({
         root,
         store,
@@ -405,9 +475,12 @@ async function main(): Promise<number> {
         tools: defaultTools(),
         token: process.env.HENOSIS_TOKEN,
         auth: authConfigFromEnv(process.env, process.env.HENOSIS_TOKEN),
+        ...operatorOptions(process.env),
         log: (l) => process.stderr.write(`${l}\n`),
       });
-      const bound = await server.listen(port, flag(flags, "host", "127.0.0.1"));
+      server.attach(standby.http);
+      standby.ready();
+      const bound = standby.port;
       const client = cfg.githubApiBaseUrl
         ? new RestGitHubClient({ token, apiBaseUrl: cfg.githubApiBaseUrl })
         : new RestGitHubClient({ token });

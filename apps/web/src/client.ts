@@ -16,7 +16,7 @@ import { copy } from "./copy.js";
 import { getIdentity } from "./identity.js";
 import { isQueueable, OfflineQueue, type QueuedMessage, queueKey } from "./offlineQueue.js";
 import { pendingPolicy, settlePolicy } from "./pendingPolicy.js";
-import { Reconnector, type Retry } from "./reconnect.js";
+import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
 import { wsBase } from "./shell.js";
 import { toast } from "./toast.js";
 
@@ -156,6 +156,7 @@ export class HenosisClient {
     const { url, opts } = target;
     const ws = new WebSocket(url);
     this.ws = ws;
+    watchSocket(ws);
     this.askedFull = false;
     const attempt = this.reconnector.attempt;
     ws.onopen = () => {

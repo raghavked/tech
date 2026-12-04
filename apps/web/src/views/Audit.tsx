@@ -8,7 +8,7 @@
 import { compactTokens, formatTokens } from "@henosis/kernel";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Shell, type ShellContext } from "../App.js";
-import { type Me, statusOf } from "../api.js";
+import { api, type Me, statusOf, useFetch } from "../api.js";
 import { copy } from "../copy.js";
 import { EmptyState } from "../empty.js";
 import {
@@ -29,6 +29,7 @@ import { paths, replaceRoute } from "../router.js";
 import { ICONS, Icon, Loader, toast } from "../ui.js";
 
 const c = copy.governance;
+const pg = copy.paged;
 const PAGE = 50;
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -275,6 +276,8 @@ function Trail({
         onSubmit={submit}
         onClear={() => apply({ ...NO_FILTERS })}
         active={active}
+        orgId={orgId}
+        userId={userId}
       />
 
       {error ? (
@@ -358,6 +361,102 @@ function Trail({
   );
 }
 
+/**
+ * The person filter. Not a list of everyone: a name is typed, the server offers the people of
+ * the workspace who match (a few at a time), and choosing one of them sets the filter.
+ * Emptying the field is "anyone".
+ */
+function PersonFind({
+  id,
+  orgId,
+  userId,
+  value,
+  onChange,
+}: {
+  id: string;
+  orgId: string;
+  userId: string;
+  value: string;
+  onChange: (person: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const [asked, setAsked] = useState("");
+  const chosen = useRef<{ id: string; label: string } | null>(null);
+  // The filters were cleared from outside: the field empties with them.
+  useEffect(() => {
+    if (!value && chosen.current) {
+      chosen.current = null;
+      setText("");
+    }
+  }, [value]);
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(text.trim()), 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  const found = useFetch(
+    asked ? () => api.workspaceMembers(userId, orgId, { q: asked, limit: PERSON_MATCHES }) : null,
+    `audit-person:${orgId}:${asked}`,
+  );
+  const people = found.data?.members ?? [];
+  // Two people of one name are told apart by their address, else their id.
+  const labelOf = (p: { id: string; name: string; email: string | null }) =>
+    people.filter((x) => x.name === p.name).length > 1 ? `${p.name} · ${p.email ?? p.id}` : p.name;
+  const more = (found.data?.matched ?? people.length) - people.length;
+  // A whole name typed before the answer arrived is taken when the answer has that person.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: looked at once per answer
+  useEffect(() => {
+    if (chosen.current || !text.trim()) return;
+    const hit = people.find((x) => labelOf(x).toLowerCase() === text.trim().toLowerCase());
+    if (!hit) return;
+    chosen.current = { id: hit.id, label: labelOf(hit) };
+    onChange(hit.id);
+  }, [found.data]);
+  const waiting = Boolean(text.trim()) && (asked !== text.trim() || found.loading);
+  return (
+    <div className="field">
+      <label htmlFor={id}>{c.person}</label>
+      <input
+        id={id}
+        type="search"
+        className="input"
+        list={`${id}-list`}
+        autoComplete="off"
+        placeholder={value ? undefined : `${c.anyone} · ${pg.personFind}`}
+        aria-describedby={`${id}-help`}
+        value={text}
+        onChange={(e) => {
+          const next = e.target.value;
+          setText(next);
+          const hit = people.find((x) => labelOf(x).toLowerCase() === next.trim().toLowerCase());
+          chosen.current = hit ? { id: hit.id, label: labelOf(hit) } : null;
+          onChange(hit ? hit.id : "");
+        }}
+      />
+      <datalist id={`${id}-list`}>
+        {people.map((x) => (
+          <option key={x.id} value={labelOf(x)} />
+        ))}
+      </datalist>
+      <span id={`${id}-help`} className="small muted" aria-live="polite">
+        {value
+          ? pg.personChosen(chosen.current?.label ?? value)
+          : !text.trim()
+            ? ""
+            : waiting
+              ? pg.personFinding
+              : people.length === 0
+                ? pg.personNone
+                : more > 0
+                  ? pg.personMore(more)
+                  : pg.personPick}
+      </span>
+    </div>
+  );
+}
+
+/** People the person filter offers for what was typed. */
+const PERSON_MATCHES = 8;
+
 function Filters({
   id,
   open,
@@ -367,6 +466,8 @@ function Filters({
   onSubmit,
   onClear,
   active,
+  orgId,
+  userId,
 }: {
   id: string;
   open: boolean;
@@ -376,6 +477,8 @@ function Filters({
   onSubmit: (e: FormEvent) => void;
   onClear: () => void;
   active: number;
+  orgId: string;
+  userId: string;
 }) {
   const uid = useId();
   const set = <K extends keyof AuditFilters>(k: K, v: AuditFilters[K]) =>
@@ -402,22 +505,13 @@ function Filters({
           onChange={(e) => set("to", e.target.value)}
         />
       </div>
-      <div className="field">
-        <label htmlFor={`${uid}-person`}>{c.person}</label>
-        <select
-          id={`${uid}-person`}
-          className="input"
-          value={draft.person}
-          onChange={(e) => set("person", e.target.value)}
-        >
-          <option value="">{c.anyone}</option>
-          {(page?.facets.people ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </div>
+      <PersonFind
+        id={`${uid}-person`}
+        orgId={orgId}
+        userId={userId}
+        value={draft.person}
+        onChange={(person) => set("person", person)}
+      />
       <div className="field">
         <label htmlFor={`${uid}-agent`}>{c.agent}</label>
         <select
