@@ -4723,6 +4723,31 @@ export const copy = {
       `Choose one of the names offered. ${countWord(n)} more match: type more of the name.`,
     personChosen: (name: string) => `Only what ${name} asked for.`,
   },
+
+  /** Settings, Workspace, Data: the lifetime of an approval or a plan nobody answers. */
+  lifetime: {
+    title: "What waits on people",
+    reading: "Reading the setting.",
+    label: "An approval or a plan nobody answers expires after",
+    unit: "hours",
+    hint: (hours: number) => `${hours}, or empty for never`,
+    save: "Save",
+    saving: "Saving",
+    invalid: "A lifetime is a whole number of hours from 1 to 8,760. Leave it empty for none.",
+    saved: (hours: number | null) =>
+      hours === null
+        ? "Saved. Nothing expires."
+        : `Saved. What nobody answers expires after ${countWord(hours)} hours.`,
+    off: "Off. An approval or a plan waits until somebody answers it.",
+    on: (hours: number) =>
+      `On. An approval or a plan nobody has answered after ${countWord(hours)} hours expires. Nothing is approved by it.`,
+    what: (hours: number) =>
+      `When one expires, the session's log says so, the agent is told that asking again starts a new request, and the people it waited on are told once. ${hours} hours is the usual choice. What already waits when this is turned on is counted from then.`,
+    member: "An admin of the workspace sets this.",
+    /** A request in a session that ran out of time. */
+    expired: (hours: number) =>
+      `Expired after ${countWord(hours)} hours with no answer. Nothing was approved.`,
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

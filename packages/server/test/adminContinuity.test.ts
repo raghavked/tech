@@ -12,7 +12,7 @@ import type { Notification } from "../src/notify.js";
 import { OrgRegistry } from "../src/orgs.js";
 import { FileStore } from "../src/store/index.js";
 import { type Orphan, orphansOf } from "../src/teamsApi.js";
-import { type Harness, harness, pause } from "./harness.js";
+import { editPeople, type Harness, harness, pause } from "./harness.js";
 
 const P = "acme-main";
 const W = (rest = "") => `/api/workspaces/acme${rest}`;
@@ -38,10 +38,9 @@ describe("an admin for a workspace whose only admin is gone", () => {
     await h.workspace("Acme", "ana", ["bo", "cy"]);
     await h.workspace("Beta", "zed");
     // Bo has an address, as a signed-in person does.
-    const users = h.server.store.readDoc("users") as { users: { id: string; email?: string }[] };
-    for (const u of users.users) if (u.id === "bo") u.email = "bo@acme.test";
-    h.server.store.writeDoc("users", users);
-    h.server.orgs.reload();
+    editPeople(h.server, (u) => {
+      if (u.id === "bo") u.email = "bo@acme.test";
+    });
   });
   afterAll(async () => {
     await h.close();

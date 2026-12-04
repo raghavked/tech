@@ -5,13 +5,15 @@ import { api } from "./api.js";
 import { copy } from "./copy.js";
 import { type PauseSpan, pauseEndOf } from "./prefs.js";
 import type { Route } from "./router.js";
+import { watchYou } from "./you.js";
 
 /**
  * The glance (design/henosis SCREENS.md §21, BACKLOG.md L3): one needs-you number for the
  * signed-in person. `GET /api/glance?user=` counts the approvals they can still vote on plus the
  * handoffs offered to them, never mentions, and the same figure rides in every push payload. The
  * phone's Approvals tab, the manager's sentence and the app badge read this store and no other, so
- * the three can never disagree. Polled quietly while any component holds it, like the inbox.
+ * the three can never disagree. Read again when the server says what needs the person changed
+ * (you.ts), like the inbox, and once a minute while agents run, for their count and the tokens.
  *
  * The pure helpers at the end (the tab of a route, the phone subtitles, the folded sentence) are
  * tested in glance.test.ts.
@@ -25,11 +27,13 @@ export interface GlanceSnapshot {
 }
 
 const EMPTY: GlanceSnapshot = { userId: null, report: null, error: null, loaded: false };
-const EVERY_MS = 10_000;
+/** How often the agents at work and the tokens of the day are read while anything runs. */
+const RUNNING_EVERY_MS = 60_000;
 
 let current: GlanceSnapshot = EMPTY;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
+let unwatch: (() => void) | null = null;
 let interest = 0;
 
 function set(patch: Partial<GlanceSnapshot>): void {
@@ -62,7 +66,12 @@ function start(userId: string): void {
   }
   refreshGlance();
   if (timer) return;
-  timer = setInterval(refreshGlance, EVERY_MS);
+  // What needs the person arrives by itself; the figures that move all the time while a
+  // turn runs (how many agents, how many tokens today) are read at this slower pace.
+  timer = setInterval(() => {
+    if ((current.report?.agents.running ?? 0) > 0) refreshGlance();
+  }, RUNNING_EVERY_MS);
+  unwatch = watchYou("glance", userId, refreshGlance);
   addEventListener("focus", refreshGlance);
   // A vote, a handoff or a new approval anywhere in the app says so on these events.
   addEventListener("henosis:fleet", refreshGlance);
@@ -73,12 +82,14 @@ function stop(): void {
   if (!timer) return;
   clearInterval(timer);
   timer = null;
+  unwatch?.();
+  unwatch = null;
   removeEventListener("focus", refreshGlance);
   removeEventListener("henosis:fleet", refreshGlance);
   removeEventListener("henosis:inbox", refreshGlance);
 }
 
-/** The glance for `userId`, polled while any component holds it. */
+/** The glance for `userId`, kept current while any component holds it. */
 export function useGlance(userId: string | null): GlanceSnapshot {
   const snap = useSyncExternalStore(
     (fn) => {

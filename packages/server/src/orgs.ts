@@ -1,6 +1,21 @@
 /**
  * Org registry: the `orgs`, `users` and `agents` (the shared team agents) documents of the
  * store, with sane defaults when absent.
+ *
+ * Two shapes of the same content:
+ *
+ * - One organisation (`shared`): `orgs` and `users` whole, as an operator edits them by hand
+ *   (`orgs.json`, `users.json` in a folder store), and `invites` whole.
+ * - A server of workspaces: a document per workspace, so one workspace's change writes and
+ *   re-reads nothing of another's. `org.<workspace>` is its teams and projects,
+ *   `people.<workspace>.<0-f>` its people (sixteen documents by the hash of the person's id),
+ *   `invites.<workspace>` its invitations. A person in two workspaces has a row in each,
+ *   with what they are in that one. `people-other.<00-ff>` keeps people who are in no
+ *   workspace yet and memberships that name nothing the server knows. `orgs` then holds only
+ *   the mark that the store was moved (and the group mapping, when there is one). The move
+ *   happens once, the first time a server of workspaces starts on the old shape.
+ *
+ * What the registry holds in memory is the same in both shapes.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -85,6 +100,59 @@ const ssoUsersDoc = (userId: string): string =>
   `${SSO_USERS_PREFIX}${createHash("sha256").update(userId).digest("hex").slice(0, 2)}`;
 const SsoUsersFile = z.object({ users: z.array(User).default([]) });
 
+/** The documents of a store that keeps a document per workspace (see the module comment). */
+export const ORG_DOC_PREFIX = "org.";
+export const PEOPLE_DOC_PREFIX = "people.";
+export const PEOPLE_OTHER_PREFIX = "people-other.";
+export const INVITES_DOC_PREFIX = "invites.";
+/** The mark `orgs` carries once its content lives in a document per workspace. */
+const SPLIT_MARK = 1;
+const OrgDoc = z.object({ org: OrgsFile.shape.orgs.element });
+const PeopleDoc = z.object({
+  orgId: z.string().nullable().default(null),
+  people: z.array(User).default([]),
+});
+
+const hex = (text: string): string => createHash("sha256").update(text).digest("hex");
+/**
+ * A workspace's id as a document name carries it. The ids the server makes are slugs and are
+ * used as they are; an id somebody wrote by hand that a document name could not hold is
+ * named by its hash.
+ */
+const docKey = (orgId: string): string =>
+  /^[a-z0-9][a-z0-9-]{0,39}$/.test(orgId) ? orgId : `_${hex(orgId).slice(0, 16)}`;
+const orgDoc = (orgId: string): string => `${ORG_DOC_PREFIX}${docKey(orgId)}`;
+const invitesDoc = (orgId: string): string => `${INVITES_DOC_PREFIX}${docKey(orgId)}`;
+const peopleDoc = (orgId: string | null, userId: string): string =>
+  orgId === null
+    ? `${PEOPLE_OTHER_PREFIX}${hex(userId).slice(0, 2)}`
+    : `${PEOPLE_DOC_PREFIX}${docKey(orgId)}.${hex(userId).slice(0, 1)}`;
+
+/** Whether a document is one the registry reads: the server reloads it when one changed. */
+export function isRegistryDoc(name: string): boolean {
+  return (
+    name === "orgs" ||
+    name === "users" ||
+    name === "agents" ||
+    name === INVITES_DOC ||
+    name.startsWith(SSO_USERS_PREFIX) ||
+    name.startsWith(ORG_DOC_PREFIX) ||
+    name.startsWith(PEOPLE_DOC_PREFIX) ||
+    name.startsWith(PEOPLE_OTHER_PREFIX) ||
+    name.startsWith(INVITES_DOC_PREFIX)
+  );
+}
+
+/** The workspaces the server knows, and the workspace of every team and project. */
+interface PlaceIndex {
+  orgs: Set<string>;
+  teams: Map<string, string>;
+  projects: Map<string, string>;
+}
+
+const marked = (doc: unknown): boolean =>
+  typeof doc === "object" && doc !== null && (doc as { split?: unknown }).split === SPLIT_MARK;
+
 /** A team role an admin or the team's lead sets on a server of workspaces. */
 export type TeamPlace = "member" | "lead";
 
@@ -119,6 +187,7 @@ const InvitesFile = z.object({
   invites: z.array(Invite).default([]),
   removed: z.array(Removal).default([]),
 });
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** An invitation as the API shows it: never the token or its hash. */
 export interface InviteView {
@@ -228,7 +297,17 @@ export class OrgRegistry {
   /** Where a verified stranger is placed (see `AutoJoinRule`); empty outside supabase mode. */
   autoJoin: readonly AutoJoinRule[] = [];
   /** How this server holds organisations (see `Tenancy`); the server sets it. */
-  tenancy: Tenancy = "shared";
+  private held: Tenancy = "shared";
+  /** Whether the store keeps a document per workspace (see the module comment). */
+  private split = false;
+  /** What each people document holds: its rows by person. Only where the store is split. */
+  private readonly peopleRows = new Map<string, Map<string, User>>();
+  /** The workspace each people document is of; null for the people in none. */
+  private readonly peopleOrg = new Map<string, string | null>();
+  /** The people documents each person has a row in. */
+  private readonly rowDocs = new Map<string, Set<string>>();
+  /** The workspace of every team and project, worked out once per change of the teams. */
+  private places: PlaceIndex | null = null;
   /** How much a workspace and a person may hold (limits.ts); the server sets it. */
   limits: ServerLimits = { ...DEFAULT_LIMITS };
   /**
@@ -252,18 +331,297 @@ export class OrgRegistry {
   constructor(rootOrStore: string | LiveStore) {
     this.store = typeof rootOrStore === "string" ? new FileStore(rootOrStore) : rootOrStore;
     const orgsDoc = this.store.readDoc("orgs");
-    const usersDoc = this.store.readDoc("users");
     const agentsDoc = this.store.readDoc("agents");
-    this.orgs = orgsDoc ? OrgsFile.parse(orgsDoc) : structuredClone(DEFAULT_ORGS);
-    this.orgsPersisted = Boolean(orgsDoc);
-    const users = usersDoc ? UsersFile.parse(usersDoc) : { users: [] };
-    this.users = new Map(users.users.map((u) => [u.id, u]));
     this.agents = agentsDoc ? AgentsFile.parse(agentsDoc) : { agents: [] };
-    const invitesDoc = this.store.readDoc(INVITES_DOC);
-    const invites = invitesDoc ? InvitesFile.parse(invitesDoc) : { invites: [], removed: [] };
-    this.invites = invites.invites;
-    this.removals = invites.removed;
+    this.orgsPersisted = Boolean(orgsDoc);
+    this.users = new Map();
+    this.invites = [];
+    this.removals = [];
+    if (marked(orgsDoc)) {
+      this.split = true;
+      this.orgs = { orgs: [] };
+      this.loadSplit();
+    } else {
+      this.orgs = orgsDoc ? OrgsFile.parse(orgsDoc) : structuredClone(DEFAULT_ORGS);
+      const usersDoc = this.store.readDoc("users");
+      const users = usersDoc ? UsersFile.parse(usersDoc) : { users: [] };
+      for (const u of users.users) this.users.set(u.id, u);
+      const held = this.store.readDoc(INVITES_DOC);
+      const invites = held ? InvitesFile.parse(held) : { invites: [], removed: [] };
+      this.invites.push(...invites.invites);
+      this.removals.push(...invites.removed);
+    }
     this.loadResolved();
+  }
+
+  get tenancy(): Tenancy {
+    return this.held;
+  }
+
+  /**
+   * A server of workspaces keeps a document per workspace. The first time one starts on a
+   * store in the one-organisation shape, the store is moved (`splitStore`); a store already
+   * moved stays moved whatever is set later.
+   */
+  set tenancy(next: Tenancy) {
+    this.held = next;
+    if (next === "workspaces" && !this.split) this.splitStore();
+  }
+
+  // ---- a document per workspace --------------------------------------------------------
+
+  /** The workspace of every team and project. */
+  private placeIndex(): PlaceIndex {
+    if (this.places) return this.places;
+    const orgs = new Set(this.orgs.orgs.map((o) => o.id));
+    const teams = new Map<string, string>();
+    const projects = new Map<string, string>();
+    for (const o of this.orgs.orgs)
+      for (const t of o.teams) {
+        if (!teams.has(t.id)) teams.set(t.id, o.id);
+        for (const p of t.projects) if (!projects.has(p.id)) projects.set(p.id, o.id);
+      }
+    this.places = { orgs, teams, projects };
+    return this.places;
+  }
+
+  /**
+   * A person's row as each people document keeps it: who they are, and what they are in that
+   * one workspace. A person in no workspace, and any membership that names nothing the server
+   * knows, is kept in the documents for the people in none, so nothing a row held is dropped.
+   */
+  private rowsOf(u: User): Map<string, User> {
+    const index = this.placeIndex();
+    const rows = new Map<string, User>();
+    const row = (orgId: string | null): User => {
+      const doc = peopleDoc(orgId, u.id);
+      let held = rows.get(doc);
+      if (!held) {
+        held = {
+          id: u.id,
+          name: u.name,
+          ...(u.email !== undefined ? { email: u.email } : {}),
+          ...(u.slackId !== undefined ? { slackId: u.slackId } : {}),
+          orgs: [],
+          teams: [],
+          projects: [],
+          ...(u.agent !== undefined ? { agent: structuredClone(u.agent) } : {}),
+        };
+        rows.set(doc, held);
+        this.peopleOrg.set(doc, orgId);
+      }
+      return held;
+    };
+    for (const m of u.orgs) row(index.orgs.has(m.orgId) ? m.orgId : null).orgs.push({ ...m });
+    for (const m of u.teams) row(index.teams.get(m.teamId) ?? null).teams.push({ ...m });
+    for (const m of u.projects)
+      row(index.projects.get(m.projectId) ?? null).projects.push({ ...m });
+    if (rows.size === 0) row(null);
+    return rows;
+  }
+
+  /** A person as their rows say together: who the first says they are, in everything any names. */
+  private personOf(userId: string): User | null {
+    const docs = [...(this.rowDocs.get(userId) ?? [])].sort();
+    let out: User | null = null;
+    for (const doc of docs) {
+      const row = this.peopleRows.get(doc)?.get(userId);
+      if (!row) continue;
+      if (!out) {
+        out = structuredClone(row);
+        continue;
+      }
+      for (const m of row.orgs)
+        if (!out.orgs.some((x) => x.orgId === m.orgId)) out.orgs.push({ ...m });
+      for (const m of row.teams)
+        if (!out.teams.some((x) => x.teamId === m.teamId)) out.teams.push({ ...m });
+      for (const m of row.projects)
+        if (!out.projects.some((x) => x.projectId === m.projectId)) out.projects.push({ ...m });
+      if (out.agent === undefined && row.agent !== undefined)
+        out.agent = structuredClone(row.agent);
+    }
+    return out;
+  }
+
+  /** Take a people document as the store holds it now; answers the people whose rows changed. */
+  private takePeopleDoc(name: string): Set<string> {
+    const parsed = PeopleDoc.safeParse(this.store.readDoc(name));
+    const next = new Map<string, User>();
+    if (parsed.success) {
+      for (const row of parsed.data.people) next.set(row.id, row);
+      this.peopleOrg.set(name, parsed.data.orgId);
+    }
+    const before = this.peopleRows.get(name) ?? new Map<string, User>();
+    const touched = new Set<string>([...before.keys(), ...next.keys()]);
+    this.peopleRows.set(name, next);
+    for (const id of touched) {
+      const docs = this.rowDocs.get(id) ?? new Set<string>();
+      if (next.has(id)) docs.add(name);
+      else docs.delete(name);
+      if (docs.size > 0) this.rowDocs.set(id, docs);
+      else this.rowDocs.delete(id);
+    }
+    return touched;
+  }
+
+  /** A person's row in memory follows what their documents say now. */
+  private retake(userIds: Iterable<string>): void {
+    for (const id of userIds) {
+      const u = this.personOf(id);
+      if (u) this.users.set(id, u);
+      else this.users.delete(id);
+    }
+  }
+
+  /** Take a workspace's teams and projects as the store holds them now. */
+  private takeOrgDoc(name: string): void {
+    const parsed = OrgDoc.safeParse(this.store.readDoc(name));
+    if (!parsed.success) return;
+    const org = parsed.data.org;
+    const at = this.orgs.orgs.findIndex((o) => o.id === org.id);
+    if (at >= 0) this.orgs.orgs[at] = org;
+    else this.orgs.orgs.push(org);
+    this.places = null;
+  }
+
+  /** Take a workspace's invitations as the store holds them now. */
+  private takeInvitesDoc(name: string): void {
+    const raw = this.store.readDoc(name);
+    const parsed = InvitesFile.safeParse(raw);
+    const orgId = (raw as { orgId?: unknown } | null)?.orgId;
+    if (!parsed.success || typeof orgId !== "string") return;
+    const invites = this.invites.filter((i) => i.orgId !== orgId);
+    const removals = this.removals.filter((r) => r.orgId !== orgId);
+    this.invites.splice(0, this.invites.length, ...invites, ...parsed.data.invites);
+    this.removals.splice(0, this.removals.length, ...removals, ...parsed.data.removed);
+  }
+
+  /** Workspaces in the order they were made (by id where nothing says when). */
+  private orderOrgs(): void {
+    this.orgs.orgs.sort(
+      (a, b) =>
+        (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+  }
+
+  /** Read every document of a store that keeps one per workspace. */
+  private loadSplit(): void {
+    const root = OrgsFile.safeParse(this.store.readDoc("orgs"));
+    if (root.success && root.data.sso) this.orgs.sso = root.data.sso;
+    else delete this.orgs.sso;
+    this.orgs.orgs = [];
+    this.users.clear();
+    this.peopleRows.clear();
+    this.peopleOrg.clear();
+    this.rowDocs.clear();
+    this.invites.splice(0, this.invites.length);
+    this.removals.splice(0, this.removals.length);
+    const touched = new Set<string>();
+    for (const name of this.store.listDocs()) {
+      if (name.startsWith(ORG_DOC_PREFIX)) this.takeOrgDoc(name);
+      else if (name.startsWith(PEOPLE_DOC_PREFIX) || name.startsWith(PEOPLE_OTHER_PREFIX))
+        for (const id of this.takePeopleDoc(name)) touched.add(id);
+      else if (name.startsWith(INVITES_DOC_PREFIX)) this.takeInvitesDoc(name);
+    }
+    this.orderOrgs();
+    this.places = null;
+    this.retake(touched);
+  }
+
+  private writeOrgDoc(orgId: string): void {
+    const org = this.orgs.orgs.find((o) => o.id === orgId);
+    if (org) this.store.writeDoc(orgDoc(orgId), { org });
+  }
+
+  private writePeopleDoc(name: string): void {
+    this.store.writeDoc(name, {
+      orgId: this.peopleOrg.get(name) ?? null,
+      people: [...(this.peopleRows.get(name)?.values() ?? [])],
+    });
+  }
+
+  private writeInvitesDoc(orgId: string): void {
+    this.store.writeDoc(invitesDoc(orgId), {
+      orgId,
+      invites: this.invites.filter((i) => i.orgId === orgId),
+      removed: this.removals.filter((r) => r.orgId === orgId),
+    });
+  }
+
+  /** What is left of `orgs` once the workspaces have their own documents: the mark and the mapping. */
+  private writeRoot(): void {
+    this.store.writeDoc("orgs", {
+      split: SPLIT_MARK,
+      ...(this.orgs.sso ? { sso: this.orgs.sso } : {}),
+      orgs: [],
+    });
+    this.orgsPersisted = true;
+  }
+
+  /**
+   * Move a store in the one-organisation shape to a document per workspace. The documents
+   * per workspace are written first and the mark on `orgs` after them: a server stopped half
+   * way finds the old documents whole and unmarked, and moves them again from the start.
+   * The old `users` and `invites` are emptied last, so nobody reads a second copy that ages.
+   */
+  private splitStore(): void {
+    this.split = true;
+    this.places = null;
+    for (const o of this.orgs.orgs) this.writeOrgDoc(o.id);
+    this.peopleRows.clear();
+    this.peopleOrg.clear();
+    this.rowDocs.clear();
+    for (const u of this.users.values()) {
+      const rows = this.rowsOf(u);
+      this.rowDocs.set(u.id, new Set(rows.keys()));
+      for (const [doc, row] of rows) {
+        let held = this.peopleRows.get(doc);
+        if (!held) {
+          held = new Map();
+          this.peopleRows.set(doc, held);
+        }
+        held.set(u.id, row);
+      }
+    }
+    for (const doc of this.peopleRows.keys()) this.writePeopleDoc(doc);
+    const withInvites = new Set<string>();
+    for (const i of this.invites) withInvites.add(i.orgId);
+    for (const r of this.removals) withInvites.add(r.orgId);
+    for (const orgId of withInvites) this.writeInvitesDoc(orgId);
+    this.writeRoot();
+    if (this.store.readDoc("users")) this.store.writeDoc("users", { split: SPLIT_MARK, users: [] });
+    if (this.store.readDoc(INVITES_DOC))
+      this.store.writeDoc(INVITES_DOC, { split: SPLIT_MARK, invites: [], removed: [] });
+  }
+
+  /**
+   * Write what changed of one person. One organisation: `users`, whole. A document per
+   * workspace: the documents whose row of the person is not what they hold, and no other.
+   */
+  private persistPerson(userId: string): void {
+    if (!this.split) {
+      this.store.writeDoc("users", { users: [...this.users.values()] });
+      return;
+    }
+    const u = this.users.get(userId);
+    const next = u ? this.rowsOf(u) : new Map<string, User>();
+    const touched = new Set<string>();
+    for (const [doc, row] of next) {
+      let held = this.peopleRows.get(doc);
+      if (!held) {
+        held = new Map();
+        this.peopleRows.set(doc, held);
+      }
+      if (sameJson(held.get(userId), row)) continue;
+      held.set(userId, row);
+      touched.add(doc);
+    }
+    for (const doc of this.rowDocs.get(userId) ?? [])
+      if (!next.has(doc) && this.peopleRows.get(doc)?.delete(userId)) touched.add(doc);
+    if (next.size > 0) this.rowDocs.set(userId, new Set(next.keys()));
+    else this.rowDocs.delete(userId);
+    for (const doc of touched) this.writePeopleDoc(doc);
   }
 
   /**
@@ -300,31 +658,71 @@ export class OrgRegistry {
 
   /**
    * Read the registry's documents again from the store, in place (another instance of the
-   * server may have made a workspace, placed a person or written an invitation). What a
-   * verified request remembered of a person is dropped; the next request resolves them again
-   * (where they are kept in the store, they are read from it again instead).
+   * server may have made a workspace, placed a person or written an invitation). With the
+   * names of the documents that changed, only those are read again: a workspace's change is
+   * one or two small documents, never everyone's. What a verified request remembered of a
+   * person is dropped; the next request resolves them again (where they are kept in the
+   * store, they are read from it again instead).
    */
-  reload(): void {
-    const orgsDoc = this.store.readDoc("orgs");
-    if (orgsDoc) {
-      const next = OrgsFile.parse(orgsDoc);
-      this.orgs.orgs = next.orgs;
-      if (next.sso) this.orgs.sso = next.sso;
-      else delete this.orgs.sso;
-      this.orgsPersisted = true;
+  reload(changed?: readonly string[]): void {
+    const has = (name: string): boolean => changed === undefined || changed.includes(name);
+    if (has("orgs")) {
+      const orgsDoc = this.store.readDoc("orgs");
+      if (orgsDoc && marked(orgsDoc) && !this.split) {
+        // Another process moved the store to a document per workspace.
+        this.split = true;
+        this.orgsPersisted = true;
+        this.loadSplit();
+      } else if (orgsDoc && this.split) {
+        const root = OrgsFile.safeParse(orgsDoc);
+        if (root.success && root.data.sso) this.orgs.sso = root.data.sso;
+        else delete this.orgs.sso;
+        this.orgsPersisted = true;
+      } else if (orgsDoc) {
+        const next = OrgsFile.parse(orgsDoc);
+        this.orgs.orgs = next.orgs;
+        if (next.sso) this.orgs.sso = next.sso;
+        else delete this.orgs.sso;
+        this.orgsPersisted = true;
+        this.places = null;
+      }
     }
-    const usersDoc = this.store.readDoc("users");
-    if (usersDoc) {
-      this.users.clear();
-      for (const u of UsersFile.parse(usersDoc).users) this.users.set(u.id, u);
+    if (this.split) {
+      if (changed === undefined) this.loadSplit();
+      else {
+        const touched = new Set<string>();
+        let orgsChanged = false;
+        for (const name of changed) {
+          if (name.startsWith(ORG_DOC_PREFIX)) {
+            this.takeOrgDoc(name);
+            orgsChanged = true;
+          } else if (name.startsWith(PEOPLE_DOC_PREFIX) || name.startsWith(PEOPLE_OTHER_PREFIX))
+            for (const id of this.takePeopleDoc(name)) touched.add(id);
+          else if (name.startsWith(INVITES_DOC_PREFIX)) this.takeInvitesDoc(name);
+        }
+        if (orgsChanged) this.orderOrgs();
+        this.retake(touched);
+      }
+    } else {
+      if (has("users")) {
+        const usersDoc = this.store.readDoc("users");
+        if (usersDoc) {
+          this.users.clear();
+          for (const u of UsersFile.parse(usersDoc).users) this.users.set(u.id, u);
+        }
+      }
+      if (has(INVITES_DOC)) {
+        const held = this.store.readDoc(INVITES_DOC);
+        if (held) {
+          const next = InvitesFile.parse(held);
+          this.invites.splice(0, this.invites.length, ...next.invites);
+          this.removals.splice(0, this.removals.length, ...next.removed);
+        }
+      }
     }
-    const agentsDoc = this.store.readDoc("agents");
-    if (agentsDoc) this.agents.agents = AgentsFile.parse(agentsDoc).agents;
-    const invitesDoc = this.store.readDoc(INVITES_DOC);
-    if (invitesDoc) {
-      const next = InvitesFile.parse(invitesDoc);
-      this.invites.splice(0, this.invites.length, ...next.invites);
-      this.removals.splice(0, this.removals.length, ...next.removed);
+    if (has("agents")) {
+      const agentsDoc = this.store.readDoc("agents");
+      if (agentsDoc) this.agents.agents = AgentsFile.parse(agentsDoc).agents;
     }
     this.resolved.clear();
     this.placing = null;
@@ -420,7 +818,7 @@ export class OrgRegistry {
       row.agent = { ...(id ? { id } : {}), ...given };
       this.users.set(userId, row);
       if (resolved) resolved.agent = row.agent;
-      this.store.writeDoc("users", { users: [...this.users.values()] });
+      this.persistPerson(userId);
       return this.personalAgent(userId, nameHint);
     }
     const current = this.personalAgent(userId, nameHint);
@@ -527,12 +925,22 @@ export class OrgRegistry {
     if (!found) throw new Error(`unknown team ${teamId}`);
     if (theme && Object.keys(theme).length > 0) found.team.theme = theme;
     else delete found.team.theme;
-    this.persistOrgs();
+    this.persistOrgs(found.orgId);
   }
 
-  private persistOrgs(): void {
-    this.store.writeDoc("orgs", this.orgs);
-    this.orgsPersisted = true;
+  /**
+   * Write what changed of the teams and projects. One organisation: `orgs`, whole. A document
+   * per workspace: the one workspace named (the mapping alone when none is).
+   */
+  private persistOrgs(orgId?: string): void {
+    this.places = null;
+    if (!this.split) {
+      this.store.writeDoc("orgs", this.orgs);
+      this.orgsPersisted = true;
+      return;
+    }
+    if (orgId) this.writeOrgDoc(orgId);
+    if (!orgId || !this.orgsPersisted) this.writeRoot();
   }
 
   /**
@@ -558,7 +966,7 @@ export class OrgRegistry {
       team.projects.push({ id: rule.projectId, name: titleOf(rule.projectId, "project") });
       changed = true;
     }
-    if (changed || !this.orgsPersisted) this.persistOrgs();
+    if (changed || !this.orgsPersisted) this.persistOrgs(rule.orgId);
     return changed;
   }
 
@@ -929,7 +1337,7 @@ export class OrgRegistry {
       teams: [{ id: teamId, name: "General", projects: [{ id: projectId, name: "Main" }] }],
     };
     this.orgs.orgs.push(org);
-    this.persistOrgs();
+    this.persistOrgs(id);
     this.place(by, (u) => {
       u.orgs = [...u.orgs.filter((m) => m.orgId !== id), { orgId: id, role: "admin" }];
     });
@@ -943,7 +1351,7 @@ export class OrgRegistry {
     if (name.length < 2 || name.length > 60)
       throw new WorkspaceError("invalid", "A workspace name is 2 to 60 characters.");
     org.name = name;
-    this.persistOrgs();
+    this.persistOrgs(orgId);
   }
 
   /** Add a team to a workspace. */
@@ -964,7 +1372,7 @@ export class OrgRegistry {
       this.teamTaken,
     );
     org.teams.push({ id, name, projects: [] });
-    this.persistOrgs();
+    this.persistOrgs(orgId);
     return { id, name };
   }
 
@@ -996,7 +1404,7 @@ export class OrgRegistry {
       this.projectTaken,
     );
     team.projects.push({ id, name });
-    this.persistOrgs();
+    this.persistOrgs(orgId);
     return { id, name, teamId: team.id };
   }
 
@@ -1021,7 +1429,7 @@ export class OrgRegistry {
     this.users.set(row.id, row);
     if (resolved) change(resolved);
     this.placing = null;
-    this.store.writeDoc("users", { users: [...this.users.values()] });
+    this.persistPerson(row.id);
     return row;
   }
 
@@ -1104,7 +1512,7 @@ export class OrgRegistry {
     const kept = this.removals.filter((r) => !(r.orgId === orgId && r.userId === person.id));
     if (kept.length !== this.removals.length) {
       this.removals.splice(0, this.removals.length, ...kept);
-      this.persistInvites();
+      this.persistInvites(orgId);
     }
     return { id: person.id, name: person.name, was };
   }
@@ -1116,7 +1524,7 @@ export class OrgRegistry {
     const row = this.users.get(userId);
     if (!row || row.name === name) return;
     row.name = name;
-    this.store.writeDoc("users", { users: [...this.users.values()] });
+    this.persistPerson(userId);
   }
 
   /** The people of an org with their role in it, admins first, then by name. */
@@ -1193,7 +1601,7 @@ export class OrgRegistry {
     for (const i of this.invites)
       if (i.orgId === orgId && i.createdBy === userId && this.inviteView(i, now).state === "open")
         i.revoked = true;
-    this.persistInvites();
+    this.persistInvites(orgId);
   }
 
   private inviteView(i: Invite, now: Date): InviteView {
@@ -1217,8 +1625,10 @@ export class OrgRegistry {
     };
   }
 
-  private persistInvites(): void {
-    this.store.writeDoc(INVITES_DOC, { invites: this.invites, removed: this.removals });
+  /** Write the invitations: all of them (one organisation), or the one workspace's. */
+  private persistInvites(orgId: string): void {
+    if (this.split) this.writeInvitesDoc(orgId);
+    else this.store.writeDoc(INVITES_DOC, { invites: this.invites, removed: this.removals });
   }
 
   /**
@@ -1258,7 +1668,7 @@ export class OrgRegistry {
       revoked: false,
     };
     this.invites.push(invite);
-    this.persistInvites();
+    this.persistInvites(orgId);
     return { invite: this.inviteView(invite, now), token };
   }
 
@@ -1275,7 +1685,7 @@ export class OrgRegistry {
     const i = this.invites.find((x) => x.orgId === orgId && x.id === inviteId);
     if (!i) return false;
     i.revoked = true;
-    this.persistInvites();
+    this.persistInvites(orgId);
     return true;
   }
 
@@ -1332,7 +1742,7 @@ export class OrgRegistry {
       u.orgs = [...u.orgs.filter((m) => m.orgId !== i.orgId), { orgId: i.orgId, role }];
     });
     i.uses += 1;
-    this.persistInvites();
+    this.persistInvites(i.orgId);
     return found.workspace;
   }
 }

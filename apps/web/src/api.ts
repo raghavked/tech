@@ -864,6 +864,14 @@ export const api = {
     const qs = q.toString();
     return `/api/sessions/${encodeURIComponent(sessionId)}/export.md${qs ? `?${qs}` : ""}`;
   },
+  /** What waits on the person as three figures, each with a mark that moves when it changes (you.ts). */
+  you: (user: string) =>
+    getJson<{
+      inbox: number;
+      glance: number;
+      chat: number;
+      marks: { inbox: string; glance: string; chat: string };
+    }>(`/api/you?user=${encodeURIComponent(user)}`),
   notifications: (user: string) =>
     getJson<{ notifications: Notification[] }>(
       `/api/notifications?user=${encodeURIComponent(user)}`,

@@ -35,12 +35,19 @@ import {
   blankRow,
   councilRows,
   emptiedRow,
-  firstRows,
   matches,
   sessionRows,
   sortRows,
   withholdRow,
 } from "./audit.js";
+import {
+  FirstRows,
+  indexCount,
+  indexMayMatch,
+  indexRows,
+  type RowsIndex,
+  RowsKept,
+} from "./auditIndex.js";
 import { AUDIT_ROWS_CHUNK, AUDIT_ROWS_DOC, AUDIT_ROWS_PREFIX, RecordedRows } from "./auditRows.js";
 import type { ChatHost } from "./chatHost.js";
 import { dayOf } from "./glance.js";
@@ -218,6 +225,8 @@ export interface GovernanceDeps {
   prices?: PriceTable | undefined;
   /** Documents of recorded audit rows kept in memory at once (auditRows.ts); 16 when absent. */
   rowsWindow?: number | undefined;
+  /** Rows derived from session logs kept in memory at once (auditIndex.ts); 2,000 when absent. */
+  sessionRowsKept?: number | undefined;
   now?: (() => number) | undefined;
   log?: ((line: string) => void) | undefined;
 }
@@ -357,7 +366,10 @@ export interface SessionRef {
 export class Governance {
   private file: Record<string, OrgAudit> = {};
   private readonly counters = new Map<string, Counters>();
-  private readonly cache = new Map<string, { key: string; rows: AuditRow[] }>();
+  /** The derived rows of the sessions read last, a bounded few (auditIndex.ts). */
+  private readonly cache: RowsKept;
+  /** What is kept of every session's rows in their place: a few figures each. */
+  private readonly index = new Map<string, RowsIndex>();
   private counter = 0;
   /**
    * Recorded rows and the emptied rows of deleted sessions, in the order they were recorded:
@@ -368,7 +380,13 @@ export class Governance {
   constructor(private readonly deps: GovernanceDeps) {
     this.prices = deps.prices ?? new PriceTable();
     this.rows = new RecordedRows(deps.store, rowsKey, deps.rowsWindow);
+    this.cache = new RowsKept(deps.sessionRowsKept);
     this.reload();
+  }
+
+  /** How many derived rows of how many sessions are in memory, and how many sessions are indexed. */
+  sessionRowsHeld(): { rows: number; sessions: number; indexed: number } {
+    return { rows: this.cache.rows, sessions: this.cache.sessions, indexed: this.index.size };
   }
 
   /** How many documents of recorded rows are in memory, and how many were read from the store. */
@@ -595,32 +613,57 @@ export class Governance {
     };
   }
 
-  private rowsOfSession(orgId: string, ref: SessionRef): AuditRow[] {
+  /**
+   * Where a session's log stands, as far as its rows go. A session open here is keyed by
+   * where its branches stand. One only in the store cannot change while it is not open, so
+   * it is keyed by its clock and not read again.
+   */
+  private rowsKeyOf(orgId: string, ref: SessionRef): string {
     const o = this.org(orgId);
-    const stamps = o.stamps[ref.sessionId] ?? {};
-    const held = this.cache.get(ref.sessionId);
-    // A session open here is keyed by where its branches stand. One only in the store cannot
-    // change while it is not open, so it is keyed by its clock and not read again.
+    const stamps = Object.keys(o.stamps[ref.sessionId] ?? {}).length;
     const live = ref.live;
-    const key = live
+    return live
       ? `${live
           .branches()
           .map((b) => live.log.head(b)?.id ?? "")
-          .join(",")}|${Object.keys(stamps).length}`
-      : `stored|${Object.keys(stamps).length}|${o.seen[ref.sessionId] ?? 0}`;
-    if (held?.key === key) return held.rows;
+          .join(",")}|${stamps}`
+      : `stored|${stamps}|${o.seen[ref.sessionId] ?? 0}`;
+  }
+
+  /**
+   * The rows of one session, derived from its log. The rows of the sessions read last are
+   * kept (`RowsKept`, a bounded number of rows); of every other session only the figures of
+   * `sessionIndex` are, so memory does not grow with the trail.
+   */
+  private rowsOfSession(orgId: string, ref: SessionRef): AuditRow[] {
+    const key = this.rowsKeyOf(orgId, ref);
+    const held = this.cache.get(ref.sessionId, key);
+    if (held) return held;
     const session = this.load(ref);
-    if (!session) return [];
+    if (!session) {
+      this.index.set(ref.sessionId, indexRows(key, ref.projectId, ref.sessionId, []));
+      return [];
+    }
     const rows = sessionRows(session, {
       orgId,
       projectId: ref.projectId,
       sessionId: ref.sessionId,
-      stamps,
+      stamps: this.org(orgId).stamps[ref.sessionId] ?? {},
       nameOf: this.deps.nameOf,
       blob: this.blobOf(ref),
     });
-    this.cache.set(ref.sessionId, { key, rows });
+    this.cache.set(ref.sessionId, key, rows);
+    this.index.set(ref.sessionId, indexRows(key, ref.projectId, ref.sessionId, rows));
     return rows;
+  }
+
+  /** The figures kept of a session's rows, made from the rows when the log moved since. */
+  private sessionIndex(orgId: string, ref: SessionRef): RowsIndex {
+    const key = this.rowsKeyOf(orgId, ref);
+    const held = this.index.get(ref.sessionId);
+    if (held?.key === key) return held;
+    this.rowsOfSession(orgId, ref);
+    return this.index.get(ref.sessionId) as RowsIndex;
   }
 
   private councilRowsOf(orgId: string): AuditRow[] {
@@ -659,6 +702,23 @@ export class Governance {
     return [...this.eachRow(orgId)];
   }
 
+  /** A row as one person may read it, or null when it is not theirs to read or does not match. */
+  private shownTo(
+    row: AuditRow,
+    reader: { userId: string; admin: boolean; leads: (projectId: string) => boolean },
+    q: AuditQuery,
+  ): AuditRow | null {
+    if (!reader.admin && !(row.projectId && reader.leads(row.projectId))) return null;
+    const shown =
+      row.sessionId &&
+      !row.deleted &&
+      this.deps.privacy.isPrivate(row.sessionId) &&
+      !this.deps.privacy.reads(reader.userId, row.sessionId)
+        ? withholdRow(row)
+        : row;
+    return matches(shown, q) ? shown : null;
+  }
+
   /** The rows one person may read that match a question, one at a time, in no particular order. */
   private *readable(
     orgId: string,
@@ -666,24 +726,20 @@ export class Governance {
     q: AuditQuery,
   ): Generator<AuditRow, void, undefined> {
     for (const row of this.eachRow(orgId)) {
-      if (!reader.admin && !(row.projectId && reader.leads(row.projectId))) continue;
-      const shown =
-        row.sessionId &&
-        !row.deleted &&
-        this.deps.privacy.isPrivate(row.sessionId) &&
-        !this.deps.privacy.reads(reader.userId, row.sessionId)
-          ? withholdRow(row)
-          : row;
-      if (matches(shown, q)) yield shown;
+      const shown = this.shownTo(row, reader, q);
+      if (shown) yield shown;
     }
   }
 
   /**
    * One page of the trail, the latest first, and how many rows the question matched in all.
-   * The rows are read as a stream and only the page (and what comes before it) is held, so
-   * a first page costs the same memory whatever the trail's length. `after` asks for the
-   * rows that follow that row instead of the ones at an offset: how an export walks the whole
-   * trail a page at a time.
+   * Only the page (and what comes before it) is held. The council's rows and the recorded
+   * ones are read as a stream. The sessions are taken the latest first: the rows of a
+   * session are derived from its log only when one of them can be on the page, or when the
+   * figures kept of it cannot say how many of its rows match; every other session is counted
+   * from those figures. So a first page reads the logs of the sessions on it, whatever the
+   * trail's length. `after` asks for the rows that follow that row instead of the ones at an
+   * offset: how an export walks the whole trail a page at a time.
    */
   queryPage(
     orgId: string,
@@ -697,7 +753,31 @@ export class Governance {
         "invalid",
         `A page of the trail begins within its first ${AUDIT_WINDOW_MAX.toLocaleString("en-US")} rows. Narrow the filter (a person, a project, dates), or export the trail.`,
       );
-    const first = firstRows(this.readable(orgId, reader, q), offset + page.limit, page.after);
+    const after = page.after ?? null;
+    const first = new FirstRows(offset + page.limit, after);
+    const take = (row: AuditRow) => {
+      const shown = this.shownTo(row, reader, q);
+      if (shown) first.add(shown);
+    };
+    for (const row of this.councilRowsOf(orgId)) take(row);
+    for (const row of this.rows.each(orgId)) take(row);
+    const sessions = this.sessions(orgId)
+      .map((ref) => ({ ref, index: this.sessionIndex(orgId, ref) }))
+      .sort(
+        (a, b) => b.index.maxAt - a.index.maxAt || (a.ref.sessionId < b.ref.sessionId ? -1 : 1),
+      );
+    for (const { ref, index } of sessions) {
+      if (index.uniform && !reader.admin && !reader.leads(ref.projectId)) continue;
+      if (!indexMayMatch(index, q, after)) continue;
+      if (first.cannotKeep(index.maxAt)) {
+        const n = indexCount(index, q, after);
+        if (n !== null) {
+          first.count(n);
+          continue;
+        }
+      }
+      for (const row of this.rowsOfSession(orgId, ref)) take(row);
+    }
     return { rows: first.rows.slice(offset), total: first.total };
   }
 
@@ -1677,6 +1757,7 @@ export class Governance {
     delete o.stamps[sessionId];
     delete o.seen[sessionId];
     this.cache.delete(sessionId);
+    this.index.delete(sessionId);
     this.homes.delete(sessionId);
     this.record(orgId, {
       kind: "delete",

@@ -22,7 +22,7 @@ import {
   ROLE_RANK,
   ZERO_USAGE,
 } from "@henosis/protocol";
-import { type ApprovalRecord, evaluate, ruleFor } from "./approvals.js";
+import { type ApprovalRecord, EXPIRY, evaluate, expiredSentence, ruleFor } from "./approvals.js";
 import {
   arbitrate,
   type Contention,
@@ -243,13 +243,46 @@ export function runningStep(
   return index >= 0 && step ? { planId: plan.id, stepId: step.id, index } : null;
 }
 
+/**
+ * The parts of a state that only grow at the end, with the event that adds to each. What is
+ * in them is never changed once it is there (a finished turn, a note, a checkpoint), and
+ * they are most of a long session's state: every turn with what its tools returned.
+ */
+const GROWS = {
+  turns: "agent.turn.ended",
+  notes: "note.posted",
+  checkpoints: "checkpoint.created",
+} as const satisfies Partial<Record<keyof SessionState, SessionEvent["kind"]>>;
+
+/**
+ * A copy of `prev` that `reduceInto` may write to for these events. The parts that only grow
+ * are not copied: their list is shared with `prev` when none of the events adds to it, and
+ * copied as a list (the same entries, never written to) when one does. Everything else is
+ * copied whole, as it always was. So one event on a long session costs what the session's
+ * people, plans and directives hold, not every turn it ever ran.
+ */
+function copyFor(prev: SessionState, events: readonly SessionEvent[]): SessionState {
+  const { turns, notes, checkpoints, ...rest } = prev;
+  const grown = { turns, notes, checkpoints };
+  const copied = structuredClone(rest) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  // The keys stay in the order they were in: a state is hashed and compared as it is laid out.
+  for (const key of Object.keys(prev)) {
+    if (key in GROWS) {
+      const k = key as keyof typeof GROWS;
+      out[key] = events.some((e) => e.kind === GROWS[k]) ? grown[k].slice() : grown[k];
+    } else out[key] = copied[key];
+  }
+  return out as unknown as SessionState;
+}
+
 /** Henosis one event. Returns a new state; the input is not mutated. */
 export function reduce(prev: SessionState, e: SessionEvent): SessionState {
-  return reduceInto(structuredClone(prev), e);
+  return reduceInto(copyFor(prev, [e]), e);
 }
 
 /**
- * Applies `e` to `s` in place. `reduce` clones first so it stays pure; `fold` clones once and
+ * Applies `e` to `s` in place. `reduce` copies first so it stays pure; `fold` copies once and
  * walks a whole log with this, so folding n events costs one copy of the state, not n.
  */
 function reduceInto(s: SessionState, e: SessionEvent): SessionState {
@@ -445,6 +478,26 @@ function reduceInto(s: SessionState, e: SessionEvent): SessionState {
       a.status = evaluate(ruleFor(s.policy.approvals, a.call.risk), a.ballots, (id) =>
         rankOf(s, id),
       );
+      break;
+    }
+
+    case "approval.expired": {
+      // Only a request still waiting can run out of time; one a person already settled stays
+      // as they left it. Nothing is approved by default: the request is denied.
+      const a = s.approvals[e.payload.approvalId];
+      if (a?.status !== "pending") break;
+      a.status = "denied";
+      a.expired = { seq: e.seq, hours: e.payload.hours };
+      break;
+    }
+
+    case "plan.expired": {
+      const p = s.plans[e.payload.planId];
+      if (p?.status !== "proposed") break;
+      p.status = "rejected";
+      p.decidedBy = EXPIRY;
+      p.note = expiredSentence("plan", e.payload.hours);
+      p.expired = { seq: e.seq, hours: e.payload.hours };
       break;
     }
 
@@ -701,7 +754,7 @@ function deriveStatus(s: SessionState): SessionStatus {
 }
 
 export function fold(events: readonly SessionEvent[], from?: SessionState): SessionState {
-  const s = from ? structuredClone(from) : initialState(events[0]?.branch ?? MAIN_BRANCH);
+  const s = from ? copyFor(from, events) : initialState(events[0]?.branch ?? MAIN_BRANCH);
   for (const e of events) reduceInto(s, e);
   return s;
 }

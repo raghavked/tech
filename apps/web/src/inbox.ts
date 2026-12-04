@@ -1,5 +1,6 @@
 /**
- * The inbox: one shared poll of GET /api/notifications per user, read by the sidebar (the
+ * The inbox: GET /api/notifications per user, read again when the server says it changed
+ * (you.ts; no poll of its own), read by the sidebar (the
  * count of decisions waiting) and the Inbox view; mark-read; the typed toasts for what just
  * arrived; and the inline actions, which join the session over the websocket, vote or accept,
  * and leave again. Every storage and network call is guarded. The pure parts (the sentence,
@@ -22,6 +23,7 @@ import {
   type NoticeKind,
   notice,
 } from "./toast.js";
+import { watchYou } from "./you.js";
 
 export interface InboxSnapshot {
   userId: string | null;
@@ -42,11 +44,10 @@ const EMPTY: InboxSnapshot = {
   error: null,
   loaded: false,
 };
-const EVERY_MS = 10_000;
 
 let current: InboxSnapshot = EMPTY;
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
+let unwatch: (() => void) | null = null;
 let interest = 0;
 let seen: Set<string> | null = null;
 
@@ -312,8 +313,8 @@ function start(userId: string): void {
     for (const fn of listeners) fn();
   }
   refreshInbox();
-  if (timer) return;
-  timer = setInterval(refreshInbox, EVERY_MS);
+  if (unwatch) return;
+  unwatch = watchYou("inbox", userId, refreshInbox);
   addEventListener("focus", refreshInbox);
   addEventListener("henosis:inbox", refreshInbox);
   // A vote, a decided plan or an accepted baton in the open session (`henosis:fleet`) answers
@@ -322,15 +323,15 @@ function start(userId: string): void {
 }
 
 function stop(): void {
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
+  if (!unwatch) return;
+  unwatch();
+  unwatch = null;
   removeEventListener("focus", refreshInbox);
   removeEventListener("henosis:inbox", refreshInbox);
   removeEventListener("henosis:fleet", refreshInbox);
 }
 
-/** The inbox for `userId`, polled while any component holds it. */
+/** The inbox for `userId`, kept current while any component holds it. */
 export function useInbox(userId: string | null): InboxSnapshot {
   const snap = useSyncExternalStore(
     (fn) => {

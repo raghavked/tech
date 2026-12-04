@@ -24,7 +24,7 @@ import {
 } from "../src/store/index.js";
 import { ownPart } from "../src/workspaceExport.js";
 import { crc32, readZip, ZipWriter, zipName } from "../src/zip.js";
-import { type Harness, harness, pause } from "./harness.js";
+import { editPeople, type Harness, harness, pause } from "./harness.js";
 
 const P = "acme-main";
 const USAGE = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 };
@@ -92,10 +92,9 @@ const G = (org: string, rest = "") => `/api/governance/${org}${rest}`;
 
 /** The people as their sign-in would name them (the harness makes them by id alone). */
 function named(h: Harness): void {
-  const doc = h.server.store.readDoc("users") as { users: { id: string; name: string }[] };
-  for (const u of doc.users) u.name = u.id.charAt(0).toUpperCase() + u.id.slice(1);
-  h.server.store.writeDoc("users", doc);
-  h.server.orgs.reload();
+  editPeople(h.server, (u) => {
+    u.name = u.id.charAt(0).toUpperCase() + u.id.slice(1);
+  });
 }
 
 /** Say something in a session and wait for the turn it starts to end. */
@@ -272,16 +271,10 @@ describe("the audit trail", () => {
     named(h);
     // Cy leads Acme's team and Bo and Dee are in it: a team that has members is worked in by
     // its members, so the people who run sessions here are placed in it.
-    const users = h.server.store.readDoc("users") as {
-      users: { id: string; teams: { teamId: string; role: string }[] }[];
-    };
     const team = h.server.orgs.orgs.orgs.find((o) => o.id === "acme")?.teams[0]?.id as string;
-    for (const u of users.users) {
-      if (u.id === "cy") u.teams = [{ teamId: team, role: "lead" }];
-      if (u.id === "bo" || u.id === "dee") u.teams = [{ teamId: team, role: "member" }];
-    }
-    h.server.store.writeDoc("users", users);
-    h.server.orgs.reload();
+    h.server.orgs.setTeamPlace("acme", team, "cy", "lead");
+    h.server.orgs.setTeamPlace("acme", team, "bo", "member");
+    h.server.orgs.setTeamPlace("acme", team, "dee", "member");
     await turn(h, "bo", "Bo", "plan", "write the plan", "Launch plan");
     clock += 60_000;
     await turn(h, "zed", "Zed", "zed-work", "write the plan", "Zed's work", "beta-main");

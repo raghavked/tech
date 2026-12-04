@@ -19,6 +19,7 @@ import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from 
 import { ConnectorsCard } from "./Connectors.js";
 import { FollowupsCard } from "./Desk.js";
 import { DataCard, SpendCard } from "./GovernanceCards.js";
+import { LifetimeCard } from "./LifetimeCard.js";
 import {
   LARGE_WORKSPACE,
   LIST_PAGE,
@@ -155,6 +156,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
       </WsFold>
       <WsFold title={cards.data} large={large}>
         <DataCard workspace={workspace} identity={identity} />
+        {workspace.role && <LifetimeCard workspace={workspace} identity={identity} />}
         {workspace.role && <LegalHoldCard workspace={workspace} identity={identity} />}
       </WsFold>
       {workspace.role && <ContinuityCard workspace={workspace} identity={identity} />}

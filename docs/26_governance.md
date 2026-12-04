@@ -403,6 +403,45 @@ session; the smallest thing held is a project. A hold does not stop a person bei
 from the workspace, and it does not stop an admin opening a private session to nobody (their
 sessions stay as they were, held).
 
+## A lifetime for what waits
+
+An approval nobody votes on and a plan nobody rates wait for ever. A workspace can give them
+a lifetime instead (Settings, Workspace, Data, "What waits on people"). It is off unless an
+admin turns it on. On with no number is 72 hours; an admin can set any whole number of hours
+from 1 to 8,760 (`packages/server/src/lifetime.ts`).
+
+When a request has waited its lifetime:
+
+- **The log says so.** The session's log gets `approval.expired` or `plan.expired`, written
+  by `system`, with the request's id and the hours it had. The fold ends the request as not
+  approved: an approval is `denied` and a plan `rejected`, each with `expired` (the event's
+  seq and the hours) so every reader can tell time from a person's refusal. Nothing is
+  approved by default. A vote or a rating that arrives after it is refused, as for any
+  request that is over.
+- **The session is told in a sentence.** The agent's step comes back refused with "This
+  approval request expired after 72 hours with no answer. Nothing was approved. Asking again
+  starts a new request." A plan carries the same sentence as its note ("This plan expired
+  after 72 hours with no answer. It was not approved. Proposing a plan again starts a new
+  one."), which the agent reads at its next turn. Asking again is a new request with a new
+  id and a lifetime of its own.
+- **The people it waited on are told once.** Everyone whose inbox still held the request
+  unread gets one item ("Bo's agent's request expired after 72 hours with no answer.") and
+  the request's own item goes read. The new item is news: `waitsOn` is false for it, so
+  nothing is sent to a closed app for it.
+
+The log's clock is logical, so the server keeps when each request began on the wall clock,
+with the setting, in a document per workspace (`lifetime.<workspace>`). A request that
+already waits when the lifetime is turned on, or that is older than the build that added
+this, is counted from the first look after that, never from a guess. The server looks every
+half minute at the sessions that are open; a session with a request waiting stays open, and
+is opened again after a restart, so a request is not missed while the server is up.
+
+What it is not: a lifetime does not approve, retry or escalate anything; a handoff offered
+and a question the desk asked do not expire; the lifetime is the workspace's, not a
+project's or a session's; and while the server is down nothing expires (the clock is read
+when it is back, so a request older than its lifetime by then expires at the first look).
+Setting it is an admin's act and a row of the trail (`lifetime set`).
+
 ## Routes
 
 ```
@@ -420,6 +459,8 @@ GET  /api/governance/:org/hold               the holds on the workspace and its 
 PUT  /api/governance/:org/hold               { project?, on, reason } (admin)
 GET  /api/governance/:org/export.zip         the workspace archive (admin)
 POST /api/governance/:org/sessions/:id/delete   { confirm: <id> } (admin)
+GET  /api/governance/:org/lifetime           { lifetime: { hours }, canManage, defaultHours }
+PUT  /api/governance/:org/lifetime           { hours } or { on } (admin); null or false for none
 ```
 
 Outside the workspace, 404 on every one. Inside it: the trail, its exports and verify are

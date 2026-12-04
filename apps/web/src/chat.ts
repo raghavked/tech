@@ -1,11 +1,13 @@
 /**
- * The sidebar's view of groups and chats: one shared poll of GET /api/chat/:org/unread per
- * organisation the person is in, with unread counts per group. The chat page itself holds a
- * websocket (chatClient.ts); it tells this poll to look again with a "henosis:chat" event
- * after it posts or marks a group read.
+ * The sidebar's view of groups and chats: GET /api/chat/:org/unread per organisation the
+ * person is in, with unread counts per group, read again when the server says the person's
+ * unread chat changed (you.ts; no poll of its own). The chat page itself holds a websocket
+ * (chatClient.ts); it says to look again with a "henosis:chat" event after it posts or marks
+ * a group read.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { api, type ChatGroupRow } from "./api.js";
+import { watchYou } from "./you.js";
 
 export interface ChatUnreadSnapshot {
   userId: string | null;
@@ -15,12 +17,11 @@ export interface ChatUnreadSnapshot {
 }
 
 const EMPTY: ChatUnreadSnapshot = { userId: null, byOrg: {}, total: 0, loaded: false };
-const EVERY_MS = 10_000;
 
 let current: ChatUnreadSnapshot = EMPTY;
 let orgs: string[] = [];
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
+let unwatch: (() => void) | null = null;
 let interest = 0;
 
 function set(patch: Partial<ChatUnreadSnapshot>): void {
@@ -60,21 +61,21 @@ function start(userId: string): void {
     for (const fn of listeners) fn();
   }
   refreshChatUnread();
-  if (timer) return;
-  timer = setInterval(refreshChatUnread, EVERY_MS);
+  if (unwatch) return;
+  unwatch = watchYou("chat", userId, refreshChatUnread);
   addEventListener("focus", refreshChatUnread);
   addEventListener("henosis:chat", refreshChatUnread);
 }
 
 function stop(): void {
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
+  if (!unwatch) return;
+  unwatch();
+  unwatch = null;
   removeEventListener("focus", refreshChatUnread);
   removeEventListener("henosis:chat", refreshChatUnread);
 }
 
-/** Unread rows for the person across `orgIds`, polled while any component holds it. */
+/** Unread rows for the person across `orgIds`, kept current while any component holds it. */
 export function useChatUnread(orgIds: string[], userId: string | null): ChatUnreadSnapshot {
   const snap = useSyncExternalStore(
     (fn) => {

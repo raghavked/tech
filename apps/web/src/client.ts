@@ -19,6 +19,7 @@ import { pendingPolicy, settlePolicy } from "./pendingPolicy.js";
 import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
 import { wsBase } from "./shell.js";
 import { toast } from "./toast.js";
+import { youOnSocket } from "./you.js";
 
 export interface ClientSnapshot {
   state: SessionState | null;
@@ -165,6 +166,8 @@ export class HenosisClient {
       // The dial count rides along, so the snapshot's `reconnect` can say "back after 3 tries".
       const join = this.joinMessage(opts, this.resumePoint());
       ws.send(JSON.stringify(attempt > 0 ? { ...join, attempt } : join));
+      // The socket has said who it is: it is told what waits on that person from here on.
+      youOnSocket(ws);
       // Offline queue (Decision 4, the honest copy): what was typed while away stays kept, in
       // order, until the person presses Resend; nothing goes out by itself.
       this.emit({ queued: this.queue.items });

@@ -804,9 +804,12 @@ function DetailsFace({
                     ? gate
                       ? copy.approval.progress(gate.count, gate.min, gate.average)
                       : copy.approval.needs(describeRule(rule))
-                    : `${copy.approval[a.status]}${raters.length ? ` · ${raters.join(", ")}` : ""}${
-                        gate?.count ? ` · ${average(gate.average)} ${copy.approval.average}` : ""
-                      }`}
+                    : a.expired
+                      ? // Nobody answered in time: said as that, not as a person's refusal.
+                        copy.lifetime.expired(a.expired.hours)
+                      : `${copy.approval[a.status]}${raters.length ? ` · ${raters.join(", ")}` : ""}${
+                          gate?.count ? ` · ${average(gate.average)} ${copy.approval.average}` : ""
+                        }`}
                   {isRatingsRule(rule) && a.status === "pending"
                     ? ` · ${copy.details.releaseGate}`
                     : ""}

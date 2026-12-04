@@ -172,17 +172,32 @@ describe("a server of workspaces", () => {
     // A second workspace with the same name gets an id of its own.
     const twin = await call("POST", "/api/workspaces", "zed", { name: "Acme Robotics" });
     expect((twin.body as { workspace: WorkspaceView }).workspace.id).toBe("acme-robotics-2");
-    // It is written to the store: the org with who made it, and the person's row.
-    const orgs = JSON.parse(readFileSync(join(root, "orgs.json"), "utf8")) as {
-      orgs: { id: string; createdBy?: string }[];
+    // It is written to the store, in the workspace's own documents: the org with who made
+    // it, and the person's row. `orgs` holds no workspace, only the mark that says so.
+    const own = JSON.parse(readFileSync(join(root, "org.acme-robotics.json"), "utf8")) as {
+      org: { id: string; createdBy?: string };
     };
-    expect(orgs.orgs.find((o) => o.id === "acme-robotics")?.createdBy).toBe("ana");
-    const users = JSON.parse(readFileSync(join(root, "users.json"), "utf8")) as {
-      users: { id: string; orgs: { orgId: string; role: string }[] }[];
-    };
-    expect(users.users.find((u) => u.id === "ana")?.orgs).toEqual([
+    expect(own.org.createdBy).toBe("ana");
+    expect(JSON.parse(readFileSync(join(root, "orgs.json"), "utf8"))).toEqual({
+      split: 1,
+      orgs: [],
+    });
+    const people = new FileStore(root)
+      .listDocs()
+      .filter((n) => n.startsWith("people.acme-robotics."))
+      .flatMap(
+        (n) =>
+          (
+            new FileStore(root).readDoc(n) as {
+              people: { id: string; orgs: { orgId: string; role: string }[] }[];
+            }
+          ).people,
+      );
+    expect(people.find((u) => u.id === "ana")?.orgs).toEqual([
       { orgId: "acme-robotics", role: "admin" },
     ]);
+    // Zed's own workspace is in other documents: nothing of it is in Acme's.
+    expect(people.map((u) => u.id)).toEqual(["ana"]);
   });
 
   it("hides a workspace from everyone outside it, on every route and on the socket", async () => {
@@ -292,7 +307,7 @@ describe("a server of workspaces", () => {
     expect(token.length).toBeGreaterThanOrEqual(32);
     expect(invite.state).toBe("open");
     // Only the hash is kept.
-    expect(readFileSync(join(root, "invites.json"), "utf8")).not.toContain(token);
+    expect(readFileSync(join(root, "invites.acme-robotics.json"), "utf8")).not.toContain(token);
     // The link says where it leads; a wrong token says nothing.
     const seen = (await get(`/api/invites/${token}`, "bo")).body as Record<string, unknown>;
     expect(seen).toMatchObject({

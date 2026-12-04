@@ -5,7 +5,7 @@
  * store, and what the routes that used to answer whole lists cost on it.
  *
  *   node scripts/lists-at-size.mjs seed    --dir <store> [--repo .] [--people 1000] [--projects 200] [--sessions 10000] [--rows 20000]
- *   node scripts/lists-at-size.mjs measure --dir <store> [--repo .] [--port 7791] [--json out.json]
+ *   node scripts/lists-at-size.mjs measure --dir <store> [--repo .] [--port 7791] [--json out.json] [--only audit]
  *
  * `--repo` names the checkout whose built packages are used (`pnpm build` there first), so the
  * same store can be measured with two versions of the server. `seed` writes the store through
@@ -13,7 +13,8 @@
  * scripted model. `measure` starts `henosis serve` on the store as it is (measure a copy when
  * the store is to be measured again), and times each route cold (the first request after the
  * start) and warm (the median of five more), with the size of the answer and the server's
- * memory after it.
+ * memory after it. `--only audit` asks the audit trail alone (a first page, a later page, one
+ * person's rows, the export), for the memory an audit question leaves behind by itself.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -190,46 +191,51 @@ async function measure() {
   const ws = JSON.parse(Buffer.from((await get("/api/workspaces")).body).toString());
   // The team with the most projects: the manager's page that costs the most.
   const team = [...ws.workspaces[0].teams].sort((a, b) => b.projects.length - a.projects.length)[0];
-  await push("members, first page (or all)", `/api/workspaces/${ORG}/members`);
-  // An admin's answer also carries the open invitations (the seed left one per person).
-  await push("members, read by a member", `/api/workspaces/${ORG}/members`, { as: "p0001" });
-  await push("members, filtered", `/api/workspaces/${ORG}/members?q=person%200042&limit=10`, {
-    as: "p0001",
-  });
-  await push("directory, first page (or all)", `/api/chat/${ORG}/directory`);
-  await push("directory, filtered", `/api/chat/${ORG}/directory?q=work%2000042&limit=30`);
-  {
-    // The manager's page of one team: one request where the route exists, else what the page
-    // did before (the latest page, the live sessions and the lean state of every project).
-    const one = await get(`/api/teams/${team.id}/board`);
-    if (one.status === 200) await push("team page, one request", `/api/teams/${team.id}/board`);
-    else {
-      const t = performance.now();
-      let bytes = 0;
-      let requests = 0;
-      for (const p of team.projects)
-        for (const route of [
-          `/api/projects/${p.id}/sessions?limit=100&phase=live`,
-          `/api/projects/${p.id}/sessions?limit=20`,
-          `/api/projects/${p.id}?lean=1`,
-        ]) {
-          bytes += (await get(route)).bytes;
-          requests += 1;
-        }
-      const row = {
-        name: "team page, a request per list of each project",
-        requests,
-        coldMs: Math.round(performance.now() - t),
-        kB: Math.round(bytes / 102.4) / 10,
-        rssMB: await rss(),
-      };
-      console.log(JSON.stringify(row));
-      out.rows.push(row);
+  const auditOnly = args.only === "audit";
+  if (!auditOnly) {
+    await push("members, first page (or all)", `/api/workspaces/${ORG}/members`);
+    // An admin's answer also carries the open invitations (the seed left one per person).
+    await push("members, read by a member", `/api/workspaces/${ORG}/members`, { as: "p0001" });
+    await push("members, filtered", `/api/workspaces/${ORG}/members?q=person%200042&limit=10`, {
+      as: "p0001",
+    });
+    await push("directory, first page (or all)", `/api/chat/${ORG}/directory`);
+    await push("directory, filtered", `/api/chat/${ORG}/directory?q=work%2000042&limit=30`);
+    {
+      // The manager's page of one team: one request where the route exists, else what the page
+      // did before (the latest page, the live sessions and the lean state of every project).
+      const one = await get(`/api/teams/${team.id}/board`);
+      if (one.status === 200) await push("team page, one request", `/api/teams/${team.id}/board`);
+      else {
+        const t = performance.now();
+        let bytes = 0;
+        let requests = 0;
+        for (const p of team.projects)
+          for (const route of [
+            `/api/projects/${p.id}/sessions?limit=100&phase=live`,
+            `/api/projects/${p.id}/sessions?limit=20`,
+            `/api/projects/${p.id}?lean=1`,
+          ]) {
+            bytes += (await get(route)).bytes;
+            requests += 1;
+          }
+        const row = {
+          name: "team page, a request per list of each project",
+          requests,
+          coldMs: Math.round(performance.now() - t),
+          kB: Math.round(bytes / 102.4) / 10,
+          rssMB: await rss(),
+        };
+        console.log(JSON.stringify(row));
+        out.rows.push(row);
+      }
     }
+    await push("usage of the workspace", `/api/usage?org=${ORG}`);
+    await push("usage of one project", `/api/usage?project=${team.projects[0].id}`);
   }
-  await push("usage of the workspace", `/api/usage?org=${ORG}`);
-  await push("usage of one project", `/api/usage?project=${team.projects[0].id}`);
   await push("audit, first page", `/api/governance/${ORG}/audit?limit=50`);
+  if (auditOnly)
+    await push("audit, a later page", `/api/governance/${ORG}/audit?limit=50&offset=19000`);
   await push("audit, one person", `/api/governance/${ORG}/audit?limit=50&person=p0042`);
   await push("audit export, CSV", `/api/governance/${ORG}/audit.csv`);
   out.rssAtEndMB = await rss();

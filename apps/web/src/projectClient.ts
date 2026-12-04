@@ -16,6 +16,7 @@ import type { SessionPolicyPatch } from "@henosis/protocol";
 import { getIdentity } from "./identity.js";
 import { holdPolicy } from "./pendingPolicy.js";
 import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
+import { youOnSocket } from "./you.js";
 
 /**
  * How much of a ledger a page asks for: the state as it stands and the latest events, not every
@@ -161,6 +162,7 @@ export class ProjectClient {
       if (this.ws !== ws) return;
       this.emit({ connected: true });
       this.send(subscribeMessage(projectId, userId));
+      youOnSocket(ws);
       this.send({ type: "fleet.brief" });
     };
     ws.onclose = () => {

@@ -29,6 +29,11 @@ export interface ApprovalRecord {
   /** The same votes with their ratings and notes; `votes` stays for older readers. */
   ballots: Record<string, VoteRecord>;
   status: "pending" | "granted" | "denied";
+  /**
+   * Set when nobody answered in time (`approval.expired`): the request is `denied`, since
+   * nothing is approved by default, and this says it was time that ended it and not a person.
+   */
+  expired?: Expiry;
   requestedSeq: number;
   turn: number;
   /**
@@ -38,6 +43,35 @@ export interface ApprovalRecord {
    */
   planId: string | null;
   stepIndex: number | null;
+}
+
+/** The actor an expiry is written under, and who a plan it ended was "decided by": time, nobody. */
+export const EXPIRY = "system";
+
+/** When a thing that waited on people ran out of time: the event's seq and the lifetime it had. */
+export interface Expiry {
+  seq: number;
+  hours: number;
+}
+
+/** "72 hours", "1 hour", "90 minutes": a lifetime as a sentence says it. */
+export function lifetimeText(hours: number): string {
+  if (hours < 1) {
+    const minutes = Math.max(1, Math.round(hours * 60));
+    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  const whole = Math.round(hours * 10) / 10;
+  return `${whole} hour${whole === 1 ? "" : "s"}`;
+}
+
+/**
+ * What a session is told when a thing that waited on people expired: what it was, that
+ * nothing was approved, and that asking again starts a new one.
+ */
+export function expiredSentence(what: "approval" | "plan", hours: number): string {
+  return what === "approval"
+    ? `This approval request expired after ${lifetimeText(hours)} with no answer. Nothing was approved. Asking again starts a new request.`
+    : `This plan expired after ${lifetimeText(hours)} with no answer. It was not approved. Proposing a plan again starts a new one.`;
 }
 
 export function ruleFor(policy: ApprovalPolicy, risk: RiskClass): ApprovalRule {

@@ -17,6 +17,7 @@ import {
 } from "@henosis/chat";
 import { getIdentity } from "./identity.js";
 import { Reconnector, type Retry, watchSocket } from "./reconnect.js";
+import { youOnSocket } from "./you.js";
 
 export interface ChatSnapshot {
   state: ChatState | null;
@@ -143,6 +144,7 @@ export class ChatClient {
       // Identity: the token the identity store holds rides along (the ID token in oidc mode).
       const token = getIdentity()?.token;
       this.send({ type: "chat.subscribe", orgId, userId, name, ...(token ? { token } : {}) });
+      youOnSocket(ws);
       // What was meant while the socket was away goes out now, in order, after the subscribe.
       const held = this.held;
       this.setHeld([]);

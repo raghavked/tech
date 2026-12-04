@@ -88,6 +88,7 @@ import { Governance } from "./governance.js";
 import type { ClientLink, SessionHost } from "./host.js";
 import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
 import { KeyVault } from "./keys.js";
+import { handleLifetimeApi, WaitLifetime } from "./lifetime.js";
 import { resolveLimits, type ServerLimits } from "./limits.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
 import {
@@ -109,7 +110,7 @@ import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
 import type { NoticeMailer } from "./noticeMail.js";
 import { Notifier } from "./notify.js";
-import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
+import { DEFAULT_AUTO_JOIN, isRegistryDoc, OrgRegistry, type Tenancy } from "./orgs.js";
 import { type PriceRow, PriceTable } from "./prices.js";
 import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privacy.js";
 import { leanState, ProjectHost, type ProjectSubscriber } from "./projectHost.js";
@@ -146,6 +147,7 @@ import { computeUsage, pageUsage, USAGE_PATH, UsageMemo, usageQueryOf } from "./
 import type { Vapid } from "./webpush.js";
 import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
+import { YouFeed, type YouFigure, type YouMessage, type YouTopic } from "./you.js";
 
 export interface ServerOptions {
   /** The store root: the file store's folder; on a database, where a copy of file contents is kept. */
@@ -206,6 +208,16 @@ export interface ServerOptions {
    */
   wakePauseMs?: number | undefined;
   log?: (line: string) => void;
+  /**
+   * How many audit rows derived from session logs are kept in memory at once (auditIndex.ts);
+   * 2,000 when absent. The trail is read a page at a time whatever this is.
+   */
+  auditRowsKept?: number | undefined;
+  /**
+   * The least time between two `you` messages to one person (you.ts); a second when absent.
+   * Tests shorten it.
+   */
+  youEveryMs?: number | undefined;
   /** Which adapters run beside this server; reported by GET /api/integrations. */
   integrations?: Partial<Integrations>;
   /**
@@ -373,6 +385,13 @@ export const DEFAULT_KEYED_COUNCIL_BUDGET = 400_000;
 /** How many councils one person may have open at once in a workspace of the hosted service. */
 export const MAX_OPEN_COUNCILS_PER_PERSON = 5;
 
+/** What a socket sends, after it said who it is, to be told what waits on its person (you.ts). */
+const YOU = '{"type":"you"}';
+
+function isYou(raw: RawData): boolean {
+  return Buffer.isBuffer(raw) && raw.length === YOU.length && raw.toString() === YOU;
+}
+
 /** One open socket, as the server needs it when a person is taken out of a workspace. */
 interface Connection {
   userId(): string | null;
@@ -394,6 +413,7 @@ type OutgoingMessage =
   | { type: "project.snapshot"; projectId: string; events: ProjectEvent[] }
   | { type: "project.event"; event: ProjectEvent }
   | { type: "fleet.brief"; markdown: string }
+  | YouMessage
   | ChatServerMessage;
 
 /** A mention of an agent that is waiting for the agent's next words. */
@@ -415,6 +435,10 @@ export class HenosisServer {
   readonly memories = new Map<string, MemoryStore>();
   /** One chat host per organisation, loaded on start and persisted on every event. */
   readonly chats = new Map<string, ChatHost>();
+  /** What waits on each person who has a socket open (you.ts). */
+  readonly you: YouFeed;
+  /** The lifetime a workspace gives an approval or a plan nobody answers (lifetime.ts). */
+  readonly lifetime: WaitLifetime;
   /** One council host per organisation: it runs the councils its chat log convenes. */
   readonly councils = new Map<string, CouncilHost>();
   /** The workspaces' own model keys, sealed (keys.ts). */
@@ -548,6 +572,18 @@ export class HenosisServer {
       log: opts.log,
     });
     this.notifier.watcher = this.reach;
+    // What waits on a person, said on the sockets they hold when it changes (you.ts).
+    this.you = new YouFeed({
+      read: (userId, topic) => this.youFigure(userId, topic),
+      inOrg: (userId, orgId) => !this.orgs.strict || this.orgs.isMember(userId, orgId),
+      everyMs: opts.youEveryMs,
+      log: opts.log,
+    });
+    this.notifier.onChange = (userId) => {
+      this.you.touch(userId, "inbox");
+      // What settles or files a decision moves the needs-you figure with it.
+      this.you.touch(userId, "glance");
+    };
     this.integrations = { slack: false, github: false, email: false, ...opts.integrations };
     this.vault = new KeyVault(this.store, opts.keysSecret ?? null);
     this.models = new ModelFactory({
@@ -659,6 +695,14 @@ export class HenosisServer {
       },
       removeSession: (projectId, sessionId) => this.removeSession(projectId, sessionId),
       ...(opts.prices ? { prices: new PriceTable(opts.prices) } : {}),
+      sessionRowsKept: opts.auditRowsKept,
+      now: opts.now,
+      log: opts.log,
+    });
+    this.lifetime = new WaitLifetime({
+      store: this.store,
+      orgs: this.orgs,
+      projects: this.projects,
       now: opts.now,
       log: opts.log,
     });
@@ -960,6 +1004,57 @@ export class HenosisServer {
   }
 
   /**
+   * One of the three figures `you` carries (you.ts), from what the three lists answer: the
+   * unread inbox, the glance's needs-you number, the unread chat of the person's groups.
+   * `of` is what a tab shows of each, so a change of any of it moves the figure's mark.
+   */
+  private youFigure(userId: string, topic: YouTopic): YouFigure {
+    if (topic === "inbox") {
+      const items = this.notifier.list(userId, false, 0);
+      return {
+        count: items.filter((n) => !n.read).length,
+        of: items.map((n) => [n.id, n.read, n.at, n.title, n.body]),
+      };
+    }
+    if (topic === "glance") {
+      const g = this.glance(userId);
+      return {
+        count: g.needsYou,
+        // The agents at work and the tokens of the day move all the time and are not what
+        // waits on a person: whether anything runs at all is.
+        of: [
+          g.approvals,
+          g.handoffs,
+          g.topGate,
+          g.agents.running > 0,
+          g.agents.awaitingApproval,
+          g.agents.blocked,
+        ],
+      };
+    }
+    let count = 0;
+    const of: unknown[] = [];
+    for (const o of this.orgs.orgsFor(userId)) {
+      const st = this.chat(o.id).state();
+      for (const g of Object.values(st.groups)) {
+        if (!g.members.some((m) => m.kind === "human" && m.userId === userId)) continue;
+        const unread = unreadIn(st, userId, g.id);
+        count += unread;
+        of.push([
+          g.id,
+          g.name,
+          g.purpose,
+          g.members.length,
+          g.lastSeq,
+          unread,
+          councilsOf(st.councils ?? {}, g.id).map((c) => [c.id, c.status, c.lastSeq]),
+        ]);
+      }
+    }
+    return { count, of };
+  }
+
+  /**
    * Approve or Deny from a widget (glance.ts `castGlanceVote`): the App Intent's server half.
    * The same vote as in the session; a plain approve under a release gate sends
    * `DEFAULT_RATING`. The session is driven on, as after a vote over the socket.
@@ -1082,7 +1177,12 @@ export class HenosisServer {
       claimIdleMs: this.opts.claimIdleMs,
       // The sessions the kept summary lists as live are hosted as the project opens.
       liveHint: Object.keys(this.summaries.get(projectId)?.cards ?? {}),
-      onSummary: (summary: ProjectSummary) => this.summaries.set(summary),
+      onSummary: (summary: ProjectSummary) => {
+        this.summaries.set(summary);
+        // The glance is read from the summaries: when one was made again, what needs the
+        // people of the workspace may have changed (you.ts looks, at most once a second).
+        this.you.touchOrg(ref.orgId, "glance");
+      },
     };
     p = new ProjectHost(this.opts.log ? { ...base, log: this.opts.log } : base);
     this.projects.set(projectId, p);
@@ -1100,6 +1200,7 @@ export class HenosisServer {
         this.metrics.event("session");
         // The audit trail clocks every turn: a log's own clock is logical (governance.ts).
         this.governance.onSessionEvent(ref.orgId, sessionId, raw);
+        this.lifetime.onSessionEvent(ref.orgId, sessionId, raw);
         // What is told outside the session (a notification, a group, a kept search) is the
         // event as nobody in particular may read it: nothing of a personal connector.
         const e = sh.publicEvent(raw);
@@ -1217,6 +1318,17 @@ export class HenosisServer {
     this.chats.set(orgId, c);
     const host = c;
     host.chat.onEvent((e) => this.onChatEvent(host, e));
+    // A message, a read mark, a group or a council changes somebody's unread chat.
+    host.chat.onEvent((e) => {
+      // A read mark is its reader's alone; anything else of a group is its members' (and a
+      // member just taken out, who no longer has it); what names no group is everyone's.
+      if (e.kind === "group.read") return this.you.touch(e.actor, "chat");
+      const payload = e.payload as { groupId?: string; member?: { userId?: string } };
+      const group = payload.groupId ? host.state().groups[payload.groupId] : undefined;
+      if (!group) return this.you.touchOrg(orgId, "chat");
+      for (const m of group.members) if (m.kind === "human") this.you.touch(m.userId, "chat");
+      if (payload.member?.userId) this.you.touch(payload.member.userId, "chat");
+    });
     host.chat.onEvent((e) => {
       this.metrics.event("chat");
       this.governance.onChatEvent(orgId, e);
@@ -2155,23 +2267,17 @@ export class HenosisServer {
     this.freshening = refresh()
       .then((changed) => {
         this.freshAt = Date.now();
-        if (
-          changed.some(
-            (n) =>
-              n === "orgs" ||
-              n === "users" ||
-              n === "agents" ||
-              n === "invites" ||
-              n.startsWith("sso-users."),
-          )
-        )
-          this.orgs.reload();
+        // Only the registry's documents that changed are read again: on a server of
+        // workspaces that is the one workspace's, never everyone's.
+        const registry = changed.filter(isRegistryDoc);
+        if (registry.length > 0) this.orgs.reload(registry);
         if (changed.includes("keys")) this.vault.reload();
         if (changed.includes("skills")) this.skills.reload();
         if (changed.includes("benchmarks")) this.benchmarks.reload();
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
         this.reach.reload(changed);
+        this.lifetime.reload(changed);
         if (changed.some((n) => n === "audit" || n.startsWith("audit-rows")))
           this.governance.reload();
         if (changed.some((n) => n === "accounts" || n === "account-sessions"))
@@ -2365,6 +2471,14 @@ export class HenosisServer {
     } catch (err) {
       this.opts.log?.(`desk: sweep failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    // What has waited its workspace's lifetime with no answer expires (lifetime.ts).
+    try {
+      this.lifetime.sweep();
+    } catch (err) {
+      this.opts.log?.(
+        `lifetime: sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     // Retention rides the same watcher: each workspace is looked at once per interval at most.
     try {
       this.governance.sweep();
@@ -2469,6 +2583,7 @@ export class HenosisServer {
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
     this.notifier.flush();
+    this.you.close();
     this.reach.close();
     this.governance.flush();
     for (const [org, m] of this.memories) this.memoryWriters.get(org)?.flush(m.ledger.serialize());
@@ -2760,6 +2875,23 @@ export class HenosisServer {
             fresh: () => this.freshen(true),
             audit: this.auditAct,
             log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
+      // The lifetime of an approval or a plan nobody answers (lifetime.ts).
+      if (
+        handleLifetimeApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            lifetime: this.lifetime,
+            fresh: () => this.freshen(true),
+            audit: this.auditAct,
           },
           json,
         )
@@ -3144,6 +3276,10 @@ export class HenosisServer {
         }
         return json(200, { searches: this.searches.list(user) });
       }
+      // What waits on the person as three figures: what a tab with no socket asks, seldom,
+      // in place of the three lists (you.ts).
+      if (url.pathname === "/api/you" && req.method === "GET")
+        return json(200, this.you.figures(url.searchParams.get("user") ?? ""));
       if (url.pathname === "/api/notifications") {
         const user = url.searchParams.get("user") ?? "";
         if (req.method === "POST") {
@@ -3560,6 +3696,17 @@ export class HenosisServer {
       },
     };
     this.connections.add(conn);
+    /** Who this socket is told the figures of, and how it stops being told. */
+    let youFor: string | null = null;
+    let youOff: (() => void) | null = null;
+    const youFollow = (): void => {
+      if (youOff === null || youFor === userId) return;
+      // The socket named another person since: it is told of that one from here on.
+      youOff();
+      youOff = null;
+      youFor = userId;
+      if (userId) youOff = this.you.attach(userId, send);
+    };
     /**
      * Identity: who this message is from. A refusal is sent as an `unauthorized…` error (the
      * web client stops re-dialling on it); in oidc mode the verified person is remembered in
@@ -3596,7 +3743,18 @@ export class HenosisServer {
         });
         return;
       }
-      chain = chain.then(() => handle(raw));
+      // "Tell me what waits on me": answered for the person the socket already proved it is
+      // (a join or a subscription before this), and for nobody when it has not.
+      if (isYou(raw)) {
+        chain = chain.then(async () => {
+          if (this.closed || youOff || !userId || ws.readyState !== ws.OPEN) return;
+          if (!(await this.serving())) return;
+          youFor = userId;
+          youOff = this.you.attach(userId, send);
+        });
+        return;
+      }
+      chain = chain.then(() => handle(raw)).then(youFollow);
     });
     // A frame past the size limit (or any other protocol error) closes the socket; nothing to do.
     ws.on("error", () => {});
@@ -3865,6 +4023,8 @@ export class HenosisServer {
     };
     ws.on("close", () => {
       this.connections.delete(conn);
+      youOff?.();
+      youOff = null;
       if (host && link) host.leave(link);
       if (subscriber && projectHost) projectHost.unsubscribe(subscriber);
       if (chatSub && chatHost) chatHost.unsubscribe(chatSub);
@@ -3930,6 +4090,7 @@ function settledTags(
     case "handoff.accepted":
     case "handoff.declined":
       return [`handoff:${e.payload.handoffId}`];
+    // An expiry is settled by the notifier itself, which first tells the people it waited on.
     case "plan.decided":
       return [`plan:${e.payload.planId}`];
     case "plan.rated":

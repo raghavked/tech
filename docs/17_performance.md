@@ -433,9 +433,9 @@ Three of these got slower, on purpose or as a cost:
 
 ### What is not done
 
-- The memory after an audit question is still large (1.2 GB here). It is not the recorded
-  rows any more: it is the rows derived from the 10,000 session logs, which are computed
-  once per session and kept. They are not bounded yet.
+- The memory after an audit question was still large (1.2 GB here): the rows derived from
+  the 10,000 session logs were computed once per session and kept. They are bounded now; see
+  "A server of workspaces, an idle tab and the audit trail" below.
 - The usage report's `byProvider` still lists every person under each provider, and
   `byProject` every project.
 - The directory's `models` are a page with `q`, and the convene sheet still shows the page
@@ -443,6 +443,132 @@ Three of these got slower, on purpose or as a cost:
 - A project with more than 500 sessions shows a budget only on the 500 that spent the most.
 - The audit page's project filter is a `<select>` of the workspace's projects (1,000 at the
   most).
-- Every team and project of every workspace is still one document (`orgs`), and every
-  person one (`users`).
-- The three polls of an idle tab are as they were.
+- Every team and project of every workspace was still one document (`orgs`), and every
+  person one (`users`), and the three polls of an idle tab were as they were. Both are
+  changed in the section below.
+
+## A server of workspaces, an idle tab and the audit trail
+
+Three things the lists work left as they were, measured and changed here.
+
+### What changed
+
+- **A document per workspace.** On a server of workspaces (`HENOSIS_TENANCY=workspaces`)
+  every team and project used to be one `orgs` document, every person one `users` document
+  and every invitation one `invites` document: one workspace's change wrote all of it, and a
+  second process read all of it again. Now each workspace has its own: `org.<workspace>` (its
+  teams and projects), `people.<workspace>.<0-f>` (its people, sixteen documents by the hash
+  of the person's id) and `invites.<workspace>`. A change writes the one or two documents it
+  touches, and a second process reads those and brings its registry up to date from them
+  alone (`OrgRegistry.reload(changed)`). The store is moved the first time a server of
+  workspaces starts on the old shape (`20_hosting.md`, "A document per workspace"). A
+  one-organisation server keeps `orgs.json` and `users.json` whole, as they are edited by hand.
+- **No polls for what waits on you.** A tab asked for the inbox, the glance and the unread
+  chat every ten seconds each. Now each socket a tab holds (a session, a project, a chat) asks
+  once to be told (`{"type":"you"}`), and the server answers with three figures and a mark
+  for each (`{"type":"you","inbox":n,"glance":n,"chat":n,"marks":{...}}`), again when one
+  of them changes for that person: to that person's sockets only, at most once a second. The
+  tab reads a list again only when its mark moved. The notifier says when an inbox changed,
+  a project's summary when the glance may have, the chat log when a group's unread did. A tab
+  that holds no socket asks `GET /api/you` for the same figures every 15 seconds. The glance
+  is also read once a minute while agents run, for their count and the day's tokens, which
+  are not part of what waits on a person.
+- **The audit trail keeps a few rows, not every session's.** The rows derived from a
+  session's log were kept for every session once computed. Now a few figures are kept per
+  session (how many rows, between which times, asked by whom, of which kinds) and the rows of
+  the sessions read last, 2,000 rows at the most. A page takes the sessions the latest first
+  and derives the rows of a session only when one of them can be on the page or when the
+  figures cannot say how many of its rows match; every other session is counted from its
+  figures. The folder store no longer keeps in memory every log it was asked to read, only
+  the ones it writes and the sixteen read last.
+- **One event on a long session copies less.** The kernel's `reduce` copied a session's
+  whole state for every live event (the server for each event it appends, the browser for
+  each it is sent). The finished turns, the notes and the checkpoints only grow at the end
+  and are never changed once there; they are now shared with the state before: not copied
+  at all for an event that adds to none of them, copied as a list of the same entries for
+  one that does. The rest of the state (people, directives, approvals, plans, the open
+  turn) is still copied whole for each event.
+
+### Numbers
+
+**The registry.** 200 workspaces and 20,000 people (100 in each) on the Postgres store
+(pg-mem), with two processes: the first makes the change, the second reads what changed and
+brings its registry up to date. `node scripts/registry-at-size.mjs`, median of five. "Before"
+is commit f549fc0.
+
+| | Before | After |
+| --- | --- | --- |
+| A member joins: written | 2 documents, 3,985 kB | 2 documents, 5.6 kB |
+| A member joins: the call, then until stored | 35 ms, 294 ms | 1.5 ms, 4.3 ms |
+| A member joins: read again by a second process | 2 documents, 3,985 kB; 92 ms to read, 97 ms to take in | 2 documents, 5.6 kB; 8 ms, 0.8 ms |
+| A team is added: written | 1 document, 106 kB | 1 document, 0.7 kB |
+| A team is added: read again by a second process | 106 kB; 2 ms to read, 98 ms to take in | 0.7 kB; 6 ms, 0.6 ms |
+| A person is made a team's lead: written | 1 document, 3,481 kB | 1 document, 1.8 kB |
+| A person is made a team's lead: until stored | 28 ms, 223 ms | 0.1 ms, 1.3 ms |
+| Documents of the registry | 3 | 3,598 |
+
+The move itself, once: 3,598 documents (4.2 MB) written in 8.9 s on pg-mem, which is slower
+than a database at writing many small rows. A second process asks for the versions of all
+3,598 documents to find the two that changed, which is the 5 to 8 ms in the table.
+
+**An idle tab.** One signed-in tab on a server of workspaces, nothing happening, requests in
+60 seconds counted in Chromium (`node scripts/idle-tab.mjs`).
+
+| | Before | After |
+| --- | --- | --- |
+| A session open (the tab holds a socket) | 20: inbox 6, glance 6, unread chat 6, rail 2 | 2: rail 2 |
+| The inbox page (no socket) | 20: the same | 6: `/api/you` 4, rail 2 |
+
+A mention from another person is on screen in the idle tab within about a second (the
+browser flow asserts under 9), where a poll took up to 10.
+
+**Memory after an audit question.** The store of "Lists at the size of a company" (10,000
+sessions, 20,000 recorded rows, 455 MB on disk). What the server still holds after a
+collection (`node --expose-gc scripts/audit-heap.mjs`), and the process's memory as
+`scripts/lists-at-size.mjs measure` reports it:
+
+| | Before | After |
+| --- | --- | --- |
+| Heap at start | 27 MB | 28 MB |
+| Heap after a first page, one person's rows, a later page and an export | 179 MB | 49 MB |
+| Process memory after the audit questions alone (`--only audit`) | 898 MB | 524 MB |
+| Process memory after every route of the lists measure | 1,265 MB | 811 MB |
+| First page, cold then again | 1.6 s, 130 ms | 1.6 s, 127 ms |
+| One person's rows | 120 ms | 117 ms |
+| A page 19,000 rows in | 545 ms | 1,304 ms |
+| Export of 30,006 rows, a page of 10,000 at a time | 1.0 s | 2.2 s |
+
+The process's memory is larger than what is kept because Node gives memory back slowly; the
+heap after a collection is what the server holds. Two things got slower, as the cost of not
+keeping the rows: a page far into the trail and an export derive the rows of the sessions
+they pass again (here, all 10,000 for the page 19,000 rows in). A first page, a filtered
+page and the count are as fast as they were.
+
+**One event on a long session.** A session of 32,003 events (4,500 turns of two tool calls
+each) with 500 people in it, a state of 3.3 MB as JSON. `reduce` of one more event, median
+of 30 (`node scripts/reduce-at-size.mjs`):
+
+| | Before | After |
+| --- | --- | --- |
+| A note | 12.1 ms | 0.46 ms |
+| A turn starts | 12.0 ms | 0.43 ms |
+| A tool is asked for | 10.9 ms | 0.46 ms |
+| A person joins | 11.2 ms | 0.53 ms |
+
+### What is not done
+
+- `reduce` is not yet the copy-on-write the chat, the memory and the ledger have
+  (`packages/kernel/src/draft.ts`): what is left of the cost is the copy of everything but
+  the turns, the notes and the checkpoints, and it grows with the people, the directives
+  and the plans of a session.
+- A second process still asks for the version of every document to find the ones that
+  changed. At 3,598 documents that is one query of a few milliseconds; it grows with the
+  number of workspaces.
+- The first audit question after a start still reads every session's log once, to make the
+  figures kept of it. They are in memory only and are made again after a restart.
+- A filter by destination, or two of person, kind, action and "changed" at once, is counted
+  from the rows of every session that can match, not from the figures.
+- The agents at work and the day's tokens in the glance are as old as its last reading: up
+  to a minute while agents run.
+- The folder store keeps every log it has written since it started. A session that is let
+  go is not dropped from it.

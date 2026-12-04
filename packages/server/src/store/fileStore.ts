@@ -10,6 +10,9 @@
  *
  * It is a `Store` and a `LiveStore` at once: every method answers synchronously. An append
  * rewrites the file from a copy of the log kept in memory, so a flush never re-reads the disk.
+ * Only the logs this process writes are kept that way. A log that is only read (a page of the
+ * audit trail reads thousands) is handed over and let go, but for the few read last, so a
+ * log that is opened and then written is not read from the disk twice.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -31,9 +34,14 @@ import {
 /** Hand-edited documents keep the pretty layout they always had; the rest are compact. */
 const PRETTY_DOCS = new Set(["orgs", "users"]);
 
+/** Logs kept after a read in case a write follows (a session being opened). */
+const READS_KEPT = 16;
+
 export class FileStore implements Store, LiveStore {
-  /** The last log read or written per kind/id; an append extends it and rewrites the file. */
+  /** The logs this process has written, per kind/id; an append extends one and rewrites the file. */
   private readonly logs = new Map<string, AnyLog>();
+  /** The logs read last and not written since: at most `READS_KEPT` of them. */
+  private readonly reads = new Map<string, AnyLog>();
 
   constructor(readonly root: string) {}
 
@@ -60,12 +68,27 @@ export class FileStore implements Store, LiveStore {
     const path = this.logPath(kind, id);
     if (!existsSync(path)) return null;
     const log = JSON.parse(readFileSync(path, "utf8")) as AnyLog;
-    this.logs.set(`${kind}/${id}`, log);
+    const key = `${kind}/${id}`;
+    if (this.logs.has(key)) this.logs.set(key, log);
+    else {
+      this.reads.delete(key);
+      this.reads.set(key, log);
+      if (this.reads.size > READS_KEPT) {
+        const oldest = this.reads.keys().next().value;
+        if (oldest !== undefined) this.reads.delete(oldest);
+      }
+    }
     return copyLog(log);
+  }
+
+  /** How many logs are held in memory: the ones written here, and the few read last. */
+  logsHeld(): { written: number; read: number } {
+    return { written: this.logs.size, read: this.reads.size };
   }
 
   writeLog(kind: LogKind, id: string, log: AnyLog): void {
     const kept = copyLog(log);
+    this.reads.delete(`${kind}/${id}`);
     this.logs.set(`${kind}/${id}`, kept);
     this.persist(kind, id, kept);
   }
@@ -81,8 +104,13 @@ export class FileStore implements Store, LiveStore {
     const key = `${kind}/${id}`;
     let log = this.logs.get(key);
     if (!log) {
-      const path = this.logPath(kind, id);
-      log = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as AnyLog) : emptyLog();
+      // Read a moment ago (the session was just opened): that copy is the file's content.
+      log = this.reads.get(key);
+      this.reads.delete(key);
+      if (!log) {
+        const path = this.logPath(kind, id);
+        log = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as AnyLog) : emptyLog();
+      }
       this.logs.set(key, log);
     }
     applyAppend(log, events, branches);
@@ -116,6 +144,7 @@ export class FileStore implements Store, LiveStore {
   deleteLog(kind: LogKind, id: string): void {
     const path = this.logPath(kind, id);
     this.logs.delete(`${kind}/${id}`);
+    this.reads.delete(`${kind}/${id}`);
     rmSync(path, { force: true });
   }
 
@@ -180,6 +209,7 @@ export class FileStore implements Store, LiveStore {
 
   close(): Promise<void> {
     this.logs.clear();
+    this.reads.clear();
     return Promise.resolve();
   }
 

@@ -393,7 +393,9 @@ everything a person would miss:
 | Recorded audit rows (an admin's acts, exports, deletes, desk answers, guard screens) | `docs`, documents `audit-rows.<workspace>.<n>` | 500 rows to a document, added to and never dropped (`26_governance.md`) |
 | People a single sign-on token named | `docs`, documents `sso-users.<xx>` | under `oidc` only: names and what their directory groups gave them, so a restart keeps them |
 | Admin grants from the command line | `docs`, document `admin-grants` | written by `henosis workspace admin`, emptied by the server once applied |
-| Workspaces, people, invitations, sealed keys, policy and the rest | `docs` | as before |
+| A workspace's teams and projects, its people and its invitations (a server of workspaces) | `docs`, documents `org.<workspace>`, `people.<workspace>.<0-f>`, `invites.<workspace>` | one workspace's change writes one or two of them; see "A document per workspace" below |
+| The lifetime of what waits, and when each waiting request began | `docs`, documents `lifetime.<workspace>` | only for a workspace that set one (`26_governance.md`, "A lifetime for what waits") |
+| Sealed keys, policy and the rest | `docs` | as before |
 
 `HENOSIS_DIR` then holds only a copy of file contents, written as sessions open, for the
 parts of the server that read the disk. An instance that starts with an empty folder is given
@@ -441,9 +443,41 @@ is full. Whoever runs the server can raise the limit (HENOSIS_MAX_TEAMS)." "One 
 it for everyone." "A council holds at most 8 member models and this one names 9. Take one out
 and convene again."
 
-What these do not lift: every team and project of every workspace is still one `orgs`
-document, written whole when one is added, and every person one `users` document. A server
-with tens of thousands of people or projects pays for that on each change.
+### A document per workspace
+
+A server of workspaces (`HENOSIS_TENANCY=workspaces`) keeps a workspace's teams and
+projects, its people and its invitations in documents of its own, on a folder and on
+Postgres alike:
+
+| Document | Holds |
+| --- | --- |
+| `org.<workspace>` | the workspace: its name, who made it and when, its teams and their projects |
+| `people.<workspace>.<0-f>` | its people, in sixteen documents by the first hex digit of the SHA-256 of the person's id. A row is who the person is (name, address, their own agent) and what they are in this workspace: their role, their teams, their projects. A person in two workspaces has a row in each |
+| `invites.<workspace>` | its invitations (the hash of each token, never the token) and who was taken out of it and when |
+| `people-other.<00-ff>` | people who are in no workspace yet, and any membership that names a workspace, team or project the server does not know, so nothing a row held is dropped |
+| `orgs` | `{"split":1,"orgs":[]}`: the mark that the store is in this shape, and the group mapping (`sso`) when there is one |
+
+A workspace id the server made is used in the document's name as it is. An id somebody wrote
+by hand that a document name cannot hold is named `_` and sixteen hex digits of its hash;
+the id itself is inside the document.
+
+**The move.** A store from before this has one `orgs`, one `users` and one `invites`
+document. The first time a server of workspaces starts on it, it writes the documents above,
+then the mark on `orgs`, then empties `users` and `invites` (`{"split":1,...}`). Nothing else
+is needed: no command, no setting. A server stopped before the mark was written finds the
+old documents whole and moves them again from the start. Once moved, a store stays moved: a
+server or a command that reads it without saying its tenancy (`henosis workspace admin`)
+reads the new shape by the mark. An older build of the server does not know the mark and
+would start as if the store held no workspace: restore the backup taken before the upgrade
+to go back, do not start an older build on a moved store.
+
+**One organisation** (`shared`, the default of `henosis serve`) is not moved and never
+writes these documents: `orgs.json` and `users.json` stay whole and pretty, and an operator
+who edits them by hand is read as before.
+
+What this does not lift: a second process still asks for the version of every document
+before a write to find the ones that changed (one query), and the shared team agents
+(`agents`) are one document for the server.
 
 ## Metrics and request ids
 

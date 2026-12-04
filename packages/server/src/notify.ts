@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import type { ProjectEvent } from "@henosis/fleet";
-import { isRatingsRule, ruleFor } from "@henosis/kernel";
+import { isRatingsRule, lifetimeText, ruleFor } from "@henosis/kernel";
 import type { SessionEvent, SessionPolicy, ToolCall } from "@henosis/protocol";
 import { PLAN_WAITING_SUMMARY } from "@henosis/runner";
 import { FileStore, type LiveStore } from "./store/index.js";
@@ -218,6 +218,8 @@ export class Notifier {
   private saveTimer: NodeJS.Timeout | null = null;
   /** The needs-you figure for a person, set by the server from its glance; rides in every payload. */
   badge: ((userId: string) => number) | null = null;
+  /** Told of every change to a person's inbox (a notice filed, read, settled or taken out). */
+  onChange: ((userId: string) => void) | null = null;
 
   /**
    * Each person's inbox is a document of its own (`inboxDocOf`), read here: what waited for
@@ -247,6 +249,11 @@ export class Notifier {
 
   /** An inbox changed: it is written a moment later, so a burst of notices is one write each. */
   private changed(userId: string): void {
+    try {
+      this.onChange?.(userId);
+    } catch (err) {
+      this.log(`inbox of ${userId} not told: ${err instanceof Error ? err.message : String(err)}`);
+    }
     this.unsaved.add(userId);
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
@@ -434,6 +441,27 @@ export class Notifier {
             link,
             tag: `plan:${e.payload.planId}`,
             ref: e.payload.planId,
+          });
+        break;
+      }
+      // Nobody answered in time (docs/26_governance.md, "A lifetime for what waits"). The
+      // people it still waited on are told once, as news: the item that waited goes read in
+      // every inbox, and nothing here waits on anyone (`waitsOn` is false for it).
+      case "approval.expired":
+      case "plan.expired": {
+        const plan = e.kind === "plan.expired";
+        const tag = plan ? `plan:${e.payload.planId}` : `approval:${e.payload.approvalId}`;
+        const waited = humans.filter((p) => this.waiting(p.id, tag));
+        this.settle([tag]);
+        for (const p of waited)
+          this.notify(p.id, {
+            kind: "done",
+            who: plan ? `${agentName}'s plan` : `${agentName}'s request`,
+            verb: "expired",
+            what: `after ${lifetimeText(e.payload.hours)} with no answer.`,
+            body: `${where} · ${plan ? "it was not approved" : "nothing was approved"}; asking again starts a new one`,
+            link,
+            tag: `expired:${tag}`,
           });
         break;
       }

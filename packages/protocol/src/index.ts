@@ -614,6 +614,12 @@ export const EventBody = z.discriminatedUnion("kind", [
     }),
   ),
 
+  /**
+   * Nobody answered within the workspace's lifetime for things that wait (docs/26_governance.md):
+   * the request is over and nothing was approved. Asking again makes a new request.
+   */
+  base("approval.expired", z.object({ approvalId: z.string(), hours: z.number().min(0) })),
+
   /** Plan first: the agent proposes, people rate, the kernel decides against the policy. */
   base(
     "plan.proposed",
@@ -640,6 +646,8 @@ export const EventBody = z.discriminatedUnion("kind", [
       by: z.string(),
     }),
   ),
+  /** Nobody rated or decided the plan within the workspace's lifetime: it is over, not approved. */
+  base("plan.expired", z.object({ planId: z.string(), hours: z.number().min(0) })),
   base(
     "plan.step.started",
     z.object({ planId: z.string(), stepId: z.string(), turn: z.number().int() }),

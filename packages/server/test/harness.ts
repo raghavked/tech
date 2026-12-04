@@ -57,6 +57,26 @@ export class Socket {
 
 export const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Change people's rows as the store of a server of workspaces keeps them (a document per
+ * workspace, `people.*`), then have the registry read them again: what a test does where a
+ * sign-in would have named the person or given them an address.
+ */
+export function editPeople(
+  server: HenosisServer,
+  change: (row: { id: string; name: string; email?: string }) => void,
+): void {
+  for (const name of server.store.listDocs()) {
+    if (!name.startsWith("people")) continue;
+    const doc = server.store.readDoc(name) as {
+      people: { id: string; name: string; email?: string }[];
+    };
+    for (const row of doc.people) change(row);
+    server.store.writeDoc(name, doc);
+  }
+  server.orgs.reload();
+}
+
 export interface Harness {
   root: string;
   server: HenosisServer;

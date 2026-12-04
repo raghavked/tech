@@ -11,6 +11,7 @@
  */
 import {
   activePlan,
+  expiredSentence,
   gateForCall,
   guardedRisk,
   planForGoal,
@@ -433,7 +434,16 @@ export class Runner {
     if (approvalId) {
       const verdict = await this.awaitApproval(approvalId);
       if (verdict !== "granted") {
-        return { callId: call.id, ok: false, output: `${call.name} ${verdict} by the team` };
+        // Nobody answered in time: the agent is told what expired, that nothing was approved
+        // and that asking again starts a new request.
+        const expired = this.state().approvals[approvalId]?.expired;
+        return {
+          callId: call.id,
+          ok: false,
+          output: expired
+            ? `${call.name} was not run. ${expiredSentence("approval", expired.hours)}`
+            : `${call.name} ${verdict} by the team`,
+        };
       }
     }
     try {
@@ -577,7 +587,11 @@ export class Runner {
       if (previous?.status === "revise")
         lines.push(`The team asked for a revision${previous.note ? `: ${previous.note}` : "."}`);
       if (previous?.status === "rejected")
-        lines.push(`The team rejected the last plan${previous.note ? `: ${previous.note}` : "."}`);
+        lines.push(
+          previous.expired
+            ? `Nobody answered the last plan. ${previous.note}`
+            : `The team rejected the last plan${previous.note ? `: ${previous.note}` : "."}`,
+        );
     } else if (plan?.status === "approved") {
       lines.push(
         "PLAN (approved; follow it, call plan.step {stepId} as you move to the next step):",

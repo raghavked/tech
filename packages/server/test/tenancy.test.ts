@@ -659,7 +659,7 @@ describe("what one workspace may hold", () => {
       expect(() => orgs.createInvite(org.id, "ana")).toThrow(
         /keeps 500 invitations open\. Withdraw one you no longer need\. .*HENOSIS_MAX_INVITES/,
       );
-      expect(existsSync(join(root, "invites.json"))).toBe(true);
+      expect(existsSync(join(root, `invites.${org.id}.json`))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

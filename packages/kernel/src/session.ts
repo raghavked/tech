@@ -25,7 +25,7 @@ import {
   RiskClass as RiskClassSchema,
   ROLE_RANK,
 } from "@henosis/protocol";
-import { requiresApproval } from "./approvals.js";
+import { EXPIRY, requiresApproval } from "./approvals.js";
 import { shortId } from "./hash.js";
 import { type SerializedLog, SessionLog } from "./log.js";
 import { planMerge } from "./merge.js";
@@ -623,6 +623,24 @@ export class Session {
       },
     });
     return approvalId;
+  }
+
+  /**
+   * Nobody answered an approval within the lifetime its workspace gives things that wait:
+   * the log says it expired and the request is over, not approved. Null when the request is
+   * not waiting any more (somebody answered first).
+   */
+  expireApproval(branch: string, approvalId: string, hours: number): SessionEvent | null {
+    const a = this.state(branch).approvals[approvalId];
+    if (a?.status !== "pending") return null;
+    return this.emit(branch, EXPIRY, { kind: "approval.expired", payload: { approvalId, hours } });
+  }
+
+  /** The same for a plan nobody rated or decided; null when it is not waiting any more. */
+  expirePlan(branch: string, planId: string, hours: number): SessionEvent | null {
+    const p = this.state(branch).plans[planId];
+    if (p?.status !== "proposed") return null;
+    return this.emit(branch, EXPIRY, { kind: "plan.expired", payload: { planId, hours } });
   }
 
   // ---- the workspace firewall (written by the runner for the agent's tools) -------------

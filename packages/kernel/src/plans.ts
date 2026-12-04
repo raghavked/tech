@@ -13,6 +13,7 @@ import {
   type Usage,
   usageTotal,
 } from "@henosis/protocol";
+import type { Expiry } from "./approvals.js";
 import type { SessionState } from "./state.js";
 
 export interface PlanStepRecord {
@@ -49,6 +50,8 @@ export interface PlanRecord {
   /** "policy" when the ratings met the bar; otherwise the deciding actor; null while proposed. */
   decidedBy: string | null;
   note: string;
+  /** Set when nobody answered in time (`plan.expired`): the plan is `rejected`, by time, not by a person. */
+  expired?: Expiry;
   proposedSeq: number;
   /** A later proposal replaced this one; it is kept for the record. */
   supersededBy: string | null;
