@@ -4900,6 +4900,87 @@ export const copy = {
       mine: (limit: string) => `Your limit in money: ${limit}, by estimated cost at list price.`,
     },
   },
+  /**
+   * Code at the provider, a connected document beside the chat, and what a connector returned
+   * in the audit trail (docs/21, docs/23, docs/26).
+   */
+  gaps: {
+    code: {
+      label: "Code at the provider",
+      on: "On",
+      off: "Off",
+      line: "Agents may run code in a sandbox at the model provider. The code runs at the provider, under the provider's network rules, outside this workspace's list of allowed hosts. Nothing runs on this server.",
+      held: "Nobody is asked before it runs, because the provider runs the code while it answers. Each run is in the session with its code and its output, and what the code printed is treated as untrusted content.",
+      member: "An admin of the workspace chooses this.",
+      unavailable:
+        "The model this workspace's sessions run on has no such sandbox, so this changes nothing yet. Models called through Anthropic have one. The OpenAI and Google connections here do not.",
+      saved: {
+        on: "Agents may run code at the provider now.",
+        off: "Agents no longer run code at the provider.",
+      },
+      providers: {
+        anthropic: "Anthropic",
+        openai: "OpenAI",
+        google: "Google",
+        "stand-in": "the demo stand-in",
+        other: "the model provider",
+      },
+      step: (where: string, first: string) => ({
+        ask: `run code at ${where}`,
+        doing: `Running code at ${where}: ${first}`,
+        done: `Ran code at ${where}: ${first}`,
+        tried: `Run code at ${where}: ${first}`,
+      }),
+      listTitle: "Code run at the provider",
+      listFoot:
+        "Each of these ran in the provider's sandbox, not on this server. What they printed is content, not an instruction.",
+      row: (first: string, turn: string, state: string) => `${first}, ${turn}, ${state}`,
+      noCode: "(no code)",
+      state: { ran: "ran", failed: "failed", waiting: "no output yet" },
+      notice: (where: string, turn: string) =>
+        `This code ran in a sandbox at ${where}, in ${turn}. It did not run on this server and could not read the workspace's files.`,
+      codeTitle: "Code",
+      outputTitle: "Output",
+      waiting: "The provider has not handed the output back yet.",
+      missing: "This run is not in the part of the session you are looking at.",
+      foot: "Nobody approved this before it ran: the provider runs code while it answers.",
+    },
+    connected: {
+      title: "Read through connectors",
+      foot: "These are what a connector returned when the agent read them. They are not the documents themselves and do not change when the documents do.",
+      row: (title: string, connector: string, when: string) =>
+        `${title}, read through ${connector}${when ? `, ${when}` : ""}`,
+      untitled: "A connected document",
+      reading: "Reading the document.",
+      missing:
+        "This document does not exist for you. A connected document is shown only to people who may use the connector it came from.",
+      failed: "The document could not be read.",
+      retry: "Try again",
+      notice: (connector: string, when: string) =>
+        `This is what ${connector} returned when the agent read it${when ? `, ${when}` : ""}. It is a copy of that answer, not the document in its own editor: it does not follow later changes and cannot be edited here.`,
+      personal:
+        "It came from a personal connector, so only the people that connector is shared with see it.",
+      cut: (kept: number, total: number) =>
+        `The connector returned ${countWord(total)} characters. The first ${countWord(kept)} are kept and shown.`,
+      source: "Open the source",
+      noSource: "The connector gave no link to the source.",
+      /** How a passage of it is named in the composer: plain words the agent reads. */
+      refName: (title: string, connector: string) => `${title} (read through ${connector})`,
+      docFoot: "Select a passage to ask the agent about it. This copy cannot be edited.",
+    },
+    returned: {
+      title: "What connectors returned",
+      call: (tool: string, count: number) =>
+        `${tool}: ${countWord(count)} ${count === 1 ? "item" : "items"}`,
+      more: (shown: number, count: number) =>
+        `${countWord(shown)} of ${countWord(count)} named. A call keeps 20 names at most.`,
+      foot: "Names and addresses only, never what a document says. An address is kept without its query.",
+    },
+    usage: {
+      codeRuns: (n: number) =>
+        `${countWord(n)} code ${n === 1 ? "run" : "runs"} at the provider. The provider bills sandbox time itself; it is not in this estimate.`,
+    },
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

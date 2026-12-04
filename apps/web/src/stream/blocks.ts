@@ -16,6 +16,7 @@ import type { SessionEvent, ToolCall } from "@henosis/protocol";
 import { copy } from "../copy.js";
 import { webTarget } from "../network.js";
 import { ICONS } from "../ui.js";
+import { PROVIDER_CODE_TOOL, providerWord } from "../work/beside.js";
 
 /**
  * Why a step did not happen: the team denied its approval, a rule refused it (the plan is not
@@ -176,6 +177,17 @@ export function describeCall(call: ToolCall): {
         object: target,
       };
     }
+    case PROVIDER_CODE_TOOL: {
+      // Code the model provider ran in its own sandbox: where, and its first line.
+      const where = providerWord(str("provider"));
+      const first = (str("code").split("\n")[0] ?? "").slice(0, 80);
+      return {
+        ...copy.gaps.code.step(where, first),
+        icon: ICONS.terminal,
+        verb: "run code at",
+        object: where,
+      };
+    }
     default: {
       const args = JSON.stringify(call.args).slice(0, 60);
       return { ...w.other(call.name, args), icon: ICONS.tool, verb: call.name, object: args };
@@ -197,6 +209,7 @@ export function resultOf(step: Pick<Step, "name" | "ok" | "output" | "why">): st
   if (!step.ok) return r[step.why ?? "failed"];
   switch (step.name) {
     case "shell.run":
+    case PROVIDER_CODE_TOOL:
       return r.exitOk;
     case "workspace.read": {
       const n = step.output ? step.output.split("\n").length : 0;
@@ -351,7 +364,12 @@ export class BlockFolder {
           done: d.done,
           tried: d.tried,
           icon: d.icon,
-          args: JSON.stringify(e.payload.call.args, null, 1),
+          // Code the provider ran is shown as the code, not as the record's fields.
+          args:
+            e.payload.call.name === PROVIDER_CODE_TOOL &&
+            typeof e.payload.call.args.code === "string"
+              ? e.payload.call.args.code
+              : JSON.stringify(e.payload.call.args, null, 1),
           ok: null,
           why: null,
           output: "",

@@ -720,7 +720,9 @@ function Detail({
   const [failed, setFailed] = useState(false);
   const hidden = r.withheld || r.deleted !== null;
   const k = r.counts;
-  const touchedAny = k.filesRead + k.memoryRead + k.hosts + k.connectorsRead + k.skillsRead > 0;
+  const touchedAny =
+    k.filesRead + k.memoryRead + k.hosts + k.connectorsRead + k.skillsRead > 0 ||
+    (r.returned?.length ?? 0) > 0;
   const changedAny = k.filesChanged + k.commands + k.sends + k.memoryWritten + k.planSteps > 0;
   const verify = () => {
     if (!r.sessionId || checking) return;
@@ -815,6 +817,34 @@ function Detail({
                 <Names label={c.connectors} items={r.touched.connectors} />
                 <Names label={c.skills} items={r.touched.skills} />
                 {k.memoryRead > 0 && <p className="small">{c.memoryRead(k.memoryRead)}</p>}
+                {(r.returned?.length ?? 0) > 0 && (
+                  <div className="audit-kv audit-returned">
+                    <dt>{copy.gaps.returned.title}</dt>
+                    <dd>
+                      <ul>
+                        {(r.returned ?? []).map((x, i) => (
+                          // biome-ignore lint/suspicious/noArrayIndexKey: a run's calls are listed in order and never reordered
+                          <li key={i}>
+                            <span className="mono">{copy.gaps.returned.call(x.tool, x.count)}</span>
+                            {x.ids.length > 0 && (
+                              <ul>
+                                {x.ids.map((id) => (
+                                  <li key={id}>{id}</li>
+                                ))}
+                              </ul>
+                            )}
+                            {x.ids.length > 0 && x.ids.length < x.count && (
+                              <span className="small muted">
+                                {copy.gaps.returned.more(x.ids.length, x.count)}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="small muted foot">{copy.gaps.returned.foot}</p>
+                    </dd>
+                  </div>
+                )}
               </dl>
             )}
           </div>

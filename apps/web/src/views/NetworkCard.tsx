@@ -24,6 +24,7 @@ import {
 import { replaceRoute } from "../router.js";
 import { GLOBE, SHIELD } from "../stream/Egress.js";
 import { Icon, Loader, toast } from "../ui.js";
+import { ProviderCodeRow } from "./ProviderCodeRow.js";
 
 const c = copy.network;
 
@@ -337,6 +338,21 @@ export function NetworkCard({ workspace, identity }: { workspace: Workspace; ide
           <p className="small net-wide net-warn">{c.screenMissing}</p>
         )}
       </div>
+
+      <ProviderCodeRow
+        view={view}
+        admin={admin}
+        busy={busy !== null}
+        labelId={`${inputId}-code`}
+        onSet={(on) =>
+          act(
+            "code",
+            () => networkApi.set(me, org, { providerCode: on }),
+            () => toast(copy.gaps.code.saved[on ? "on" : "off"]),
+            () => focusIn(`[data-net-code='${on ? "on" : "off"}']`),
+          )
+        }
+      />
 
       {admin && (
         <>

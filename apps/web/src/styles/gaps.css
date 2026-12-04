@@ -1,0 +1,120 @@
+/*
+ * Beside a session's files in the Work panel (work/Beside.tsx): the documents read through
+ * connectors and the code the model provider ran; and what a connector returned, in the audit
+ * view's detail. One family; mono only for code, commands and addresses.
+ */
+
+/* ---- the two lists under the file tree ---- */
+.workpanel .beside {
+  flex: none;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 10px;
+}
+.workpanel .beside h3 {
+  margin: 0;
+  padding: 0 20px 2px;
+  font: var(--t-meta);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.workpanel .beside .trow .name:not(.mono) {
+  font-weight: 600;
+}
+.workpanel .beside .trow .by {
+  font-size: 13px;
+}
+
+/* ---- one connected document, one code run ---- */
+.workpanel .beside-meta {
+  flex: none;
+  padding: 10px 16px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.workpanel .beside-meta p {
+  margin: 0;
+  max-width: 68ch;
+}
+.workpanel .beside-source {
+  overflow-wrap: anywhere;
+}
+.workpanel .beside-source a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.workpanel .beside-source a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.workpanel .beside-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 6px;
+}
+.workpanel .beside-scroll h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: var(--t-meta);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.workpanel .beside-code {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.workpanel .beside-code:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.workpanel .beside-code pre {
+  margin: 0;
+  white-space: inherit;
+}
+.workpanel .beside-code code {
+  font: inherit;
+}
+
+/* ---- the audit view: what a connector returned ---- */
+.audit-returned ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.audit-returned ul ul {
+  margin: 2px 0 6px;
+  padding-left: 14px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.audit-returned .foot {
+  margin: 6px 0 0;
+}
+
+@media (max-width: 720px) {
+  .workpanel .beside h3 {
+    padding: 0 16px 2px;
+  }
+  .workpanel .beside .trow .by .turn {
+    display: none;
+  }
+}

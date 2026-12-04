@@ -16,12 +16,14 @@
  * WHAT IS NOT
  *
  *   No stdio transport (nothing here starts a process), no server-to-client requests
- *   (sampling, elicitation, roots), no resources or prompts, no long-lived GET stream, and no
- *   OAuth flow: the credential is a header the workspace gave.
+ *   (sampling, elicitation, roots), no `resources/read` or prompts, no long-lived GET stream,
+ *   and no OAuth flow: the credential is a header the workspace gave. A resource a tool's own
+ *   answer embeds is read (connected.ts): that is how a document comes back from a connector.
  *
  * Every byte goes through the workspace firewall: the caller hands in the `Net` (egress.ts),
  * so a call inside a tool is recorded in the session and a refusal is the firewall's sentence.
  */
+import { type CarriedDocument, documentsOf, returnedOf } from "./connected.js";
 import { EgressRefused, type Net } from "./egress.js";
 
 /** The protocol revision asked for; a server may answer with an older one it speaks. */
@@ -116,13 +118,20 @@ function toolOf(raw: unknown): McpTool | null {
   };
 }
 
-/** The text of a `tools/call` result: its text parts, and a word for anything that is not text. */
+/** The text of a `tools/call` result: its text parts, the text of a resource it embeds, and a word for anything else. */
 export function toolResultText(result: unknown): { text: string; isError: boolean } {
   const r = isRecord(result) ? result : {};
   const parts: string[] = [];
   for (const item of Array.isArray(r.content) ? r.content : []) {
     if (!isRecord(item)) continue;
     if (item.type === "text" && typeof item.text === "string") parts.push(item.text);
+    // A document the answer embeds is text the agent asked for: it reads it as it reads the rest.
+    else if (
+      item.type === "resource" &&
+      isRecord(item.resource) &&
+      typeof item.resource.text === "string"
+    )
+      parts.push(item.resource.text);
     else if (typeof item.type === "string") parts.push(`(${item.type}, not shown as text)`);
   }
   if (!parts.length && r.structuredContent !== undefined)
@@ -183,13 +192,28 @@ export class McpClient {
     return tools.slice(0, MCP_MAX_TOOLS);
   }
 
-  /** Call one tool. A tool's own failure (`isError`) comes back as text with `isError` set. */
+  /**
+   * Call one tool. A tool's own failure (`isError`) comes back as text with `isError` set.
+   * `documents` are the documents the answer carried and `returned` what came back by name
+   * (connected.ts); both are empty for a failure.
+   */
   async callTool(
     net: Net,
     name: string,
     args: Record<string, unknown>,
-  ): Promise<{ text: string; isError: boolean }> {
-    return toolResultText(await this.call(net, "tools/call", { name, arguments: args }));
+  ): Promise<{
+    text: string;
+    isError: boolean;
+    documents: CarriedDocument[];
+    returned: { count: number; ids: string[] };
+  }> {
+    const result = await this.call(net, "tools/call", { name, arguments: args });
+    const said = toolResultText(result);
+    return {
+      ...said,
+      documents: said.isError ? [] : documentsOf(result),
+      returned: said.isError ? { count: 0, ids: [] } : returnedOf(result),
+    };
   }
 
   /** A request inside a session: opened when there is none, and once more when the server forgot it. */

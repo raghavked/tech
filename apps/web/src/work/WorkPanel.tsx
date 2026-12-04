@@ -46,6 +46,8 @@ import type { HenosisClient } from "../client.js";
 import { copy } from "../copy.js";
 import { paths } from "../router.js";
 import { ICONS, Icon, Loader, toast } from "../ui.js";
+import { BesideLists, CodeRunFace, ConnectedFace } from "./Beside.js";
+import { besideOf, codeRuns, connectedRows } from "./beside.js";
 import { MarkdownView } from "./MarkdownView.js";
 import { parseMarkdown, slugOf } from "./markdown.js";
 import {
@@ -167,6 +169,11 @@ export function WorkPanel(props: WorkPanelProps) {
     [agentName],
   );
   const files = Object.keys(s.workspace).length;
+  // Beside the files: what the agent read through connectors, and code the provider ran.
+  const connected = useMemo(() => connectedRows(events), [events]);
+  const runs = useMemo(() => codeRuns(events), [events]);
+  const beside = at.tab === "files" ? besideOf(at.path) : null;
+  const toTree = () => onAt({ ...at, path: null, view: null });
   return (
     <>
       {sheet && props.ownScrim !== false && (
@@ -223,10 +230,47 @@ export function WorkPanel(props: WorkPanelProps) {
         </div>
         {at.tab === "changes" ? (
           <Changes {...props} history={history} who={who} />
+        ) : beside?.kind === "connected" ? (
+          <ConnectedFace
+            projectId={props.projectId}
+            sessionId={s.sessionId}
+            hash={beside.id}
+            row={connected.find((d) => d.hash === beside.id) ?? null}
+            onBack={toTree}
+          >
+            {(doc) => (
+              <DocumentView
+                {...props}
+                path={copy.gaps.connected.refName(doc.title, doc.connector)}
+                hash={doc.hash}
+                content={doc.text}
+                was={undefined}
+                unread={false}
+                change={null}
+                who={who}
+                readOnly
+              />
+            )}
+          </ConnectedFace>
+        ) : beside?.kind === "code" ? (
+          <CodeRunFace run={runs.find((r) => r.id === beside.id) ?? null} onBack={toTree} />
         ) : at.path ? (
           <FileFace {...props} path={at.path} history={history} last={last} who={who} />
         ) : (
-          <FilesFace {...props} last={last} who={who} />
+          <FilesFace
+            {...props}
+            last={last}
+            who={who}
+            beside={
+              connected.length + runs.length > 0 ? (
+                <BesideLists
+                  connected={connected}
+                  runs={runs}
+                  onOpen={(path) => onAt({ ...at, tab: "files", path, view: null })}
+                />
+              ) : null
+            }
+          />
         )}
       </aside>
     </>
@@ -245,13 +289,14 @@ function FilesFace({
   last,
   who,
   past,
-}: WorkPanelProps & { last: Map<string, FileChange>; who: Who }) {
+  beside,
+}: WorkPanelProps & { last: Map<string, FileChange>; who: Who; beside: ReactNode }) {
   const w = copy.work;
   const tree = useMemo(() => buildTree(Object.keys(s.workspace)), [s.workspace]);
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const rows = flattenTree(tree, shut);
   const seen = useSeen(me.id, s.sessionId);
-  if (rows.length === 0)
+  if (rows.length === 0 && !beside)
     return (
       <div className="work-empty">
         <p className="serif">{w.emptyTitle}</p>
@@ -260,7 +305,7 @@ function FilesFace({
     );
   return (
     <div className="work-body">
-      <ul className="tree" aria-label={w.filesLabel(s.branch)}>
+      <ul className="tree" aria-label={w.filesLabel(s.branch)} hidden={rows.length === 0}>
         {rows.map(({ node, depth }) => {
           const pad = { paddingLeft: 12 + depth * 16 };
           if (!node.file) {
@@ -325,7 +370,8 @@ function FilesFace({
           );
         })}
       </ul>
-      <p className="work-foot small faint">{w.filesFoot}</p>
+      {rows.length > 0 && <p className="work-foot small faint">{w.filesFoot}</p>}
+      {beside}
     </div>
   );
 }
@@ -588,7 +634,10 @@ function DocumentView({
   unread,
   change,
   who,
+  readOnly = false,
 }: WorkPanelProps & {
+  /** A copy that cannot be changed (a connected document): a passage can be asked about only. */
+  readOnly?: boolean;
   path: string;
   hash: string;
   content: string;
@@ -798,9 +847,11 @@ function DocumentView({
           <button type="button" className="btn sm" onClick={() => steer("ask")}>
             {w.ask}
           </button>
-          <button type="button" className="btn primary sm" onClick={() => steer("change")}>
-            {w.change}
-          </button>
+          {!readOnly && (
+            <button type="button" className="btn primary sm" onClick={() => steer("change")}>
+              {w.change}
+            </button>
+          )}
           <button
             type="button"
             className="btn ghost icon sm"
@@ -814,7 +865,9 @@ function DocumentView({
           </button>
         </fieldset>
       ) : (
-        <p className="work-foot small faint">{past ? w.docFootPast : w.docFoot}</p>
+        <p className="work-foot small faint">
+          {past ? w.docFootPast : readOnly ? copy.gaps.connected.docFoot : w.docFoot}
+        </p>
       )}
     </>
   );

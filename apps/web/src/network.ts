@@ -44,6 +44,10 @@ export interface NetworkView {
   screenAvailable: boolean;
   /** A server of workspaces: inside addresses are refused whatever the list says. */
   strict: boolean;
+  /** Whether agents may run code in the model provider's own sandbox. Absent on an older server. */
+  providerCode?: boolean;
+  /** Whether the model the workspace's sessions run on has such a sandbox. */
+  providerCodeAvailable?: boolean;
   canManage: boolean;
   maxHosts: number;
   refused: RefusedRow[];
@@ -57,8 +61,11 @@ type Answer = { network: NetworkView };
 
 export const networkApi = {
   read: (userId: string, org: string) => getJson<Answer>(path(userId, org)),
-  set: (userId: string, org: string, body: { mode?: EgressMode; guard?: GuardMode }) =>
-    sendJson<Answer>("PUT", path(userId, org), body),
+  set: (
+    userId: string,
+    org: string,
+    body: { mode?: EgressMode; guard?: GuardMode; providerCode?: boolean },
+  ) => sendJson<Answer>("PUT", path(userId, org), body),
   allow: (userId: string, org: string, host: string) =>
     sendJson<Answer & { entry: string }>("POST", path(userId, org, "/hosts"), { host }),
   remove: (userId: string, org: string, entry: string) =>

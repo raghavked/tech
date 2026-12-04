@@ -20,6 +20,7 @@
 import type { ChatEvent, ChatState } from "@henosis/chat";
 import { diffOps, linesOf, type Session, workHistory } from "@henosis/kernel";
 import { addUsage, type ToolCall, type Usage, usageTotal, ZERO_USAGE } from "@henosis/protocol";
+import { PROVIDER_CODE_TOOL, providerName } from "@henosis/runner";
 import { PRIVATE_TITLE } from "./privacy.js";
 import { providerOfCall } from "./usageApi.js";
 
@@ -89,6 +90,21 @@ export interface AuditSend {
   destination: string;
 }
 
+/**
+ * What one call of a connector gave back, by name and never by content: the count, and the
+ * identifiers the answer carried (addresses without their query, titles, ids), as the log's
+ * result holds them (`returned` on `agent.tool.completed`).
+ */
+export interface AuditReturned {
+  connector: string;
+  tool: string;
+  count: number;
+  ids: string[];
+}
+
+/** How many calls of one run are listed with what they returned; the count of reads says the rest. */
+export const MAX_RETURNED_CALLS = 20;
+
 export interface AuditApproval {
   /** The call that waited, by tool name. */
   call: string;
@@ -151,6 +167,11 @@ export interface AuditRow {
     memory: string[];
     planSteps: string[];
   };
+  /**
+   * What each connector call of the run returned, by name: absent when no call returned
+   * anything that could be named, and for a reader the row's content is withheld from.
+   */
+  returned?: AuditReturned[];
   /** Hosts the workspace firewall refused. */
   refused: string[];
   approvals: AuditApproval[];
@@ -370,6 +391,17 @@ function classify(d: Draft, call: ToolCall): void {
       push(row.changed.commands, `deploy ${str(a.env)}`.trim());
       row.counts.commands++;
       return;
+    case PROVIDER_CODE_TOOL: {
+      // Code the model provider ran in its own sandbox: a command, with where it ran.
+      d.actions.add("command");
+      const first = str(a.code).split("\n")[0] ?? "";
+      push(
+        row.changed.commands,
+        `at ${providerName(str(a.provider) || undefined)}: ${first}`.slice(0, MAX_COMMAND),
+      );
+      row.counts.commands++;
+      return;
+    }
     case "person.ask": {
       d.actions.add("send");
       const to = str(a.to) || str(a.person) || "a person";
@@ -494,6 +526,13 @@ export function sessionRows(session: Session, ctx: SessionRowContext): AuditRow[
           const label = e.payload.result.connector?.label ?? call?.name.split(".")[0];
           if (!call || !label) break;
           cur.destinations.add(label);
+          // What came back, by name and count (never the content), bounded per run.
+          const back = e.payload.result.returned;
+          if (back && (cur.row.returned?.length ?? 0) < MAX_RETURNED_CALLS)
+            cur.row.returned = [
+              ...(cur.row.returned ?? []),
+              { connector: label, tool: call.name, count: back.count, ids: back.ids.slice(0, 20) },
+            ];
           if (call.risk === "read") {
             push(cur.row.touched.connectors, label);
             cur.row.counts.connectorsRead++;
@@ -651,8 +690,10 @@ export function councilRows(
  * file, a command, a skill or a step.
  */
 export function withholdRow(row: AuditRow): AuditRow {
+  // The identifiers a connector returned can name what the session is about: they go too.
+  const { returned: _returned, ...kept } = row;
   return {
-    ...row,
+    ...kept,
     title: row.sessionId ? PRIVATE_TITLE : row.title,
     touched: {
       files: [],
@@ -675,8 +716,9 @@ export function withholdRow(row: AuditRow): AuditRow {
 
 /** A row of a deleted session: the black box still says a run happened; what it names is gone. */
 export function emptiedRow(row: AuditRow, deleted: NonNullable<AuditRow["deleted"]>): AuditRow {
+  const { returned: _returned, ...kept } = row;
   return {
-    ...row,
+    ...kept,
     title: null,
     touched: { files: [], hosts: [], connectors: [], skills: [] },
     changed: { files: [], commands: [], sends: [], memory: [], planSteps: [] },
@@ -827,6 +869,7 @@ export const AUDIT_CSV_COLUMNS = [
   "files_read",
   "hosts",
   "connectors_read",
+  "connector_returned",
   "skills_read",
   "memory_reads",
   "files_changed",
@@ -875,6 +918,11 @@ export function auditCsvLine(r: AuditRow): string {
     r.withheld || r.deleted ? r.counts.filesRead : list(r.touched.files),
     list(r.touched.hosts),
     list(r.touched.connectors),
+    list(
+      (r.returned ?? []).map(
+        (x) => `${x.tool}: ${x.count}${x.ids.length ? ` (${x.ids.join(", ")})` : ""}`,
+      ),
+    ),
     r.withheld || r.deleted ? r.counts.skillsRead : list(r.touched.skills),
     r.counts.memoryRead,
     r.withheld || r.deleted

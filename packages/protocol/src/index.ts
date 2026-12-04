@@ -178,6 +178,11 @@ export const Usage = z.object({
   output: z.number().int().min(0).default(0),
   cacheRead: z.number().int().min(0).default(0),
   cacheWrite: z.number().int().min(0).default(0),
+  /**
+   * How many times the provider ran code in its own sandbox during the call, as the provider
+   * counted it. Absent when it ran none, so older logs and other providers read the same.
+   */
+  codeRuns: z.number().int().min(0).optional(),
 });
 export type Usage = z.infer<typeof Usage>;
 export const ZERO_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -188,6 +193,10 @@ export function addUsage(a: Usage, b: Partial<Usage> | undefined): Usage {
     output: a.output + (b.output ?? 0),
     cacheRead: a.cacheRead + (b.cacheRead ?? 0),
     cacheWrite: a.cacheWrite + (b.cacheWrite ?? 0),
+    // Kept off a sum that ran no code, so sums made before the count existed compare equal.
+    ...((a.codeRuns ?? 0) + (b.codeRuns ?? 0) > 0
+      ? { codeRuns: (a.codeRuns ?? 0) + (b.codeRuns ?? 0) }
+      : {}),
   };
 }
 /** What a budget counts: input plus output. Cache reads and writes are reported, not budgeted. */
@@ -473,6 +482,33 @@ export const ConnectorRef = z.object({
 });
 export type ConnectorRef = z.infer<typeof ConnectorRef>;
 
+/**
+ * A document a connector's result carried (docs/23_work_panel.md, "A connected document"): its
+ * title, where the connector says it lives, and the hash its text is kept under in the
+ * session's blobs, as a file's content is. `cut` says the text was longer than is kept; `at`
+ * is the wall-clock time the connector answered. The text itself is never in the event.
+ */
+export const ConnectedDocument = z.object({
+  title: z.string().max(200),
+  /** The source link as the connector gave it; empty when it gave none. */
+  uri: z.string().max(2000),
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
+  chars: z.number().int().min(0),
+  cut: z.boolean(),
+  at: z.string().max(40),
+});
+export type ConnectedDocument = z.infer<typeof ConnectedDocument>;
+
+/**
+ * What a connector's call gave back, by name and never by content (docs/26_governance.md):
+ * how many items, and the identifiers the result carried (resource addresses, titles, ids).
+ */
+export const ReturnedItems = z.object({
+  count: z.number().int().min(0),
+  ids: z.array(z.string().max(200)).max(20),
+});
+export type ReturnedItems = z.infer<typeof ReturnedItems>;
+
 export const ToolResult = z.object({
   callId: z.string(),
   ok: z.boolean(),
@@ -492,6 +528,16 @@ export const ToolResult = z.object({
    */
   private: z.array(z.string().max(200)).max(20).optional(),
   untrusted: z.array(z.string().max(200)).max(20).optional(),
+  /** A connector's call: the identifiers of what came back and a count, never the content. */
+  returned: ReturnedItems.optional(),
+  /** A connector's call: the documents the result carried, each kept in the session's blobs. */
+  documents: z.array(ConnectedDocument).max(8).optional(),
+  /**
+   * Code the model provider ran in its own sandbox (docs/21_network_and_guard.md, "Code at the
+   * provider"): the provider's result block as JSON, for a result that is not plain output (a
+   * file operation, an error), so the turn can be sent back to the provider as it was given.
+   */
+  raw: z.string().max(24_000).optional(),
 });
 export type ToolResult = z.infer<typeof ToolResult>;
 

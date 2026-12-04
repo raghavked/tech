@@ -164,11 +164,16 @@ describe("the MCP client over streamable HTTP, through the firewall", () => {
     expect(await client.callTool(net, "get_ticket", { id: "42" })).toEqual({
       text: "Ticket 42: login fails\n(image, not shown as text)",
       isError: false,
+      // Prose and a picture: no document, nothing to name, two parts (connected.ts).
+      documents: [],
+      returned: { count: 2, ids: [] },
     });
     // A tool's own failure is an answer, not a broken connector.
     expect(await client.callTool(net, "create_ticket", {})).toEqual({
       text: "no title",
       isError: true,
+      documents: [],
+      returned: { count: 0, ids: [] },
     });
     expect(s.seen.map((x) => x.method)).toEqual([
       "initialize",

@@ -7,6 +7,7 @@ import type { Intent } from "@henosis/kernel";
 import type { PlanStatus, RiskClass, ToolCall, ToolResult, Usage } from "@henosis/protocol";
 import type { ConnectorListing } from "./connectors.js";
 import type { GuardQuestion } from "./guard.js";
+import type { LateProviderResult, ProviderExecution } from "./providerCode.js";
 import type { SkillListing } from "./skills.js";
 
 /** What a member model said in an earlier round, as the next round reads it. */
@@ -100,6 +101,11 @@ export interface ModelRequest {
    */
   connectors?: ConnectorListing[];
   /**
+   * Code at the provider (providerCode.ts): the workspace lets the model run code in its
+   * provider's own sandbox, and this call may. A model that cannot (`runsCode`) ignores it.
+   */
+  providerCode?: boolean;
+  /**
    * A host's own one-off question (the server drafting a skill from a session): the system
    * prompt to answer under, in place of the session's. The question is `intentText`.
    */
@@ -118,6 +124,13 @@ export interface ModelResponse {
   stopped?: boolean;
   /** What the call cost, as the provider counted it; the scripted model synthesises it. */
   usage?: Usage;
+  /**
+   * Code the provider ran in its own sandbox during the call (providerCode.ts), in order. The
+   * runner records each and runs none of them.
+   */
+  executions?: ProviderExecution[];
+  /** Results the provider handed back for executions an earlier call of the turn began. */
+  lateResults?: LateProviderResult[];
 }
 
 export interface Model {
@@ -128,5 +141,7 @@ export interface Model {
    * stand-in, which calls nobody.
    */
   readonly provider?: string | undefined;
+  /** True when the provider has a sandbox of its own the model can run code in (providerCode.ts). */
+  readonly runsCode?: boolean | undefined;
   complete(req: ModelRequest): Promise<ModelResponse>;
 }

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { activePlan, type PlanStepInput, type Session } from "@henosis/kernel";
-import type { ConnectorRef, ToolCall } from "@henosis/protocol";
+import type { ConnectedDocument, ConnectorRef, ReturnedItems, ToolCall } from "@henosis/protocol";
 import { browserRead, playwrightModule } from "./browser.js";
 import { type DeskAccess, knowledgeSearch, personAsk } from "./desk.js";
 import type { Net } from "./egress.js";
@@ -75,6 +75,10 @@ export interface ToolOutput {
   untrusted?: string[] | undefined;
   /** The connector the output came from (docs/24_connectors.md); recorded on the result. */
   connector?: ConnectorRef | undefined;
+  /** A connector's call: what came back by name and count, never content (connected.ts). */
+  returned?: ReturnedItems | undefined;
+  /** A connector's call: the documents the answer carried, already kept in the session's blobs. */
+  documents?: ConnectedDocument[] | undefined;
 }
 
 /**

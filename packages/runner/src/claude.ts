@@ -3,7 +3,16 @@
  * The runner records every response in the log, so a replay never reaches this file.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import type { Usage } from "@henosis/protocol";
+import { addUsage, type Usage } from "@henosis/protocol";
+import {
+  CLAUDE_CODE_TOOL,
+  codeBlocksOf,
+  containerOf,
+  executionNote,
+  MAX_PAUSE_RESUMES,
+  serverToolResultOf,
+  serverToolUseOf,
+} from "./claudeCode.js";
 import type { Model, ModelRequest, ModelResponse } from "./model.js";
 import {
   GUARD_SYSTEM,
@@ -12,6 +21,7 @@ import {
   toolNameOfWire,
   wireToolName,
 } from "./prompt.js";
+import { isProviderCode } from "./providerCode.js";
 import { renderSkillListing } from "./skills.js";
 
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
@@ -28,14 +38,21 @@ export function claudeAvailable(): boolean {
   );
 }
 
-/** A client that calls the provider with one given key (a workspace's own), never the environment's. */
-export function claudeClientFor(apiKey: string): Anthropic {
-  return new Anthropic({ apiKey, authToken: null });
+/**
+ * A client that calls the provider with one given key (a workspace's own), never the
+ * environment's. `baseURL` is a test's seam: a stand-in for the provider on this machine.
+ */
+export function claudeClientFor(apiKey: string, baseURL?: string): Anthropic {
+  return new Anthropic({ apiKey, authToken: null, ...(baseURL ? { baseURL, maxRetries: 0 } : {}) });
 }
 
 /** A Claude model that runs on one given key. */
-export function claudeModelFor(apiKey: string, model: string = DEFAULT_CLAUDE_MODEL): ClaudeModel {
-  return new ClaudeModel(model || DEFAULT_CLAUDE_MODEL, claudeClientFor(apiKey));
+export function claudeModelFor(
+  apiKey: string,
+  model: string = DEFAULT_CLAUDE_MODEL,
+  baseURL?: string,
+): ClaudeModel {
+  return new ClaudeModel(model || DEFAULT_CLAUDE_MODEL, claudeClientFor(apiKey, baseURL));
 }
 
 /** True when the provider turned the key itself down (wrong, revoked, or not allowed to do this). */
@@ -95,6 +112,8 @@ export async function listClaudeModels(apiKey: string): Promise<{ id: string; na
 export class ClaudeModel implements Model {
   readonly name: string;
   readonly provider = "anthropic";
+  /** The Messages API has a sandboxed code execution tool (claudeCode.ts). */
+  readonly runsCode = true;
   private readonly client: Anthropic;
 
   constructor(model: string = DEFAULT_CLAUDE_MODEL, client?: Anthropic) {
@@ -123,12 +142,24 @@ export class ClaudeModel implements Model {
     // Team skills ride in the system prompt, after the cached part: names and descriptions only.
     const skills = req.skills?.length ? renderSkillListing(req.skills, "skill__read") : "";
     const opening = openingFor(req);
+    // Code at the provider (claudeCode.ts): offered when the workspace turned it on.
+    const offerCode = req.providerCode === true;
     const messages: Anthropic.MessageParam[] = [{ role: "user", content: opening }];
+    /** Executions of this turn told in words, for a request that no longer offers the tool. */
+    const notes: string[] = [];
+    const earlier: ModelResponse["toolCalls"] = [];
     for (const entry of req.transcript) {
       if (entry.role === "assistant") {
         const content: Anthropic.ContentBlockParam[] = [];
         if (entry.text) content.push({ type: "text", text: entry.text });
         for (const c of entry.toolCalls) {
+          earlier.push(c);
+          if (isProviderCode(c)) {
+            // What the provider ran goes back as the block it sent; its result follows it below.
+            if (offerCode)
+              content.push(serverToolUseOf(c) as unknown as Anthropic.ContentBlockParam);
+            continue;
+          }
           content.push({
             type: "tool_use",
             id: c.id,
@@ -136,32 +167,71 @@ export class ClaudeModel implements Model {
             input: c.args,
           });
         }
-        messages.push({ role: "assistant", content });
+        if (content.length) messages.push({ role: "assistant", content });
       } else {
-        messages.push({
-          role: "user",
-          content: entry.results.map(
-            (r): Anthropic.ToolResultBlockParam => ({
-              type: "tool_result",
-              tool_use_id: r.callId,
-              content: r.output,
-              is_error: !r.ok,
-            }),
-          ),
-        });
+        const ran = (id: string) => earlier.find((c) => c.id === id && isProviderCode(c));
+        for (const r of entry.results) {
+          const call = ran(r.callId);
+          if (!call) continue;
+          if (!offerCode) {
+            notes.push(executionNote(call, r));
+            continue;
+          }
+          // A sandbox result belongs to the assistant's own message, right after its call.
+          const last = messages[messages.length - 1];
+          if (last?.role === "assistant" && Array.isArray(last.content))
+            last.content.push(
+              serverToolResultOf(call, r) as unknown as Anthropic.ContentBlockParam,
+            );
+        }
+        const ours = entry.results.filter((r) => !ran(r.callId));
+        if (ours.length)
+          messages.push({
+            role: "user",
+            content: ours.map(
+              (r): Anthropic.ToolResultBlockParam => ({
+                type: "tool_result",
+                tool_use_id: r.callId,
+                content: r.output,
+                is_error: !r.ok,
+              }),
+            ),
+          });
       }
     }
-    const response = await this.client.messages.create({
+    if (notes.length) messages.push({ role: "user", content: notes.join("\n\n") });
+    const params = {
       model: this.name,
       max_tokens: 16000,
       system: [
-        { type: "text", text: system, cache_control: { type: "ephemeral" } },
+        { type: "text" as const, text: system, cache_control: { type: "ephemeral" as const } },
         ...(skills ? [{ type: "text" as const, text: skills }] : []),
       ],
-      tools,
+      tools: offerCode ? [...tools, CLAUDE_CODE_TOOL as unknown as Anthropic.Tool] : tools,
       messages,
-    });
-    const usage = usageOf(response.usage);
+    };
+    // The sandbox the turn's earlier code ran in: sent back so its files are still there.
+    let container = offerCode ? containerOf(earlier) : null;
+    const ask = () =>
+      this.client.messages.create({
+        ...params,
+        ...(container ? { container } : {}),
+      } as Anthropic.MessageCreateParamsNonStreaming);
+    let response = await ask();
+    let usage = usageOf(response.usage);
+    const content: unknown[] = [...response.content];
+    const containerIn = (r: Anthropic.Message) =>
+      (r as { container?: { id?: string } | null }).container?.id ?? null;
+    container = containerIn(response) ?? container;
+    // A long turn of sandbox work is paused by the provider: it goes on when the response is
+    // sent back as it was. Bounded, so a provider that keeps pausing cannot hold a turn open.
+    for (let i = 0; i < MAX_PAUSE_RESUMES && response.stop_reason === "pause_turn"; i++) {
+      messages.push({ role: "assistant", content: response.content });
+      response = await ask();
+      usage = addUsage(usage, usageOf(response.usage));
+      content.push(...response.content);
+      container = containerIn(response) ?? container;
+    }
     if (response.stop_reason === "refusal") {
       const details = (response as { stop_details?: { category?: string | null } | null })
         .stop_details;
@@ -174,7 +244,7 @@ export class ClaudeModel implements Model {
     }
     let text = "";
     const toolCalls: ModelResponse["toolCalls"] = [];
-    for (const block of response.content) {
+    for (const block of content as Anthropic.ContentBlock[]) {
       if (block.type === "text") text += block.text;
       if (block.type === "tool_use") {
         const name = toolNameOfWire(block.name);
@@ -187,17 +257,33 @@ export class ClaudeModel implements Model {
         });
       }
     }
+    const code = offerCode ? codeBlocksOf(content, this.provider, container) : null;
+    if (response.stop_reason === "pause_turn")
+      text += `${text ? "\n" : ""}The provider paused this work ${MAX_PAUSE_RESUMES + 1} times. The turn stops here.`;
+    if (code?.dropped)
+      text += `${text ? "\n" : ""}${code.dropped} more executions in this call are not listed one by one.`;
     const done = toolCalls.length === 0 && /^DONE$/m.test(text.trim());
-    return { text: text.trim(), toolCalls, done, usage };
+    return {
+      text: text.trim(),
+      toolCalls,
+      done,
+      usage,
+      ...(code?.executions.length ? { executions: code.executions } : {}),
+      ...(code?.late.length ? { lateResults: code.late } : {}),
+    };
   }
 }
 
 /** The Messages API's counts, as the log records them; cache fields are null on older models. */
 export function usageOf(u: Anthropic.Usage | null | undefined): Usage {
+  // The provider's own count of the code it ran in its sandbox (claudeCode.ts); absent on most calls.
+  const runs = (u as { server_tool_use?: { code_execution_requests?: number } | null } | null)
+    ?.server_tool_use?.code_execution_requests;
   return {
     input: u?.input_tokens ?? 0,
     output: u?.output_tokens ?? 0,
     cacheRead: u?.cache_read_input_tokens ?? 0,
     cacheWrite: u?.cache_creation_input_tokens ?? 0,
+    ...(typeof runs === "number" && runs > 0 ? { codeRuns: runs } : {}),
   };
 }

@@ -25,6 +25,7 @@ import type { ToolCall, Usage } from "@henosis/protocol";
 import { COUNCIL_SYNTHESIS_TOOL } from "./council.js";
 import { type GuardQuestion, listOf, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE } from "./guard.js";
 import type { CouncilContext, Model, ModelRequest, ModelResponse } from "./model.js";
+import { scriptedCodeDecision } from "./scriptedCode.js";
 import {
   bodyOfSkillOutput,
   matchSkill,
@@ -50,10 +51,14 @@ type Decision = Omit<ModelResponse, "usage">;
 
 export class ScriptedModel implements Model {
   readonly name = "scripted-v1";
+  /** It stands in for a provider's sandbox too (scriptedCode.ts): nothing is run anywhere. */
+  readonly runsCode = true;
 
   async complete(req: ModelRequest): Promise<ModelResponse> {
     const res = decide(req);
-    return { ...res, usage: syntheticUsage(req, res.text, res.toolCalls) };
+    const usage = syntheticUsage(req, res.text, res.toolCalls);
+    const ran = res.executions?.length ?? 0;
+    return { ...res, usage: ran ? { ...usage, codeRuns: ran } : usage };
   }
 }
 
@@ -659,6 +664,9 @@ function decide(req: ModelRequest): Decision {
   // A goal that asks a named person something goes to that person through the desk.
   const ask = askDecision(req);
   if (ask) return ask;
+  // "Run code: ..." is run in the provider's sandbox when the workspace offers it.
+  const code = scriptedCodeDecision(req);
+  if (code) return code;
   const intentKey = hashValue({
     goal: req.intent.goal?.text ?? null,
     steers: req.intent.steers,

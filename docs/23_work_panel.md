@@ -80,6 +80,67 @@ keeps its address only if it is `http`, `https`, `mailto` or a path inside the w
 they read as their alt text. Not covered, and read as plain text: setext headings, indented
 code, reference links, footnotes.
 
+## A connected document
+
+The panel used to show only what a session wrote. When an agent reads a document through a
+connector, a person can open that document beside the conversation too.
+
+**What counts as one** (`packages/runner/src/connected.ts`). A connector's answer carries a
+document when it holds
+
+- an embedded MCP resource with text: a content item `{ type: "resource", resource: { uri,
+  text, title } }`; or
+- an object, in the answer's `structuredContent` or in a text item that is JSON, with a text
+  (`text`, `content`, `markdown` or `body`) and a link (`url`, `uri`, `link`, `webViewLink`,
+  `web_url`, `permalink` or `href`), as a Drive or a Notion connector returns a file or a page.
+  It is looked for on the object, in an array, and in an array one key down (`documents`,
+  `results`, `items`, `files`, `pages`, `data`, `records`).
+
+An answer that is only prose is not a document. One answer carries eight documents at most.
+
+**Where it is kept.** The text is kept as a file's content is: in the session's blobs, by hash,
+which on a database is the store and not the server's disk. The log's result names it
+(`documents` on `agent.tool.completed`: title, source link, hash, length, whether it was cut,
+and the wall-clock time the connector answered). A document keeps 120,000 characters, what a
+file edited in the panel may hold; a longer one says "The connector returned N characters. The
+first 120,000 are kept and shown."
+
+**In the panel.** Under the file tree, "Read through connectors": each document with the
+connector it came from and when it was read. It opens rendered as the panel renders a document,
+with its title, a link to its source (followed only when it is `http` or `https`), which
+connector returned it and when, and a sentence that says what this is: what the connector
+returned when the agent read it, not the document in its own editor. It does not follow the
+document afterwards and cannot be edited. A passage is selected as in any document, and **Ask
+about this** puts a quoted reference in the composer ("About Q3 plan (read through Dana's
+Library), line 3:"); there is no **Change this**. The address bar follows it
+(`?file=/connected/<hash>`), so the view can be linked.
+
+**Who sees it.** A person who has the connector, by the rule that decides whether an agent may
+use that connector in front of them (`ConnectorRegistry.has` in
+`packages/server/src/connectors.ts`): every member for a workspace connector, the owner and the
+people it is shared with for a personal one. To anyone else it does not exist: the log they are
+sent has the connector's result without its `documents`, so the panel lists nothing, and
+
+    GET /api/projects/:project/sessions/:session/connected/:hash
+
+answers 404. The route sits under a session of a project, so a person outside the workspace gets
+404, a person off a private session's list gets what every route of that session gives them, and
+on a server where people sign in nobody unsigned is answered. The files route (`blobs`) does not
+answer for a connected document's hash: it is not a file of the session.
+
+**What it is not.** It is not Google's or Notion's editor, and there is no connection to either
+beyond what a workspace's own MCP connector returns. The text is whatever the connector gave:
+Markdown is rendered, anything else reads as plain paragraphs. Images are not shown. The client
+does not call `resources/read`; a resource is read when a tool's own answer embeds it.
+
+## Code the provider ran
+
+Where a workspace lets its agents run code in the model provider's sandbox
+(docs/21_network_and_guard.md, "Code at the provider"), each run is listed under the file tree,
+"Code run at the provider", with its first line, its turn and whether it ran. It opens as the
+code and what it printed, with a sentence that says it ran at the provider and not on this
+server. It is read from the session's own events; nothing is asked of the server.
+
 ## A person's write, and claims
 
 A person edits a file in the panel (**Edit**, then **Save**). The edit goes over the session

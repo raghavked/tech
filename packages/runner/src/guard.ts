@@ -290,4 +290,9 @@ export interface Firewall {
   guard(): GuardMode;
   /** The workspace's own model for the screen; null when it has no key of its own. */
   screenModel(): Model | null;
+  /**
+   * Whether the workspace lets its agents run code in the model provider's own sandbox
+   * (providerCode.ts). Absent reads as no.
+   */
+  providerCode?(): boolean;
 }

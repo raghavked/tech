@@ -207,6 +207,80 @@ Be exact about the limits.
 5. Look at Refused attempts now and then: it shows what agents were asked to reach, and an
    attempt at an inside address is worth a question to whoever ran that session.
 
+## Code at the provider
+
+A server of workspaces gives its agents no shell: a process started here would run beside every
+workspace's logs and the secret their keys are sealed with. An agent there can still run code
+when its model provider has a sandboxed code execution tool of its own. The provider runs the
+code in its sandbox while it answers, and hands the output back with the answer. Nothing runs
+on this server.
+
+**The setting.** Settings, Workspace, Network, "Code at the provider". Off in every workspace
+until an admin turns it on; a member reads it and cannot change it. It is kept in the store's
+`policy` document (`{ "providerCode": { "<orgId>": true } }`), read at every model call, so a
+change rules the next call. Turning it on or off is a row of the audit trail (`provider code
+set`). The route is the network policy's own: `PUT /api/workspaces/:org/network { providerCode }`.
+
+**Where the code runs, and what does not rule it.** At the provider, under the provider's
+network rules. The workspace's list of allowed hosts rules what this server reaches; it does not
+rule a provider's sandbox, and the setting says so in the same words. Anthropic documents its
+sandbox as having no internet access at all. That is the provider's rule and the provider's to
+change, not something this server checks.
+
+**Which providers.** Anthropic, through the Messages API's code execution tool
+(`packages/runner/src/claudeCode.ts`): the tool is declared as
+`{ "type": "code_execution_20260521", "name": "code_execution" }` with no beta header, an
+execution arrives as a `server_tool_use` block and its output as a
+`bash_code_execution_tool_result` (or a text editor or `code_execution_tool_result`) block,
+and a turn the provider paused (`pause_turn`) is sent back as it was, in the same sandbox, at
+most five times. OpenAI and Google are spoken to here through the Chat Completions shape
+(`openaiCompat.ts`), which has no such tool: OpenAI offers its code interpreter on the Responses
+API and Google offers code execution on its own API, and this repository speaks neither. Those
+providers, and a workspace's own endpoint, run no code here. The setting's card says when the
+model in use has no sandbox.
+
+**What is recorded.** Each execution is a tool call of the session named `provider.code`: an
+`agent.tool.requested` event with the code and where it ran, and an `agent.tool.completed` event
+with what it printed. The stream draws it ("Ran code at Anthropic: ..."), the Work panel lists
+it under "Code run at the provider", the audit trail counts it as a command with where it ran,
+and a replay shows it. One execution keeps 12,000 characters of code and of output; a longer one
+says how much was cut. One model call records twenty executions and says how many more there
+were.
+
+**The guard.** What the code printed is content from outside the team. Its result is marked
+untrusted ("code run at Anthropic"), so once an agent has read it, whatever it sends out waits
+for a person, as after a web page.
+
+**Spend.** The tokens of the call, the code and its output included, are in the session's usage
+as the provider counted them, and so in every limit. The provider's own count of executions is
+kept beside them (`codeRuns` on a call's usage) and shown in the usage report. Anthropic bills
+sandbox time by the hour and reports no cost for an execution, so the estimated cost does not
+include it.
+
+**What a person cannot do.** Approve a run first. The provider runs the code before the answer
+comes back, so there is no moment to hold it; the call is recorded with the risk class `exec`
+and nobody is asked. That is why the setting is an admin's. Two things follow from it: the tool
+is not offered while a plan-first session's plan is not approved, and it is offered only to a
+model whose provider has a sandbox.
+
+**The sandbox and the workspace are two machines.** The code cannot read or write the session's
+files; the agent passes in what the code needs and writes what matters back with the workspace
+tools, and is told so. Files the code leaves in the sandbox are not fetched. The sandbox is kept
+for the calls of one turn (its id rides on the recorded call) and not across turns.
+
+**On a server one organisation runs.** The shell is there as before, with the setting off or
+on. With it on, a model that has a sandbox is told the two are different machines.
+
+**How it was tested.** Against stand-ins this repository runs itself: a stub of the Messages API
+on 127.0.0.1 that the real adapter speaks to (`packages/runner/test/providerCode.test.ts`,
+`packages/server/test/providerCode.test.ts`), and the scripted model, which answers "Run code:
+print(6 * 7)" by working the arithmetic out itself and runs nothing
+(`apps/web/test/gaps.spec.ts`). Nobody has run it against the provider. The installed SDK
+predates these blocks in its types, so they are read as plain JSON; when the provider's result
+for an execution comes back in a later answer than the call (it does when the model calls one
+of our tools beside it), the earlier blocks are rebuilt from the log and sent back, and that
+path in particular has only met the stand-in.
+
 ## For a connector
 
 A connector's tool passes the firewall and tells the guard what it is by three things on its

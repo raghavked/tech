@@ -28,6 +28,12 @@ import { DESK_TOOLS, type DeskAccess } from "./desk.js";
 import { EgressRefused, hostsReachedBefore, type Net } from "./egress.js";
 import { type Firewall, rulesVerdict, screenAction } from "./guard.js";
 import type { Model, ModelRequest, PlanView, TranscriptEntry } from "./model.js";
+import {
+  isProviderCode,
+  PROVIDER_CODE_NO_OUTPUT,
+  providerCodeBrief,
+  providerCodeToolResult,
+} from "./providerCode.js";
 import { SKILL_READ_TOOL } from "./skills.js";
 import type { MemoryAccess, SkillAccess, ToolImpl, ToolRegistry, WorkspaceGuard } from "./tools.js";
 
@@ -251,7 +257,9 @@ export class Runner {
       const open = resuming ? s.currentTurn : null;
       if (open) {
         const done = new Set(open.toolResults.map((r) => r.callId));
-        const pending = open.toolCalls.filter((c) => !done.has(c.id));
+        // Code the provider ran is never run here: a call of it that has no result yet goes
+        // back to the provider with the next request, which hands the result over.
+        const pending = open.toolCalls.filter((c) => !done.has(c.id) && !isProviderCode(c));
         // The log says what happened, in the session, before anything is run again.
         const waiting = new Set(
           Object.values(s.approvals)
@@ -276,17 +284,30 @@ export class Runner {
 
         const { req, sources } = this.buildRequest();
         const res = await this.model.complete(req);
+        // Code at the provider (providerCode.ts): what the provider ran during the call is
+        // recorded as calls of this turn, with the output it handed back; none of it is run here.
+        const ran = req.providerCode ? (res.executions ?? []) : [];
+        if (req.providerCode) this.recordLate(res.lateResults ?? []);
         session.modelCompleted(
           branch,
           agent.id,
           res.text,
-          res.toolCalls,
+          [...ran.map((x) => x.call), ...res.toolCalls],
           this.model.name,
           res.usage,
           this.model.provider,
           // The personal connectors whose results this call could read: its words are theirs.
           sources,
         );
+        for (const x of ran) {
+          session.toolRequested(branch, agent.id, x.call);
+          if (x.result)
+            session.toolCompleted(
+              branch,
+              agent.id,
+              providerCodeToolResult(x.call.id, this.model.provider, x.result),
+            );
+        }
         if (res.toolCalls.length === 0) {
           // Stopped on a refusal: the turn is blocked until a person says how to go on.
           if (res.stopped) return this.end("blocked", res.text || "stopped");
@@ -350,8 +371,40 @@ export class Runner {
     return null;
   }
 
+  /** The executions of the open turn the provider has not handed a result for yet. */
+  private unanswered(): ToolCall[] {
+    const t = this.state().currentTurn;
+    if (!t) return [];
+    const done = new Set(t.toolResults.map((r) => r.callId));
+    return t.toolCalls.filter((c) => isProviderCode(c) && !done.has(c.id));
+  }
+
+  /** Results the provider handed back for code an earlier call of this turn began. */
+  private recordLate(
+    late: readonly { callId: string; ok: boolean; output: string; raw?: string | undefined }[],
+  ): void {
+    if (late.length === 0) return;
+    const waiting = new Set(this.unanswered().map((c) => c.id));
+    for (const r of late) {
+      // A result for a call this turn does not hold open belongs to nothing here.
+      if (!waiting.delete(r.callId)) continue;
+      this.session.toolCompleted(
+        this.branch,
+        this.agent.id,
+        providerCodeToolResult(r.callId, this.model.provider, r),
+      );
+    }
+  }
+
   private end(reason: TurnOutcome, summary: string): TurnOutcome {
     if (reason === "idle") return reason;
+    // Code whose output the provider never handed back says so: the turn is over.
+    for (const c of this.unanswered())
+      this.session.toolCompleted(this.branch, this.agent.id, {
+        callId: c.id,
+        ok: false,
+        output: PROVIDER_CODE_NO_OUTPUT,
+      });
     // A summary travels (the next turn, the board, a notification): one whose turn could read a
     // personal connector names the connector and leaves the words in the session.
     const sources = this.state().currentTurn?.sources ?? [];
@@ -465,6 +518,8 @@ export class Runner {
         ...(result.private?.length ? { private: result.private.slice(0, 20) } : {}),
         ...(result.untrusted?.length ? { untrusted: result.untrusted.slice(0, 20) } : {}),
         ...(result.connector ? { connector: result.connector } : {}),
+        ...(result.returned ? { returned: result.returned } : {}),
+        ...(result.documents?.length ? { documents: result.documents.slice(0, 8) } : {}),
       };
     } catch (err) {
       return {
@@ -678,8 +733,18 @@ export class Runner {
     // body is offered only while there is one to load.
     const skills = this.opts.skills?.list() ?? [];
     const connectors = access?.listing() ?? [];
+    // Code at the provider: when the workspace turned it on and this model's provider has a
+    // sandbox. The provider runs the code during the call, so nothing can hold it for the
+    // plan: it is not offered until a plan-first session's plan is approved.
+    const providerCode =
+      this.model.runsCode === true &&
+      this.opts.firewall?.providerCode?.() === true &&
+      (!s.policy.planFirst || record?.status === "approved");
     const extras = [
       this.planText(s, plan, needsPlan),
+      providerCode
+        ? providerCodeBrief(this.model.provider, this.tools.get("shell.run") !== undefined)
+        : "",
       connectorsContext(connectors),
       this.opts.guard?.context() ?? "",
       this.opts.memory?.context() ?? "",
@@ -703,6 +768,7 @@ export class Runner {
       newDirectives,
       ...(skills.length > 0 ? { skills } : {}),
       ...(connectors.length > 0 ? { connectors } : {}),
+      ...(providerCode ? { providerCode } : {}),
     };
     return { req, sources };
   }

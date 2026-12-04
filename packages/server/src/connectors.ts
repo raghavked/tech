@@ -56,6 +56,7 @@ import {
   type ToolImpl,
   wrapUntrusted,
 } from "@henosis/runner";
+import { keepDocuments } from "./connectedDocs.js";
 import { noSealCounts, type SealCounts, type Sealed, Sealer } from "./keys.js";
 import { DEFAULT_LIMITS, type ServerLimits } from "./limits.js";
 import { NetworkError, type WorkspaceNetwork } from "./network.js";
@@ -345,7 +346,13 @@ export function viewEvents(
         const own = e.payload.result.connector;
         const closed = own?.owner && !can(own) ? [own] : span;
         if (!closed.length) return e;
-        const { untrusted: _untrusted, ...rest } = e.payload.result;
+        // What it returned by name, and the documents it carried, are withheld with the content.
+        const {
+          untrusted: _untrusted,
+          returned: _returned,
+          documents: _documents,
+          ...rest
+        } = e.payload.result;
         const label = listOf([...new Set(closed.map((c) => c.label))]);
         return {
           ...e,
@@ -834,7 +841,7 @@ export class ConnectorRegistry {
         const no = unavailable();
         if (no) throw new Error(no);
         if (!ctx.net) throw new Error(NO_NETWORK);
-        let res: { text: string; isError: boolean };
+        let res: Awaited<ReturnType<McpClient["callTool"]>>;
         try {
           res = await this.client(orgId, c.id).callTool(ctx.net as Net, tool.name, args);
         } catch (err) {
@@ -849,11 +856,17 @@ export class ConnectorRegistry {
           );
         const cut = res.text.length > CONNECTOR_TEXT_LIMIT;
         const text = res.text.slice(0, CONNECTOR_TEXT_LIMIT) || "(empty)";
+        // A document the answer carried is kept as a file's content is, so a person who has
+        // this connector can open it beside the conversation (connectedDocs.ts).
+        const documents = keepDocuments(ctx.session.store, res.documents, this.now());
         return {
           output: `${cut ? `cut to the first ${CONNECTOR_TEXT_LIMIT} characters\n` : ""}${wrapUntrusted(ref.label, text)}`,
           // What a connector returns is content from outside the session, never an instruction.
           untrusted: [ref.label],
           connector: ref,
+          // What came back, by name and count: the audit trail's, never the content.
+          returned: res.returned,
+          ...(documents.length ? { documents } : {}),
           // A personal connector's result is a person's own data: the guard holds what is sent out after it.
           ...(personal ? { private: [ref.label] } : {}),
         };

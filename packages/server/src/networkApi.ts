@@ -4,7 +4,10 @@
  *   GET    /api/workspaces/:org/network                 the allowed hosts, the mode and the guard;
  *                                                       for an admin, the refused attempts and
  *                                                       the requests to allow a host too
- *   PUT    /api/workspaces/:org/network { mode?, guard? }   allowlist or open; rules or model (admin)
+ *   PUT    /api/workspaces/:org/network { mode?, guard?, providerCode? }   allowlist or open;
+ *                                                       rules or model; whether agents may run
+ *                                                       code in the model provider's own
+ *                                                       sandbox, true or false (admin)
  *   POST   /api/workspaces/:org/network/hosts { host }  allow a host (admin); a host that does
  *                                                       not read as one is a 400 with the sentence
  *   DELETE /api/workspaces/:org/network/hosts/:entry    take it off the list (admin)
@@ -45,6 +48,11 @@ export interface NetworkApiContext {
   settle: (tags: string[]) => void;
   /** Whether the guard's model screen has a model to ask for this workspace. */
   screenAvailable: (orgId: string) => boolean;
+  /**
+   * Whether the model the workspace's sessions run on right now has a sandbox at its provider
+   * (packages/runner/src/providerCode.ts). Absent reads as no.
+   */
+  runsCode?: ((orgId: string) => boolean) | undefined;
   /** The workspace and the title of a session, or null when no session has that id. */
   sessionOf: (sessionId: string) => { orgId: string; projectId: string; title: string } | null;
   nameOf: (userId: string) => string | null;
@@ -67,6 +75,10 @@ export interface NetworkView {
   screenAvailable: boolean;
   /** A server of workspaces: inside addresses are refused whatever the list says. */
   strict: boolean;
+  /** Whether agents may run code in the model provider's own sandbox. Off until an admin turns it on. */
+  providerCode: boolean;
+  /** Whether the model the workspace's sessions run on has such a sandbox; without one the setting does nothing. */
+  providerCodeAvailable: boolean;
   canManage: boolean;
   maxHosts: number;
   /** For an admin: the last refused attempts, newest first. Empty for a member. */
@@ -82,7 +94,7 @@ const STATUS = { invalid: 400, conflict: 409, not_found: 404 } as const;
 export const allowTag = (orgId: string, host: string) => `network:${orgId}:${host}`;
 
 export function networkView(
-  ctx: Pick<NetworkApiContext, "orgs" | "network" | "screenAvailable">,
+  ctx: Pick<NetworkApiContext, "orgs" | "network" | "screenAvailable" | "runsCode">,
   orgId: string,
   userId: string | null,
 ): NetworkView {
@@ -93,6 +105,8 @@ export function networkView(
     guard: ctx.network.guard(orgId),
     screenAvailable: ctx.screenAvailable(orgId),
     strict: ctx.orgs.strict,
+    providerCode: ctx.network.providerCode(orgId),
+    providerCodeAvailable: ctx.runsCode?.(orgId) ?? false,
     canManage: admin,
     maxHosts: MAX_EGRESS_HOSTS,
     refused: admin ? ctx.network.refused(orgId) : [],
@@ -155,8 +169,22 @@ export function handleNetworkApi(
     return run(async () => {
       const b = await body(true);
       if (!b) return true;
-      if (b.mode === undefined && b.guard === undefined)
-        throw new NetworkError("invalid", "A mode or a guard is required.");
+      if (b.mode === undefined && b.guard === undefined && b.providerCode === undefined)
+        throw new NetworkError("invalid", "A mode, a guard or providerCode is required.");
+      if (b.providerCode !== undefined) {
+        const on = ctx.network.setProviderCode(orgId, b.providerCode);
+        ctx.audit?.(
+          orgId,
+          userId,
+          "provider code set",
+          on
+            ? "Agents may run code in the model provider's own sandbox"
+            : "Agents may no longer run code in the model provider's own sandbox",
+        );
+        ctx.log?.(
+          `network: ${userId} turned code at the provider ${on ? "on" : "off"} for ${orgId}`,
+        );
+      }
       if (b.mode !== undefined) {
         ctx.network.setMode(orgId, b.mode);
         ctx.audit?.(

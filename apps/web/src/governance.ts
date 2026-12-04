@@ -59,7 +59,17 @@ export interface AuditPerson {
   name: string;
 }
 
+/** What one call of a connector gave back, by name and never by content. */
+export interface AuditReturned {
+  connector: string;
+  tool: string;
+  count: number;
+  ids: string[];
+}
+
 export interface AuditRow {
+  /** What each connector call of the run returned, by name; absent when none did or it is withheld. */
+  returned?: AuditReturned[];
   id: string;
   kind: AuditKind;
   at: number | null;

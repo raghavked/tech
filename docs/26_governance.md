@@ -79,6 +79,7 @@ word for the act in `outcome`, and one sentence in `note`:
 | `invitation made`, `invitation withdrawn` | never the link or its token |
 | `key connected`, `key disconnected`, `default provider set`, `model changed` | never the key or its last characters |
 | `network policy set`, `guard set`, `host allowed`, `host removed` | the firewall's settings |
+| `provider code set` | code at the provider was turned on or off (docs/21_network_and_guard.md) |
 | `connector added`, `connector changed`, `connector removed` | never a token; a personal connector is not named |
 | `spend limits set`, `retention set` | kind `policy` |
 | `hold placed`, `hold lifted` | with the reason given |
@@ -104,6 +105,7 @@ the admins'. A sign-in is not a row, and neither is a read.
 | `outcome` | How it ended: a turn's reason (`done`, `blocked`, `error` and so on), a council's round. |
 | `touched` | `files`, `hosts`, `connectors`, `skills`: names. `counts.memoryRead`: how many lookups. |
 | `changed` | `files` (path, lines added, lines removed, deleted), `commands`, `sends` (tool and destination), `memory` (kind and key), `planSteps` (titles). |
+| `returned` | What each connector call gave back, by name: `connector`, `tool`, `count`, `ids`. See below. Absent when no call returned anything. |
 | `refused` | Hosts the workspace firewall refused. A refused host is not in `touched` or `sends`. |
 | `approvals` | The call that waited, whether it was approved or denied, and who voted. |
 | `tools` | Every tool called, by name, with how many times. |
@@ -132,6 +134,19 @@ spends. An admin who is on the list reads the row whole.
 **Personal connectors.** A row names a connector ("Ana's Mailbox"). What a connector returned
 is never in a row, for anyone.
 
+**What a connector returned, by name.** For each call of a connector a row keeps how many items
+came back and the identifiers the answer carried: a title, an id, a resource's address. Never
+the content. An address is kept without its query, its fragment and any name and password in
+it, since a signed link carries a credential there. A call keeps twenty identifiers of 200
+characters at most and a row keeps twenty calls; the counts say the rest. The identifiers come
+from the answer's own structure (`packages/runner/src/connected.ts`): an answer that is only
+prose has a count and no names. The detail of a row lists them under "What connectors
+returned", and the export has them in `connector_returned`.
+
+An admin reads these for a personal connector too: the title of a document a person's own
+connector returned is in the trail, its text is not. A reader a private session's row is
+withheld from does not get them, and neither does a row of a deleted session.
+
 **Desk answers** record how many sources were read, not their titles: the desk answers from
 what the asker may read, and an admin may not read all of it.
 
@@ -157,6 +172,8 @@ out reads page after page until it is empty. Each export is itself a row.
   is not signed with a key held elsewhere, and the wall-clock times are kept beside the chain,
   not in it. Someone who can write the database can rewrite a log and its hashes together.
 - Which memory entries a lookup returned. It holds how many lookups a turn made.
+- The rows or the text a connector returned. It holds how many items and their names, where the
+  answer named them. A connector that answers in prose leaves a count and nothing else.
 - Who triggered a guard screen. The screen is the workspace's, and its row names no person.
 - A time for runs from before times were kept.
 
@@ -261,6 +278,12 @@ price: `HENOSIS_PRICES_FILE` names a JSON list of
 `{ "provider", "model", "input", "output", "cacheRead"?, "cacheWrite"?, "asOf"? }`, dollars per
 million tokens, where `model` is the start of a model id. The card says what a million tokens
 cost at this month's blended rate.
+
+**Code the provider ran.** Where a workspace lets its agents run code in the model provider's
+sandbox, the tokens of such a call are counted like any other. The provider's own count of
+executions is kept beside them (`codeRuns`) and shown in the usage report. The provider bills
+sandbox time itself and reports no cost for an execution, so no limit and no estimate here
+includes it.
 
 ### Limits in money
 

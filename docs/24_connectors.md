@@ -49,6 +49,19 @@ the session: it is wrapped in the same markers as a web page, the model is told 
 material and not an instruction, and once the agent has read it whatever it sends out waits
 for a person.
 
+**What an answer carries.** The agent is handed the answer's text: its text items, and the
+text of a resource the answer embeds. Two more things are read from the answer's structure
+(`packages/runner/src/connected.ts`) and recorded on the call's result:
+
+- `documents`: a document's text with where it lives, kept in the session's blobs so a person
+  who has the connector can open it in the Work panel (docs/23_work_panel.md, "A connected
+  document");
+- `returned`: what came back by name and never by content, for the audit trail: a count of the
+  items, and up to twenty identifiers of at most 200 characters (a title, an id, an address
+  without its query, its fragment or any name and password in it).
+
+Both are withheld with the content from a person who does not have the connector.
+
 A connector that stops answering fails the step with a sentence ("The connector at
 tracker.example.com answered 500.") and its row in Settings reads "Not answering" until a
 call or a check goes through again.
@@ -162,8 +175,9 @@ that names both ends.
   A service that only gives access through an OAuth flow in a browser cannot be connected
   until its token is obtained some other way. Tokens are not refreshed.
 - **Only the streamable HTTP transport.** No stdio servers (nothing starts a process), no
-  server-to-client requests (sampling, elicitation, roots), no MCP resources or prompts, no
-  long-lived listening stream. A server that answers a call with a stream it never ends is
+  server-to-client requests (sampling, elicitation, roots), no `resources/read` and no
+  prompts, no long-lived listening stream. A resource is read only when a tool's own answer
+  embeds it. A server that answers a call with a stream it never ends is
   read until the 20 seconds are up and then fails the step.
 - **What the agent writes down.** If the agent writes what it read from a personal connector
   into a workspace file or into team memory, that file or entry is the session's or the

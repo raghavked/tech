@@ -67,6 +67,7 @@ import { type Benchmark, BenchmarkError, BenchmarkRegistry } from "./benchmarks.
 import { handleBenchmarksApi, withBenchmarkUsage } from "./benchmarksApi.js";
 import { handleBranchApi } from "./branchApi.js";
 import { ChatHost, type ChatSubscriber } from "./chatHost.js";
+import { handleConnectedApi } from "./connectedDocs.js";
 import { ConnectorRegistry } from "./connectors.js";
 import { handleConnectorsApi } from "./connectorsApi.js";
 import { CouncilHost, plainStepText } from "./councilHost.js";
@@ -3091,6 +3092,7 @@ export class HenosisServer {
             notify: (userId, input) => void this.notifier.notify(userId, input),
             settle: (tags) => this.notifier.settle(tags),
             screenAvailable: (orgId) => this.screenModel(orgId) !== null,
+            runsCode: (orgId) => this.models.sessionModel(orgId).runsCode === true,
             sessionOf: (sessionId) => {
               const projectId = this.sessionHome(sessionId);
               const ref = projectId ? this.orgs.project(projectId) : null;
@@ -3822,6 +3824,21 @@ export class HenosisServer {
             root: this.opts.root,
             project: (id) => this.project(id),
             reads: (sessionId) => this.privacy.reads(viewer, sessionId),
+          },
+          json,
+        )
+      )
+        return true;
+      // A document a connector returned, for a person who has that connector (connectedDocs.ts).
+      if (
+        handleConnectedApi(
+          url,
+          {
+            project: (id) => this.project(id),
+            has: (projectId, ref) => {
+              const orgId = this.orgs.project(projectId)?.orgId;
+              return orgId ? this.connectors.has(orgId, ref, viewer) : false;
+            },
           },
           json,
         )

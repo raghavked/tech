@@ -124,6 +124,9 @@ export function meteredModel(
     get provider() {
       return model.provider;
     },
+    get runsCode() {
+      return model.runsCode;
+    },
     async complete(req: ModelRequest): Promise<ModelResponse> {
       const u = use();
       const via = providerOfCall(model.provider, model.name);
@@ -509,6 +512,11 @@ class WorkspaceModel implements Model {
   get provider(): string | undefined {
     const picked = this.pick();
     return picked.provider ?? picked.model.provider;
+  }
+
+  /** Whether the model in use right now can run code in its provider's own sandbox. */
+  get runsCode(): boolean {
+    return this.pick().model.runsCode === true;
   }
 
   async complete(req: ModelRequest): Promise<ModelResponse> {

@@ -584,6 +584,12 @@ export function Team({
                         {copy.team.cacheDetail(compactTokens(usage.cache.read))}
                       </>
                     )}
+                    {(usage.totals.codeRuns ?? 0) > 0 && (
+                      <>
+                        <br />
+                        {copy.gaps.usage.codeRuns(usage.totals.codeRuns ?? 0)}
+                      </>
+                    )}
                   </>
                 ) : (
                   copy.loading

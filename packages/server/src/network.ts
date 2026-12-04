@@ -9,7 +9,13 @@
  *   caps, retention) stay as their own owners left them:
  *
  *     { "egress": { "<orgId>": { "mode": "allowlist" | "open", "hosts": ["example.com"] } },
- *       "guard":  { "<orgId>": "rules" | "model" } }
+ *       "guard":  { "<orgId>": "rules" | "model" },
+ *       "providerCode": { "<orgId>": true } }
+ *
+ *   `providerCode` is whether the workspace's agents may run code in the model provider's own
+ *   sandbox (packages/runner/src/providerCode.ts). It is off until an admin turns it on. The
+ *   code runs at the provider, outside this list of hosts: the list rules what this server
+ *   reaches, not what a provider's sandbox does.
  *
  *   The document `network` is this module's own: the last refused attempts and the requests
  *   to allow a host, per workspace.
@@ -136,7 +142,11 @@ export class WorkspaceNetwork {
   }
 
   /** Write one of this module's fields for one workspace; every other part of the document stays. */
-  private writeField(field: "egress" | "guard", orgId: string, value: unknown): void {
+  private writeField(
+    field: "egress" | "guard" | "providerCode",
+    orgId: string,
+    value: unknown,
+  ): void {
     const doc = this.policyDoc();
     const own = isRecord(doc[field]) ? { ...(doc[field] as Record<string, unknown>) } : {};
     own[orgId] = value;
@@ -165,6 +175,19 @@ export class WorkspaceNetwork {
   guard(orgId: string): GuardMode {
     const all = this.policyDoc().guard;
     return isRecord(all) && all[orgId] === "model" ? "model" : "rules";
+  }
+
+  /** Whether the workspace's agents may run code in the model provider's own sandbox. Off by default. */
+  providerCode(orgId: string): boolean {
+    const all = this.policyDoc().providerCode;
+    return isRecord(all) && all[orgId] === true;
+  }
+
+  setProviderCode(orgId: string, on: unknown): boolean {
+    if (typeof on !== "boolean")
+      throw new NetworkError("invalid", "Code at the provider is true or false.");
+    this.writeField("providerCode", orgId, on);
+    return on;
   }
 
   setMode(orgId: string, mode: unknown): EgressPolicy {
@@ -231,6 +254,8 @@ export class WorkspaceNetwork {
         }),
         guard: () => this.guard(orgId),
         screenModel: () => this.opts.screenModel(orgId),
+        // Read at every model call, so a change in Settings rules the next call.
+        providerCode: () => this.providerCode(orgId),
       };
       this.firewalls.set(orgId, f);
     }
