@@ -71,6 +71,10 @@ Set these on the Vercel project (Production, and Preview if previews should work
 | `HENOSIS_TOKEN` | not set | the dev-mode shared token; only meaningful without `HENOSIS_AUTH=supabase` |
 | `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | optional | what a workspace and a person may hold ("Limits" below) |
 | `HENOSIS_METRICS_TOKEN` | optional; a long random string | lets a scraper read `GET /api/metrics` ("Metrics and request ids" below). Without it the route does not exist on a server of workspaces |
+| `HENOSIS_VAPID_PUBLIC_KEY`, `HENOSIS_VAPID_PRIVATE_KEY` | optional, both or neither; `henosis vapid` prints a pair | the key pair web push notices are signed with (`30_notifications.md`). Without it nothing reaches a browser while the app is closed, and Settings says so. The private key is a secret |
+| `HENOSIS_VAPID_SUBJECT` | optional; `mailto:you@example.com` or an `https:` address | who a browser's push service may write to about this deployment's notices |
+| `HENOSIS_APP_URL` | optional; where the app is served, such as `https://<domain>/app` | with it and `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` ("Built-in accounts" below), a person with a proven address is mailed what waits on them when no device of theirs was reached |
+| `HENOSIS_PUSH_HOSTS` | not set | push hosts allowed beside the four the browsers use; leave it unset |
 
 The function reads no provider key. `ANTHROPIC_API_KEY` in the project's environment does
 nothing here (`envKey: false` in `api/server.ts`); remove it if an earlier deployment set it.
@@ -382,6 +386,8 @@ everything a person would miss:
 | Session, ledger, memory and chat logs | `events`, `branches` | one row per event |
 | File contents (every version a session wrote) | `blobs (scope, hash, content)` | `scope` is the session; removed with the session. One version holds at most 8 MB of UTF-8 text: a larger write is refused with "This file is too large to keep: one version holds at most 8 MB." |
 | Each person's inbox | `docs`, one document per person named `inbox-<hash of their id>` | the newest 200 items per person |
+| Each person's devices, quiet hours and mail switch | `docs`, one document per person named `devices-<hash of their id>` | ten devices a person at most (`30_notifications.md`) |
+| Notices waiting to be sent | `docs`, document `push-queue` | what was queued before a restart is sent after it; given up after a day |
 | Saved searches | `docs`, document `searches` | |
 | Tokens per person per day | `docs`, document `usage-days` | fourteen days |
 | Recorded audit rows (an admin's acts, exports, deletes, desk answers, guard screens) | `docs`, documents `audit-rows.<workspace>.<n>` | 500 rows to a document, added to and never dropped (`26_governance.md`) |

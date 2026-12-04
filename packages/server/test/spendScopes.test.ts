@@ -215,16 +215,27 @@ describe("limits per team and per project, with an estimated cost", () => {
     });
     // The other team's project is not Payments'.
     expect((await turn("dee", "acme-main", "dee-main")).reason).toBe("done");
-    // The admin and the team's lead are told once; a member of the team and the others are not.
+    // The admin and the team's lead are told once. Cy, whose session it stopped, is told too,
+    // and hers is the one marked as waiting on her: it reaches her when the app is closed
+    // (docs/30_notifications.md). The others are not told.
     const told = (u: string) => inbox(u).filter((n) => n.verb === "reached");
     expect(told("ana").map((n) => n.title)).toEqual([
       "The Payments team reached a spend limit of 2k tokens.",
     ]);
-    expect(told("bo")).toHaveLength(1);
-    expect(told("cy")).toHaveLength(0);
+    expect(told("ana")[0]?.waits).toBeUndefined();
+    expect(told("bo").map((n) => n.waits)).toEqual([undefined]);
+    expect(told("cy").map((n) => n.waits)).toEqual([true]);
     expect(told("dee")).toHaveLength(0);
+    // It stops Bo's session next: his notice, told to him as a lead, now waits on him too.
     await turn("bo", api, "bo-api");
     expect(told("ana")).toHaveLength(1);
+    expect(told("bo").map((n) => n.waits)).toEqual([true]);
+    // Stopped again in the same period, nobody is told again.
+    const before = told("cy")[0]?.at;
+    await turn("cy", api, "cy-api");
+    await turn("bo", api, "bo-api");
+    expect(told("cy").map((n) => n.at)).toEqual([before]);
+    expect(told("bo")).toHaveLength(1);
   });
 
   it("stops a project at its own limit", async () => {

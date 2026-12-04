@@ -5,6 +5,7 @@ import { hoistCallback, loadAuthInfo, watchExpiry } from "./auth.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { onIdentityChange } from "./identity.js";
 import { connectLinks } from "./links.js";
+import { connectPush } from "./push.js";
 import { connectShell } from "./shell.js";
 import { supabaseClient } from "./supabase.js";
 // The faces, served with the app: one variable sans (upright, and italic for emphasis inside a
@@ -23,6 +24,7 @@ import "./styles/governance.css";
 import "./styles/network.css";
 import "./styles/org.css";
 import "./styles/providers.css";
+import "./styles/push.css";
 import "./styles/scale.css";
 import "./styles/skills.css";
 import "./styles/benchmarks.css";
@@ -55,6 +57,8 @@ loadAuthInfo().then((info) => {
 });
 // Deep links: ?link=henosis://… on load, then "henosis:link" DOM events (the desktop shell dispatches them).
 connectLinks();
+// A click on a push notice lands on its page; nothing is asked of the browser here (push.ts).
+connectPush();
 // Desktop shell (Tauri): learn where the server is, then tray clicks and henosis:// deep links
 // arrive as window events. Resolves at once in a browser.
 connectShell().then(() => {

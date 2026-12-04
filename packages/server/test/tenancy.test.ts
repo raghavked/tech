@@ -616,14 +616,24 @@ describe("a server of workspaces, probed from inside", () => {
         (
           await call("POST", "/api/push/subscribe", "bo", {
             userId: "bo",
-            platform: "web",
+            platform: "ios",
             token: `t${i}`,
             junk: "y".repeat(1000),
           })
         ).status,
       ).toBe(200);
-    expect(server.notifier.subscriptions("bo")).toHaveLength(10);
-    expect(JSON.stringify(server.notifier.subscriptions("bo"))).not.toContain("junk");
+    expect(server.reach.devices("bo")).toHaveLength(10);
+    expect(JSON.stringify(server.reach.devices("bo"))).not.toContain("junk");
+    // A browser's entry is its push address and keys: a bare token is not a device to send to.
+    expect(
+      (
+        await call("POST", "/api/push/subscribe", "bo", {
+          userId: "bo",
+          platform: "web",
+          token: "t",
+        })
+      ).status,
+    ).toBe(409);
   });
 });
 

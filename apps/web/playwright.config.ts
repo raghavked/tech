@@ -16,6 +16,10 @@ const WS_STORE = `${STORE}-workspaces`;
 const ACCT_WEB_PORT = WEB_PORT + 2;
 const ACCT_API_PORT = API_PORT + 2;
 const ACCT_STORE = `${STORE}-accounts`;
+// A stand-in push service that test/push.spec.ts runs itself, seven ports up: the first
+// server is told it may send web push there (HENOSIS_PUSH_HOSTS); the other two are not, so
+// on them an address like it is refused when a device is saved.
+const PUSH_PORT = API_PORT + 7;
 
 export default defineConfig({
   testDir: "./test",
@@ -50,7 +54,7 @@ export default defineConfig({
       reuseExistingServer: false,
       stdout: "pipe",
       stderr: "pipe",
-      env: { HENOSIS_OFFLINE: "1" },
+      env: { HENOSIS_OFFLINE: "1", HENOSIS_PUSH_HOSTS: `127.0.0.1:${PUSH_PORT}` },
     },
     {
       command: `pnpm exec vite preview --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,

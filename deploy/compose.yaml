@@ -41,6 +41,13 @@ services:
       HENOSIS_APP_URL: ${HENOSIS_APP_URL:-}
       HENOSIS_SMTP_URL: ${HENOSIS_SMTP_URL:-}
       HENOSIS_MAIL_FROM: ${HENOSIS_MAIL_FROM:-}
+      # Notices when the app is closed (docs/30_notifications.md). `henosis vapid` prints the
+      # key pair web push is signed with; without it push is off. With the two mail variables
+      # and HENOSIS_APP_URL above, a person is also mailed what waits on them.
+      HENOSIS_VAPID_PUBLIC_KEY: ${HENOSIS_VAPID_PUBLIC_KEY:-}
+      HENOSIS_VAPID_PRIVATE_KEY: ${HENOSIS_VAPID_PRIVATE_KEY:-}
+      HENOSIS_VAPID_SUBJECT: ${HENOSIS_VAPID_SUBJECT:-}
+      HENOSIS_PUSH_HOSTS: ${HENOSIS_PUSH_HOSTS:-}
       HENOSIS_OIDC_ISSUER: ${HENOSIS_OIDC_ISSUER:-}
       HENOSIS_OIDC_CLIENT_ID: ${HENOSIS_OIDC_CLIENT_ID:-}
       HENOSIS_OIDC_AUDIENCE: ${HENOSIS_OIDC_AUDIENCE:-}

@@ -17,6 +17,7 @@ import {
 import {
   Accounts,
   authConfigFromEnv,
+  generateVapidKeys,
   HenosisServer,
   keysSecretFrom,
   limitsFromEnv,
@@ -26,11 +27,13 @@ import {
   openLiveStore,
   openStoreEnd,
   parsePrices,
+  pushHostsFromEnv,
   queueAdminGrant,
   renderMigrateTable,
   storeKindOf,
   tenancyFromEnv,
   trustProxyFromEnv,
+  vapidFrom,
   WorkspaceError,
 } from "@henosis/server";
 import {
@@ -53,6 +56,8 @@ const USAGE = `henosis <command> [options]
            [--store file|postgres] [--database-url URL]                         (postgres: the Team edition's store)
            [--allow host,host] [--egress allowlist|open]                        (what agents may reach on the network until an
                                                                                 admin sets it in Settings: nothing by default)
+  vapid                                                                         print a new push key pair for HENOSIS_VAPID_PUBLIC_KEY
+                                                                                and HENOSIS_VAPID_PRIVATE_KEY (web push notices)
   migrate  --from <dir>|postgres --to <dir>|postgres [--database-url URL]      copy every log and document, verify head hashes
   demo     [--dir ./store-demo]                                                 offline multiplayer scenario
   join     <session> --as <name> [--url ws://127.0.0.1:7700/ws] [--token T] [--branch main]
@@ -95,6 +100,11 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              workspace and a person may hold (docs/20, "Limits"). HENOSIS_METRICS_TOKEN lets a scraper read
              GET /api/metrics; HENOSIS_PRICES_FILE names a JSON list of your own model prices for the cost estimate.
              HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM are what the digest command sends through when --smtp and --from are absent.
+             HENOSIS_VAPID_PUBLIC_KEY, HENOSIS_VAPID_PRIVATE_KEY and HENOSIS_VAPID_SUBJECT (mailto: or https:) are the
+             key pair serve signs web push notices with (docs/30); a folder store keeps a pair beside itself when they
+             are unset, and with --store postgres push is off without them. HENOSIS_APP_URL is where the web app is
+             served: with it and the two mail variables, serve also mails a person what waits on them when no device
+             of theirs was reached. HENOSIS_PUSH_HOSTS adds push hosts to the browsers' own (host or host:port, by comma).
 Exit codes: 0 ok, 2 usage, 3 verification failed, 4 network.`;
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | true> } {
@@ -263,6 +273,14 @@ async function main(): Promise<number> {
       // nothing, unless the person starting the server names hosts or opens it. A server of
       // workspaces ignores both: there every workspace starts with an empty list.
       const egress = egressDefaults(flags);
+      // A push key pair that is half set or does not fit is a usage error, said before the
+      // port opens: a server that cannot start must not sit there answering "still loading".
+      try {
+        vapidFrom(process.env);
+      } catch (err) {
+        process.stderr.write(`henosis: ${err instanceof Error ? err.message : String(err)}\n`);
+        return 2;
+      }
       // The port opens before the store is read: a database takes a while to load, and until
       // it has every request is answered "still loading, try again" instead of refused.
       const standby = await listenFirst(port, flag(flags, "host", "127.0.0.1"));
@@ -287,9 +305,14 @@ async function main(): Promise<number> {
         ...(pricesFile
           ? { prices: parsePrices(JSON.parse(readFileSync(resolve(pricesFile), "utf8"))) }
           : {}),
-        ...(auth.mode === "accounts"
-          ? { mail: await accountMail(process.env), trustProxy: trustProxyFromEnv(process.env) }
-          : {}),
+        // The mailer proves an account's email (accounts mode) and mails a person what waits
+        // on them when no device of theirs was reached (docs/30_notifications.md).
+        mail: await accountMail(process.env),
+        ...(auth.mode === "accounts" ? { trustProxy: trustProxyFromEnv(process.env) } : {}),
+        // Web push: the key pair from the environment, or one a folder store keeps beside itself.
+        vapid: vapidFrom(process.env, kind === "file" ? root : null),
+        pushHosts: pushHostsFromEnv(process.env),
+        appUrl: process.env.HENOSIS_APP_URL?.trim() || undefined,
         ...(egress ? { egress: { defaults: egress } } : {}),
         // A workspace can connect its own model key in Settings; a folder store keeps the
         // secret that seals them beside itself when HENOSIS_KEYS_SECRET is not set.
@@ -465,6 +488,18 @@ async function main(): Promise<number> {
       } finally {
         await server.close();
       }
+    }
+    case "vapid": {
+      // A key pair for web push (docs/30_notifications.md). It is printed and kept nowhere:
+      // whoever runs the server puts the two lines where its environment is set.
+      const pair = generateVapidKeys();
+      process.stdout.write(
+        `HENOSIS_VAPID_PUBLIC_KEY=${pair.publicKey}\nHENOSIS_VAPID_PRIVATE_KEY=${pair.privateKey}\n`,
+      );
+      process.stderr.write(
+        "Set both where the server's environment is set, with HENOSIS_VAPID_SUBJECT=mailto:you@example.com.\nKeep the private key secret. A new pair ends every browser's subscription: people turn notifications on again.\n",
+      );
+      return 0;
     }
     case "account": {
       // Built-in accounts (docs/20_hosting.md): a one-time link that sets a new password, for

@@ -28,6 +28,7 @@ import { AccountSettings } from "./AccountSignIn.js";
 import { MyAgent, TeamAgents } from "./AgentSettings.js";
 import { YourConnectors } from "./Connectors.js";
 import { Fold, FoldIndex, Folds } from "./ListTools.js";
+import { PushSettings } from "./PushSettings.js";
 import { TeamLook } from "./TeamLook.js";
 import { WorkspaceSettings } from "./WorkspaceSettings.js";
 
@@ -78,6 +79,7 @@ export function Settings({
           </Fold>
           <Fold id="notifications" title={sections.notifications}>
             <Notifications />
+            <PushSettings />
           </Fold>
           <Fold id="appearance" title={sections.appearance}>
             <Appearance />

@@ -46,8 +46,11 @@ whether keys can be connected.
 | `HENOSIS_TENANCY` | `workspaces` by default; `shared` | `workspaces`: each group makes its own workspace and sees only that. `shared`: one organisation for everyone on the server, with people placed by `users.json` or `HENOSIS_AUTO_JOIN` |
 | `HENOSIS_AUTH` | `accounts` by default; `oidc` | `accounts`: the server's own accounts, an email and a password, nothing outside. `oidc`: sign-in through your identity provider, with the next row |
 | `HENOSIS_OIDC_ISSUER`, `HENOSIS_OIDC_CLIENT_ID`, `HENOSIS_OIDC_AUDIENCE` | with `HENOSIS_AUTH=oidc`; the audience is optional | the OpenID Connect provider people sign in through (Okta, Entra ID, Google Workspace, Keycloak) and the public client the web app signs in as (`README.md`, "Environment the server reads") |
-| `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` | optional, both or neither | with built-in accounts: proves addresses and resets passwords by a mailed code. Without them an operator resets a password with `henosis account reset` (below) |
+| `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` | optional, both or neither | with built-in accounts: proves addresses and resets passwords by a mailed code. Without them an operator resets a password with `henosis account reset` (below). With `HENOSIS_APP_URL` too, a person is mailed what waits on them when no device of theirs was reached (`docs/30_notifications.md`) |
 | `HENOSIS_APP_URL` | optional, such as `https://henosis.example.com/app` | where people reach the app, for links in mail and messages |
+| `HENOSIS_VAPID_PUBLIC_KEY`, `HENOSIS_VAPID_PRIVATE_KEY` | optional, both or neither; `henosis vapid` prints a pair ("Operator commands" below) | the key pair web push notices are signed with. Without it nothing reaches a browser while the app is closed, and Settings says so. The private key is a secret; a new pair means people turn notifications on again |
+| `HENOSIS_VAPID_SUBJECT` | optional; `mailto:you@example.com` or an `https:` address | who a browser's push service may write to about this server's notices. Safari's may refuse notices without a real one |
+| `HENOSIS_PUSH_HOSTS` | optional; `host` or `host:port`, by comma | push hosts allowed beside the four the browsers use. Leave it empty unless you run a push service of your own |
 | `HENOSIS_TRUST_PROXY` | `1` by default | how many proxies stand in front of the server. The web front is one; add one for each load balancer in front of it, so sign-in limits count each person's own address |
 | `HENOSIS_SITE_ADDRESS` | `:80` by default | what the web front answers on. See "TLS" |
 | `HENOSIS_OFFLINE` | `0` by default; `1` | `1` blocks every call to a model provider: connected keys are kept and not used |
@@ -74,6 +77,10 @@ name only your network resolves, give Caddy your own certificate by editing
 docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
   node packages/cli/dist/main.js account reset ana@example.com --store postgres \
   --app-url https://henosis.example.com/app
+
+# print a new key pair for web push notices; put the two lines in deploy/.env and run `up -d`
+docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
+  node packages/cli/dist/main.js vapid
 
 # make a person an admin of a workspace whose only admin is gone; the running server applies
 # it within a few seconds, writes the audit row and tells the workspace's admins

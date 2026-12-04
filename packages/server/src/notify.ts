@@ -1,9 +1,9 @@
 /**
  * Notifications for the web, mobile and desktop shells: a per-user inbox fed by session and
  * project events (approval needed, handoff offered, fleet contention, session done, a mention
- * in a group chat), with push subscriptions recorded for a delivery adapter. Phase 0 delivers
- * by pull (the shells poll the inbox) and by an injectable sender; web push with VAPID is a
- * one-file adapter.
+ * in a group chat). The shells poll the inbox; what reaches a person whose app is closed (a
+ * web push, a mail) is sent by reach.ts, which watches the inbox through `NoticeWatcher` and
+ * sends only the notices that wait on that person (docs/30_notifications.md).
  *
  * One notification is one sentence said at three distances (toast, OS banner, inbox row), so
  * every item carries the same grammar: `who · verb · what` (the title), a `body` that says
@@ -68,6 +68,12 @@ export interface Notification {
    * tab, the manager's sentence and the push agree. Absent when the server has no glance.
    */
   needsYou?: number;
+  /**
+   * The thing waits on this person in a way the kind alone does not say (a spend limit that
+   * stopped their own session, an invitation to a private session), so it may reach them
+   * when the app is closed (reachRules.ts `waitsOn`).
+   */
+  waits?: boolean;
   at: number;
   /** Seconds since `at`, filled in when the inbox is listed. */
   age?: number;
@@ -76,17 +82,19 @@ export interface Notification {
 
 /** What a caller gives `notify`: the grammar; everything derivable has a default. */
 export type NotificationInput = Pick<Notification, "kind" | "who" | "verb" | "what" | "link"> &
-  Partial<Pick<Notification, "code" | "body" | "route" | "tag" | "ref" | "ratings" | "title">>;
+  Partial<
+    Pick<Notification, "code" | "body" | "route" | "tag" | "ref" | "ratings" | "title" | "waits">
+  >;
 
-export interface PushSubscription {
-  userId: string;
-  platform: "web" | "ios" | "android" | "desktop";
-  /** Web push subscription JSON or a native device token. */
-  token: string;
-  endpoint?: string;
+/**
+ * Who is told as the inbox changes (reach.ts): a notice was filed or replaced, or the thing
+ * behind one no longer waits on that person (decided elsewhere, read, or taken away with the
+ * place it came from). Both are called on the event path and must not wait on anything.
+ */
+export interface NoticeWatcher {
+  filed(n: Notification): void;
+  gone(userId: string, n: Notification): void;
 }
-
-export type Sender = (sub: PushSubscription, n: Notification) => Promise<void>;
 
 /** The one line: who · verb · what, with the mono part inside the sentence. */
 export function sentenceOf(n: Pick<Notification, "who" | "verb" | "what">): string {
@@ -161,9 +169,6 @@ export interface SessionMeta {
   denied?: boolean;
 }
 
-/** How many devices one person may subscribe; the oldest goes when one more arrives. */
-export const MAX_PUSH_PER_PERSON = 10;
-
 /** One sentence with exactly one full stop at its end. */
 function sentence(text: string): string {
   const t = text.replace(/\s+/g, " ").trim().slice(0, 160).trim();
@@ -206,7 +211,6 @@ export function inboxDocOf(userId: string): string {
 
 export class Notifier {
   private readonly inbox = new Map<string, Notification[]>();
-  private readonly subs: PushSubscription[] = [];
   private readonly store: LiveStore;
   private counter = 0;
   /** People whose inbox changed since it was last written. */
@@ -216,22 +220,16 @@ export class Notifier {
   badge: ((userId: string) => number) | null = null;
 
   /**
-   * Push subscriptions live in the `push` document of the store (push.json under a root).
    * Each person's inbox is a document of its own (`inboxDocOf`), read here: what waited for
    * someone before a restart, or before the machine was replaced, still waits after.
+   * `watcher` is told of every notice filed and of every one that stops waiting (reach.ts).
    */
   constructor(
     rootOrStore: string | LiveStore,
-    private readonly sender: Sender | null = null,
+    public watcher: NoticeWatcher | null = null,
     private readonly log: (line: string) => void = () => {},
   ) {
     this.store = typeof rootOrStore === "string" ? new FileStore(rootOrStore) : rootOrStore;
-    try {
-      const data = this.store.readDoc("push") as { subs?: PushSubscription[] } | null;
-      if (data?.subs) this.subs.push(...data.subs);
-    } catch {
-      /* start empty */
-    }
     try {
       for (const name of this.store.listDocs()) {
         if (!name.startsWith(INBOX_DOC_PREFIX)) continue;
@@ -274,17 +272,17 @@ export class Notifier {
     this.unsaved.clear();
   }
 
-  subscribe(sub: PushSubscription): void {
-    const i = this.subs.findIndex(
-      (s) => s.userId === sub.userId && s.platform === sub.platform && s.token === sub.token,
-    );
-    if (i >= 0) this.subs[i] = sub;
-    else this.subs.push(sub);
-    // A person keeps a handful of devices: past that, the oldest subscription makes room.
-    const mine = this.subs.filter((s) => s.userId === sub.userId);
-    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PUSH_PER_PERSON)))
-      this.subs.splice(this.subs.indexOf(old), 1);
-    this.store.writeDoc("push", { subs: this.subs });
+  /** Tell the watcher; what it throws is logged and never reaches the event that caused it. */
+  private tell(what: "filed" | "gone", userId: string, n: Notification): void {
+    if (!this.watcher) return;
+    try {
+      if (what === "filed") this.watcher.filed(n);
+      else this.watcher.gone(userId, n);
+    } catch (err) {
+      this.log(
+        `notice of ${n.tag} not passed on: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /** Take out of a person's inbox every item `gone` names (they left the place it came from). */
@@ -295,10 +293,12 @@ export class Notifier {
     if (left.length === box.length) return;
     this.inbox.set(userId, left);
     this.changed(userId);
+    for (const n of box) if (!n.read && gone(n)) this.tell("gone", userId, n);
   }
 
-  subscriptions(userId: string): PushSubscription[] {
-    return this.subs.filter((s) => s.userId === userId);
+  /** Whether the thing behind a tag still waits unread in a person's inbox. */
+  waiting(userId: string, tag: string): boolean {
+    return (this.inbox.get(userId) ?? []).some((n) => n.tag === tag && !n.read);
   }
 
   /** The inbox, each item with its age in seconds at this moment. */
@@ -313,6 +313,7 @@ export class Notifier {
       if (!ids.includes(n.id) || n.read) continue;
       n.read = true;
       this.changed(userId);
+      this.tell("gone", userId, n);
     }
   }
 
@@ -328,6 +329,7 @@ export class Notifier {
         if (!tags.includes(n.tag) || n.read) continue;
         n.read = true;
         this.changed(userId);
+        this.tell("gone", userId, n);
       }
   }
 
@@ -355,6 +357,7 @@ export class Notifier {
       tag,
       ...(input.ref ? { ref: input.ref } : {}),
       ...(input.ratings ? { ratings: true } : {}),
+      ...(input.waits ? { waits: true } : {}),
       at: Date.now(),
       read: false,
     };
@@ -370,15 +373,7 @@ export class Notifier {
     if (box.length > INBOX_KEEP) box.splice(0, box.length - INBOX_KEEP);
     this.inbox.set(userId, box);
     this.changed(userId);
-    if (this.sender) {
-      for (const sub of this.subscriptions(userId)) {
-        this.sender(sub, full).catch((err) =>
-          this.log(
-            `push to ${sub.platform} failed: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-      }
-    }
+    this.tell("filed", userId, full);
     return full;
   }
 

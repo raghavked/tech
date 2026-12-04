@@ -27,9 +27,10 @@ Henosis server.
 ## Push
 
 `src/push.ts` registers with APNs/FCM and posts the token to `POST /api/push/subscribe`
-(`{ userId, platform, token }`), which the server records in `store/push.json`. Delivery is
-an injectable sender on the server; the per-user inbox is also readable at
-`GET /api/notifications?user=<id>`. A tapped notification carries a deep link
+(`{ userId, platform, token }`, signed with the person's sign-in token where the server signs
+people in), the route a browser subscribes through. The server keeps the device on the
+person's list and does not deliver to APNs/FCM yet (`docs/30_notifications.md`, "What is not
+done"); the per-user inbox is also readable at `GET /api/notifications?user=<id>`. A tapped notification carries a deep link
 `henosis://p/<project>/s/<session>` that the shell turns into the client's hash route.
 
 ## Widgets

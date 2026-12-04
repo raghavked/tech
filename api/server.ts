@@ -34,6 +34,15 @@
  *                                                    what a workspace and a person may hold
  *   HENOSIS_METRICS_TOKEN                            the operator's token for GET /api/metrics;
  *                                                    without it the route does not exist here
+ *   HENOSIS_VAPID_PUBLIC_KEY, HENOSIS_VAPID_PRIVATE_KEY, HENOSIS_VAPID_SUBJECT
+ *                                                    the key pair web push notices are signed with
+ *                                                    (`henosis vapid` prints one); without it push
+ *                                                    is off and Settings says so
+ *   HENOSIS_APP_URL                                  where the web app is served; with it and
+ *                                                    HENOSIS_SMTP_URL, HENOSIS_MAIL_FROM a person is
+ *                                                    mailed what waits on them when no device of
+ *                                                    theirs was reached (docs/30_notifications.md)
+ *   HENOSIS_PUSH_HOSTS                               push hosts allowed beside the browsers' own
  *
  * Models: the hosted service has no provider key of its own and reads none from the
  * environment. Each workspace connects its own key in Settings (bring your own key) and its
@@ -55,11 +64,13 @@ import {
   keysSecretFrom,
   limitsFromEnv,
   openLiveStore,
+  pushHostsFromEnv,
   refuseUpgradeLoading,
   StoreBusyError,
   storeKindOf,
   tenancyFromEnv,
   trustProxyFromEnv,
+  vapidFrom,
 } from "@henosis/server";
 
 /** Fluid compute: a session's websocket may stay open this long (seconds). */
@@ -123,6 +134,14 @@ async function build(): Promise<HenosisServer> {
   const smtp = process.env.HENOSIS_SMTP_URL?.trim();
   const mailFrom = process.env.HENOSIS_MAIL_FROM?.trim();
   const keysSecret = keysSecretFrom(process.env);
+  // Web push needs the key pair in the environment here: this instance's disk is not kept.
+  // A pair that does not fit turns push off and says so in the log; the deployment still serves.
+  let vapid: ReturnType<typeof vapidFrom> = null;
+  try {
+    vapid = vapidFrom(process.env);
+  } catch (err) {
+    log(`henosis function: push is off. ${err instanceof Error ? err.message : String(err)}`);
+  }
   const server = new HenosisServer({
     root,
     store,
@@ -136,9 +155,14 @@ async function build(): Promise<HenosisServer> {
     tools: defaultTools().withoutHostTools(),
     token,
     auth,
-    ...(auth.mode === "accounts" && smtp && mailFrom
+    // The mailer proves an account's email, and mails a person what waits on them when no
+    // device of theirs was reached (docs/30_notifications.md).
+    ...(smtp && mailFrom
       ? { mail: { mailer: new SmtpMailer(parseSmtpUrl(smtp)), from: mailFrom } }
       : {}),
+    vapid,
+    pushHosts: pushHostsFromEnv(process.env),
+    appUrl: process.env.HENOSIS_APP_URL?.trim() || undefined,
     trustProxy: trustProxyFromEnv(process.env, 1),
     limits: limitsFromEnv(process.env),
     metricsToken: process.env.HENOSIS_METRICS_TOKEN?.trim() || null,

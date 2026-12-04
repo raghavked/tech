@@ -1,0 +1,83 @@
+/*
+ * Settings, Notifications, "When the app is closed" (docs/30_notifications.md): this device,
+ * quiet hours, mail, and the list of devices. Tokens only; both themes follow.
+ */
+.push-card .push-lead {
+  margin: 0;
+  font: var(--t-caption);
+  color: var(--ink-2);
+  max-width: 64ch;
+}
+.push-card .push-error {
+  margin: 4px 0 0;
+  font: var(--t-caption);
+  color: var(--danger, var(--ink));
+}
+.push-card .push-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+}
+.push-card .push-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* A sentence that says what is true is read whole, never cut with an ellipsis. */
+.push-card .rowitem .s.push-wrap {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.push-card .push-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.push-card .push-times {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font: var(--t-caption);
+  color: var(--ink-2);
+}
+.push-card .push-times .input {
+  font-variant-numeric: tabular-nums;
+}
+.push-card .push-devices h3 {
+  margin: 12px 0 0;
+  font: var(--t-kicker);
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+.push-card .push-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.push-card .push-here {
+  margin-left: 8px;
+  font: var(--t-micro);
+  color: var(--ink-3);
+}
+.push-card :is(button, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  /* A phone: the sentence takes the row, the buttons sit under it at full width. */
+  .push-card .push-row:has(.push-acts) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .push-card .push-acts {
+    justify-content: flex-start;
+  }
+  .push-card .push-acts .btn {
+    min-height: 40px;
+  }
+}

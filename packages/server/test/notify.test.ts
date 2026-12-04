@@ -64,7 +64,15 @@ describe("notifications", () => {
       method: "POST",
       body: JSON.stringify({ userId: "bo", platform: "ios", token: "apns-123" }),
     });
-    expect((await res.json()) as unknown).toEqual({ ok: true, subscriptions: 1 });
+    // The device is kept under an id of its own, so it can be taken off the list again.
+    expect((await res.json()) as unknown).toEqual({
+      ok: true,
+      device: { id: expect.stringMatching(/^[0-9a-f]{16}$/) },
+      subscriptions: 1,
+    });
+    expect(server.reach.devices("bo").map((d) => [d.platform, d.token])).toEqual([
+      ["ios", "apns-123"],
+    ]);
     const inbox = (await (
       await fetch(`http://127.0.0.1:${port}/api/notifications?user=bo&unread=1`)
     ).json()) as { notifications: { id: string; kind: string }[] };

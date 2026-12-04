@@ -1177,15 +1177,38 @@ export class Governance {
     n: { verb: string; what: string; body: string; whoName: string },
   ): void {
     const o = this.org(orgId);
-    if (o.marks[mark]) return;
+    if (o.marks[mark]) {
+      // The limit was told when it was first reached. A person whose session it stops later
+      // in the same period is told once too, alone: it waits on them to ask for more.
+      const own = `${mark}|to:${who}`;
+      if (!who || !mark.endsWith("|over") || mark.includes(`|person:${who}|`) || o.marks[own])
+        return;
+      o.marks[own] = this.now();
+      this.persistClock();
+      this.deps.notify(who, {
+        kind: "blocked",
+        who: n.whoName,
+        verb: n.verb,
+        what: n.what,
+        body: n.body,
+        link: "henosis://inbox",
+        route: `#/settings?workspace=${encodeURIComponent(orgId)}`,
+        tag: `spend:${orgId}:${mark}`,
+        waits: true,
+      });
+      return;
+    }
     // Marks of earlier periods are of no use any more.
     const day = dayOf(this.now());
     for (const k of Object.keys(o.marks))
       if (!k.startsWith(day) && !k.startsWith(`${day.slice(0, 7)}|`)) delete o.marks[k];
     o.marks[mark] = this.now();
+    // A limit that was reached stopped this person's session, whoever's limit it is.
+    const stopped = mark.endsWith("|over") ? who : null;
+    if (stopped) o.marks[`${mark}|to:${stopped}`] = this.now();
     this.persistClock();
     const to = new Set<string>();
-    if (who && mark.includes("|person:")) to.add(who);
+    if (who && (mark.includes("|person:") || stopped)) to.add(who);
     // A team's limit, or a project's, is also its leads' to know.
     const scoped = mark.match(/\|(team|project):([^|]+)/);
     const teamId = scoped
@@ -1208,6 +1231,8 @@ export class Governance {
         link: "henosis://inbox",
         route: `#/settings?workspace=${encodeURIComponent(orgId)}`,
         tag: `spend:${orgId}:${mark}`,
+        // The person whose session it stopped is reached when the app is closed (reachRules.ts).
+        ...(userId === stopped ? { waits: true } : {}),
       });
   }
 

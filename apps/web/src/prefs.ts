@@ -197,6 +197,26 @@ export function isNotifyPaused(kind?: NotifyKind, now: number = Date.now()): boo
   return notifyPausedUntil(now) !== null;
 }
 
+/**
+ * Told whenever a kind is switched or the pause changes: push.ts passes what this device
+ * wants on to the server, so a notice sent while the app is closed follows the same choices.
+ */
+export function onNotifyChange(fn: () => void): () => void {
+  listeners.add(fn);
+  pauseListeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+    pauseListeners.delete(fn);
+  };
+}
+
+/** The server's kinds this device has switched off ("team" is the client's own and stays here). */
+export function mutedKinds(): string[] {
+  return NOTIFY_KINDS.filter((k) => k.kind !== "team" && current[k.kind] === false).map(
+    (k) => k.kind,
+  );
+}
+
 export function useNotifyPause(): number | null {
   return useSyncExternalStore(
     (fn) => {

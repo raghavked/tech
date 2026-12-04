@@ -27,7 +27,8 @@
             { "id": "e2e-leftovers", "name": "Leftovers" },
             { "id": "e2e-dial", "name": "Dial" },
             { "id": "e2e-corner", "name": "Corner" },
-            { "id": "e2e-work", "name": "Work" }
+            { "id": "e2e-work", "name": "Work" },
+            { "id": "e2e-push", "name": "Push" }
           ]
         }
       ]

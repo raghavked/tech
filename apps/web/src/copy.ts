@@ -4645,6 +4645,70 @@ export const copy = {
       more: (left: number, what: string) => `Show more of ${countWord(left)} ${what}`,
     },
   },
+  /** Settings, Notifications: reaching a person when the app is closed (docs/30_notifications.md). */
+  push: {
+    title: "When the app is closed",
+    lead: "Only things that wait on you are sent: an approval you can vote on, a plan to rate, a handoff, a question asked of you by name, a mention, a spend limit that stopped your session, an invitation to a private session.",
+    loading: "Reading your devices.",
+    loadFailed: "Your devices could not be read. Reload the page to try again.",
+    thisDevice: "This device",
+    turnOn: "Turn on notifications on this device",
+    turnOff: "Turn off on this device",
+    test: "Send a test notice",
+    testSent: "A test notice is on its way to this device.",
+    turnedOn: "Notifications are on for this device.",
+    turnedOff: "Notifications are off for this device.",
+    state: {
+      on: "On. Notices reach this device while the app is closed.",
+      off: "Off. Nothing reaches this device while the app is closed.",
+      unsupported:
+        "This browser cannot receive notices while the app is closed. The desktop and mobile apps show their own.",
+      "server-off":
+        "This server has no push key, so it sends no notices to a browser. Whoever runs it sets HENOSIS_VAPID_PUBLIC_KEY and HENOSIS_VAPID_PRIVATE_KEY first.",
+      blocked:
+        "The browser blocks notifications for this site. Allow them in the browser's settings for this site, then turn them on here.",
+    },
+    unsupported: "This browser cannot receive notices while the app is closed.",
+    blocked:
+      "The browser blocked notifications for this site. Allow them in the browser's settings for this site, then try again.",
+    notAllowed:
+      "Notifications were not allowed, so nothing was turned on. Press the button to be asked again.",
+    subscribeFailed:
+      "The browser could not reach its push service, so nothing was turned on. Check the connection and try again.",
+    devices: "Your devices",
+    noDevices: "No device is subscribed.",
+    here: "this device",
+    remove: "Remove",
+    removeLabel: (label: string) => `Remove ${label}`,
+    removed: (label: string) => `${label} was removed.`,
+    reached: (when: string) => `Last reached ${when}`,
+    neverReached: "Not reached yet",
+    notReachable: "On the list, but this server cannot send to it",
+    refused:
+      "The push service refused the last notice. Turn notifications off and on again on that device.",
+    platform: { web: "Browser", ios: "iPhone or iPad", android: "Android", desktop: "Desktop" },
+    quiet: {
+      title: "Quiet hours",
+      off: "Off. Notices are sent as they happen.",
+      on: (start: string, end: string, tz: string) =>
+        `Notices are held from ${start} to ${end} (${tz}) and sent as one summary at the end.`,
+      switch: "Quiet hours",
+      start: "Quiet hours start",
+      end: "Quiet hours end",
+      from: "From",
+      to: "to",
+    },
+    email: {
+      title: "Email",
+      switch: "Email me what waits on me",
+      on: (address: string) =>
+        `On. Sent to ${address} when no device was reached within ten minutes, once per thing.`,
+      off: (address: string) => `Off. Nothing is mailed to ${address}.`,
+      noMailer: "This server sends no email.",
+      noAddress:
+        "Your email address is not confirmed, so nothing is mailed. Confirm it under Account.",
+    },
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

@@ -107,13 +107,16 @@ import {
 } from "./models.js";
 import { WorkspaceNetwork } from "./network.js";
 import { handleNetworkApi } from "./networkApi.js";
-import { Notifier, type PushSubscription } from "./notify.js";
+import type { NoticeMailer } from "./noticeMail.js";
+import { Notifier } from "./notify.js";
 import { DEFAULT_AUTO_JOIN, OrgRegistry, type Tenancy } from "./orgs.js";
 import { type PriceRow, PriceTable } from "./prices.js";
 import { PRIVATE_TITLE, redactUsage, SessionPrivacy, type Sight } from "./privacy.js";
 import { leanState, ProjectHost, type ProjectSubscriber } from "./projectHost.js";
 import { handleProvidersApi, providerCalls } from "./providersApi.js";
+import { handleMailStop, handlePushApi } from "./pushApi.js";
 import { handleRailApi, sessionList } from "./railApi.js";
+import { Reach } from "./reach.js";
 import { schemaSentence } from "./schemaSentence.js";
 import {
   MAX_SAVED_QUERY,
@@ -140,6 +143,7 @@ import {
 import { type ProjectSummary, Summaries, summariseStored } from "./summaries.js";
 import { handleTeamsApi } from "./teamsApi.js";
 import { computeUsage, USAGE_PATH, usageQueryOf } from "./usageApi.js";
+import type { Vapid } from "./webpush.js";
 import { handleWorkApi } from "./workApi.js";
 import { handleWorkspaceApi } from "./workspaceApi.js";
 
@@ -168,7 +172,18 @@ export interface ServerOptions {
    * Built-in accounts (accounts.ts): the mailer codes go out through and the address they
    * come from; without both, no email is proven and no password is reset by mail.
    */
-  mail?: { mailer: AccountMailer; from: string } | undefined;
+  mail?: { mailer: AccountMailer & NoticeMailer; from: string } | undefined;
+  /**
+   * Reaching a person when the app is closed (reach.ts; docs/30_notifications.md). `vapid` is
+   * the server's push key pair (webpush.ts `vapidFrom`); without it web push is off and
+   * Settings says so. `pushHosts` are push hosts allowed beside the browsers' own. `appUrl`
+   * is where the web app is served: a mail's links point there, and without it no notice is
+   * mailed. `pushFetch` is the test seam for the call to a push service.
+   */
+  vapid?: Vapid | null | undefined;
+  pushHosts?: readonly string[] | undefined;
+  appUrl?: string | undefined;
+  pushFetch?: typeof fetch | undefined;
   /**
    * How many proxies in front of this server write `x-forwarded-for` (accountsApi.ts). 0, the
    * default, counts the account limits by the socket's own address and reads no header.
@@ -304,13 +319,6 @@ const SavedSearchInput = z.object({
 });
 /** `POST /api/notifications`: the ids to mark read. */
 const ReadInput = z.object({ read: z.array(z.string().max(64)).max(500).default([]) });
-/** `POST /api/push/subscribe`: one device of one person. */
-const PushSubscriptionInput = z.object({
-  userId: z.string().min(1).max(128),
-  platform: z.enum(["web", "ios", "android", "desktop"]),
-  token: z.string().min(1).max(4096),
-  endpoint: z.string().max(2048).optional(),
-});
 /** `POST /api/memory/:org/keep` and `/retract`. */
 const MemoryActionInput = z.object({
   conflictId: z.string().max(128).optional(),
@@ -390,6 +398,8 @@ export class HenosisServer {
   /** The workspaces' connectors and their sealed tokens (connectors.ts). */
   readonly connectors: ConnectorRegistry;
   readonly notifier: Notifier;
+  /** What reaches a person whose app is closed: their devices, the queue, the mail (reach.ts). */
+  readonly reach: Reach;
   /** Who is asking: dev-mode assertions or verified ID tokens (auth.ts). */
   readonly auth: Auth;
   /** The server's own accounts and their sessions; null outside `accounts` mode. */
@@ -485,6 +495,33 @@ export class HenosisServer {
     this.searches = new SavedSearches(this.store, opts.root);
     // Every push payload carries the needs-you figure, so the badge and the tab agree.
     this.notifier.badge = (userId) => this.glance(userId).needsYou;
+    // The notices that wait on a person leave the server from a queue of their own (reach.ts).
+    this.reach = new Reach({
+      store: this.store,
+      vapid: opts.vapid ?? null,
+      pushHosts: opts.pushHosts,
+      mail: opts.mail ?? null,
+      appUrl: opts.appUrl ?? null,
+      // The stop link of a mail is signed with the secret the server already keeps.
+      secret: opts.keysSecret ?? opts.vapid?.privateKey ?? null,
+      // Built-in accounts know whose address was proven by a mailed code; elsewhere it is
+      // the address a verified sign-in carried (`reach.seen`).
+      ...(accounts
+        ? {
+            emailOf: (userId: string) => accounts.provenEmail(userId),
+          }
+        : {}),
+      waiting: (userId, tag) => this.notifier.waiting(userId, tag),
+      isPrivate: (n) => {
+        const m = n.link.match(/^henosis:\/\/p\/[^/?#]+\/s\/([^/?#]+)/);
+        return m ? this.privacy.isPrivate(decodeURIComponent(m[1] as string)) : false;
+      },
+      badge: (userId) => this.glance(userId).needsYou,
+      fetch: opts.pushFetch,
+      now: opts.now,
+      log: opts.log,
+    });
+    this.notifier.watcher = this.reach;
     this.integrations = { slack: false, github: false, email: false, ...opts.integrations };
     this.vault = new KeyVault(this.store, opts.keysSecret ?? null);
     this.models = new ModelFactory({
@@ -823,6 +860,37 @@ export class HenosisServer {
     for (const p of Object.values(st?.participants ?? {}))
       if (p.actor.kind === "human" && !this.privacy.reads(p.actor.id, sessionId))
         this.notifier.drop(p.actor.id, (n) => n.link === link);
+  }
+
+  /**
+   * A private session's list changed. A person put on it is told once, by name, and that is
+   * all the notice says: the session's title and what is in it stay inside it. A person
+   * taken off it is told nothing more, and the invitation leaves their inbox.
+   */
+  private onShared(
+    projectId: string,
+    sessionId: string,
+    change: { added: string[]; removed: string[] },
+    by: string,
+  ): void {
+    const ref = this.orgs.project(projectId);
+    const tag = (userId: string) => `invite:${sessionId}:${userId}`;
+    for (const userId of change.removed) this.notifier.drop(userId, (n) => n.tag === tag(userId));
+    const who = this.orgs.user(by)?.name ?? this.names.get(by) ?? by;
+    for (const userId of change.added) {
+      if (userId === by || NOT_A_PERSON.test(userId)) continue;
+      if (this.orgs.strict && (!ref || !this.orgs.isMember(userId, ref.orgId))) continue;
+      this.notifier.notify(userId, {
+        kind: "mention",
+        who,
+        verb: "invited you to",
+        what: "a private session.",
+        body: "It is shared with you by name · open it to read it",
+        link: `henosis://p/${projectId}/s/${sessionId}`,
+        tag: tag(userId),
+        waits: true,
+      });
+    }
   }
 
   /** The desk was mentioned in a group: it answers there, from what the whole group may read. */
@@ -1992,6 +2060,7 @@ export class HenosisServer {
         if (changed.includes("benchmarks")) this.benchmarks.reload();
         if (changed.includes("privacy")) this.privacy.reload();
         if (changed.includes("desk")) this.desk.reload();
+        this.reach.reload(changed);
         if (changed.some((n) => n === "audit" || n.startsWith("audit-rows")))
           this.governance.reload();
         if (changed.some((n) => n === "accounts" || n === "account-sessions"))
@@ -2289,6 +2358,7 @@ export class HenosisServer {
     for (const c of this.chats.values()) c.close();
     this.usageDays.flush();
     this.notifier.flush();
+    this.reach.close();
     this.governance.flush();
     for (const [org, m] of this.memories) this.memoryWriters.get(org)?.flush(m.ledger.serialize());
     // Closing the websocket server does not close the sockets it holds, and the http server
@@ -2364,6 +2434,8 @@ export class HenosisServer {
       void this.auth.describe().then((d) => json(200, d));
       return;
     }
+    // A mail's stop link (pushApi.ts): followed from a mail client, so before anyone is asked who they are.
+    if (handleMailStop(req, res, url, { reach: this.reach, serving: () => this.serving() })) return;
     // Built-in accounts (accountsApi.ts): signing up and in happen before anyone is signed in.
     if (
       this.accounts &&
@@ -2409,6 +2481,7 @@ export class HenosisServer {
         await this.freshen(fresh);
         this.sweepDesk();
         if (who?.verified) this.orgs.resolve(who);
+        if (who) this.reach.seen(who);
         if (who && !url.searchParams.get("user")) url.searchParams.set("user", who.userId);
         return this.route(req, res, url, who);
       })
@@ -2697,6 +2770,8 @@ export class HenosisServer {
               return ref ? this.peopleOf(ref.orgId) : [];
             },
             onPrivacy: (projectId, sessionId) => this.onPrivacy(projectId, sessionId),
+            onShared: (projectId, sessionId, change, by) =>
+              this.onShared(projectId, sessionId, change, by),
             fresh: () => this.freshen(true),
             log: this.opts.log,
           },
@@ -2964,26 +3039,22 @@ export class HenosisServer {
           needsYou: this.glance(user).needsYou,
         });
       }
-      if (url.pathname === "/api/push/subscribe" && req.method === "POST") {
-        return this.withBody(req, json, (body) => {
-          const input = PushSubscriptionInput.safeParse(body);
-          if (!input.success)
-            return json(400, { error: "userId, platform and token are required" });
-          const sub: PushSubscription = {
-            userId: input.data.userId,
-            platform: input.data.platform,
-            token: input.data.token,
-            ...(input.data.endpoint ? { endpoint: input.data.endpoint } : {}),
-          };
-          if (strict && sub.userId !== who?.userId)
-            return json(403, { error: "A device subscribes for the person signed in on it." });
-          this.notifier.subscribe(sub);
-          return json(200, {
-            ok: true,
-            subscriptions: this.notifier.subscriptions(sub.userId).length,
-          });
-        });
-      }
+      // A person's devices, quiet hours and mail switch (pushApi.ts; docs/30_notifications.md).
+      if (
+        handlePushApi(
+          req,
+          url,
+          who,
+          {
+            reach: this.reach,
+            auth: this.auth,
+            strict,
+            ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
+          },
+          json,
+        )
+      )
+        return true;
       // export-session hook: GET /api/sessions/:id/export.md renders the session as markdown.
       const ex = url.pathname.match(EXPORT_PATH);
       if (ex) {

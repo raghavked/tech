@@ -45,6 +45,18 @@ export interface DeskApiContext {
   peopleOf: (projectId: string) => { id: string; name: string }[];
   /** A session's list changed: the sockets and the ledgers that showed it follow. */
   onPrivacy: (projectId: string, sessionId: string) => void;
+  /**
+   * Who came onto a private session's list and who went off it, and who changed it: the
+   * people added are told once, by name (docs/30_notifications.md).
+   */
+  onShared?:
+    | ((
+        projectId: string,
+        sessionId: string,
+        change: { added: string[]; removed: string[] },
+        by: string,
+      ) => void)
+    | undefined;
   fresh?: (() => Promise<void>) | undefined;
   log?: ((line: string) => void) | undefined;
 }
@@ -108,6 +120,7 @@ export function handleDeskApi(
         const mine = owner === undefined ? !r || r.ownerId === me : owner === me;
         if (!mine)
           return json(403, { error: "Only the session's owner makes it private or opens it." });
+        const before = r?.shared ?? [];
         if (b.private === false) ctx.privacy.open(sessionId);
         else {
           if (b.private === true || !r)
@@ -125,6 +138,16 @@ export function handleDeskApi(
           }
         }
         ctx.onPrivacy(projectId, sessionId);
+        const after = ctx.privacy.record(sessionId)?.shared ?? [];
+        ctx.onShared?.(
+          projectId,
+          sessionId,
+          {
+            added: after.filter((id) => !before.includes(id)),
+            removed: before.filter((id) => !after.includes(id)),
+          },
+          me,
+        );
         return json(200, view());
       })
       .catch((err: unknown) => fail(json, err));

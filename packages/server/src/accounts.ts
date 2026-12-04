@@ -532,6 +532,12 @@ export class Accounts {
     };
   }
 
+  /** The address an account proved with a mailed code; null when it proved none, or is no account. */
+  provenEmail(accountId: string): string | null {
+    const a = this.byId.get(accountId);
+    return a && a.emailProvenAt !== null ? a.email : null;
+  }
+
   /** Whether an account is kept for this email (the reset command asks). */
   has(email: string): boolean {
     return this.byEmail.has(email);

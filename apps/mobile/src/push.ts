@@ -6,9 +6,10 @@
  * app badge at the one needs-you number.
  *
  * Server side: POST /api/push/subscribe with { userId, platform: "ios" | "android", token }
- * records the subscription in store/push.json (packages/server/src/notify.ts). Delivery to
- * APNs/FCM is an injectable Sender on the server; until one is configured the shell also
- * polls GET /api/notifications?user=<id>&unread=1 for its inbox.
+ * keeps the device on the person's list (packages/server/src/reach.ts; the same route a
+ * browser subscribes through). The server does not deliver to APNs/FCM yet: that needs the
+ * operator's Apple or Google credential (docs/30_notifications.md, "What is not done"), so
+ * the shell also polls GET /api/notifications?user=<id>&unread=1 for its inbox.
  *
  * The needs-you figure (design/henosis SCREENS.md §21): every push payload carries `needsYou`,
  * the approvals this person can still vote on plus the handoffs offered to them, never
@@ -24,6 +25,11 @@ export interface PushOptions {
   serverUrl: string;
   /** The identity chosen in the web client (localStorage "henosis.identity"). */
   userId: string;
+  /**
+   * The person's sign-in token, where the server signs people in (`storedToken()`): a server
+   * of workspaces keeps a device only for the person its request is signed as.
+   */
+  token?: string | null;
   /** Called with a deep link such as henosis://p/<project>/s/<session> when a notification is tapped. */
   onOpen?: (link: string) => void;
   /**
@@ -62,7 +68,11 @@ export async function registerPush(opts: PushOptions): Promise<void> {
     try {
       await fetch(`${opts.serverUrl}/api/push/subscribe`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-henosis-user": opts.userId,
+          ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+        },
         body: JSON.stringify({ userId: opts.userId, platform, token }),
       });
     } catch {
@@ -107,6 +117,16 @@ export async function refreshBadge(opts: Pick<PushOptions, "serverUrl" | "userId
 export function openDeepLink(link: string): void {
   const m = link.match(/^fold:\/\/(.*)$/);
   if (m) location.hash = `#/${m[1]}`;
+}
+
+/** The sign-in token the web client stored with the identity, or null when it holds none. */
+export function storedToken(): string | null {
+  try {
+    const raw = localStorage.getItem("henosis.identity");
+    return raw ? ((JSON.parse(raw) as { token?: string }).token ?? null) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Read the identity the web client stored, so the shell subscribes as the same person. */
