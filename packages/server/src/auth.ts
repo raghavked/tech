@@ -120,6 +120,12 @@ export interface Principal {
   verified: boolean;
 }
 
+/** The part of the directory mapping (`sso` in orgs.json) that says how a token is read. */
+export interface SsoClaims {
+  userIdClaim?: "sub" | "email" | undefined;
+  groupsClaim?: string | undefined;
+}
+
 /** What else an oidc token proved, beside who the person is (`Auth.detailsOf`). */
 export interface TokenDetails {
   /**
@@ -147,6 +153,8 @@ export interface AuthDescription {
   tokenEndpoint?: string;
   endSessionEndpoint?: string | null;
   scopes?: string[];
+  /** oidc: the claim that names the person when it is not `sub`, so the web app reads the same one. */
+  userIdClaim?: "sub" | "email";
   /** oidc: why the provider's endpoints are missing (discovery failed); the client shows it. */
   error?: string;
   /** supabase: the project the web app creates its client against. */
@@ -284,6 +292,8 @@ export class Auth {
   private introspectFailedAt = 0;
   /** A line for the operator's log; never a token. */
   log: ((line: string) => void) | null = null;
+  /** oidc: the directory mapping as it stands now (`sso` in orgs.json); the server hands it over. */
+  private mapping: (() => SsoClaims | null) | null = null;
 
   constructor(cfg: AuthConfig = { mode: "dev" }) {
     this.mode = cfg.mode;
@@ -314,6 +324,25 @@ export class Auth {
   /** oidc: tokens a provider's logout or its introspection covers are refused from here on. */
   useRevocations(revocations: Revocations): void {
     this.revocations = revocations;
+  }
+
+  /**
+   * oidc: the directory mapping names the claim that names a person and the claim that
+   * carries the groups. It is read on every token, so a change to the mapping holds from the
+   * next sign-in without a restart. What it leaves out falls to the config.
+   */
+  useMapping(source: () => SsoClaims | null): void {
+    this.mapping = source;
+  }
+
+  /** oidc: the claim that names the person: the mapping's, else the config's, else `sub`. */
+  get userIdClaim(): "sub" | "email" {
+    return this.mapping?.()?.userIdClaim ?? this.oidc?.userIdClaim ?? "sub";
+  }
+
+  /** oidc: the claim that carries the directory groups: the mapping's, else the config's, else `groups`. */
+  get groupsClaim(): string {
+    return this.mapping?.()?.groupsClaim || this.oidc?.groupsClaim || "groups";
   }
 
   /** oidc: after how many days without a valid token a person's directory groups lapse; null outside oidc. */
@@ -369,6 +398,7 @@ export class Auth {
       issuer: this.oidc.issuer,
       clientId: this.oidc.clientId,
       scopes: [...(this.oidc.scopes ?? DEFAULT_SCOPES)],
+      ...(this.userIdClaim !== "sub" ? { userIdClaim: this.userIdClaim } : {}),
     };
     try {
       const doc = await this.discover();
@@ -446,7 +476,7 @@ export class Auth {
     } catch (err) {
       throw new AuthError(describeJoseError(err));
     }
-    const claim = cfg.userIdClaim ?? "sub";
+    const claim = this.userIdClaim;
     const userId = stringClaim(payload, claim);
     if (!userId) throw new AuthError(`the token has no ${claim} claim`);
     // The address is used only when the provider says the person proved it (`email_verified`).
@@ -457,7 +487,7 @@ export class Auth {
       userId,
       name,
       email,
-      groups: groupsOf(payload[cfg.groupsClaim ?? "groups"]),
+      groups: groupsOf(payload[this.groupsClaim]),
       verified: true,
     };
     const subjects = [stringClaim(payload, "sub"), stringClaim(payload, "oid")].filter(

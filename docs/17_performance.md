@@ -436,13 +436,27 @@ Three of these got slower, on purpose or as a cost:
 - The memory after an audit question was still large (1.2 GB here): the rows derived from
   the 10,000 session logs were computed once per session and kept. They are bounded now; see
   "A server of workspaces, an idle tab and the audit trail" below.
-- The usage report's `byProvider` still lists every person under each provider, and
-  `byProject` every project.
-- The directory's `models` are a page with `q`, and the convene sheet still shows the page
-  it gets without a search of its own.
+- The usage report's `byProject` still lists every project, and the spend view lists every
+  project that spent this month.
 - A project with more than 500 sessions shows a budget only on the 500 that spent the most.
-- The audit page's project filter is a `<select>` of the workspace's projects (1,000 at the
-  most).
+
+**A second round** paged what the first left whole (`packages/server/test/pagedMore.test.ts`,
+the last flow of `apps/web/test/lists.spec.ts`). Measured with the same script on a store of
+1,000 people, 200 projects and 2,000 sessions, the build before against this one:
+
+| What is asked | Before | After |
+| --- | --- | --- |
+| A workspace's members, read by an admin (the answer carried every open invitation) | 185.3 kB | 5.7 kB |
+| The open invitations, a page of ten (`GET .../invites?state=open&limit=10`) | 181.5 kB | 1.9 kB |
+| The spend limits, as the card reads them (`GET .../spend?limit=10`; a row per member before) | 172.5 kB | 36.0 kB |
+| The usage of the workspace (`byProvider` named every person under each provider) | 183.8 kB | 76.5 kB |
+| The audit trail's first page (its filter was offered all 200 projects) | 77.7 kB | 69.4 kB |
+| The audit trail, one person's rows | 15.0 kB | 6.7 kB |
+| A project for the trail's filter, found by name (`GET .../audit/projects?q=`) | no such route | 0.1 kB |
+| A member model for the convene sheet, found by name (`GET .../directory?q=&limit=12`) | the sheet drew the first 50 and could not find the rest | 1.4 kB |
+
+The times did not move (2 to 5 ms warm for each). What is left of the spend answer is its
+200 projects, each with a month's use.
 - Every team and project of every workspace was still one document (`orgs`), and every
   person one (`users`), and the three polls of an idle tab were as they were. Both are
   changed in the section below.
@@ -561,9 +575,14 @@ of 30 (`node scripts/reduce-at-size.mjs`):
   (`packages/kernel/src/draft.ts`): what is left of the cost is the copy of everything but
   the turns, the notes and the checkpoints, and it grows with the people, the directives
   and the plans of a session.
-- A second process still asks for the version of every document to find the ones that
-  changed. At 3,598 documents that is one query of a few milliseconds; it grows with the
-  number of workspaces.
+- A second process asked for the version of every document to find the ones that changed.
+  It now asks for the documents written since its last look
+  (`packages/server/test/storeChanged.test.ts`: of 300 documents with three changed, a look
+  reads the three rows that say so and the three documents; with nothing changed it reads
+  no document row). Every five minutes it still asks for every version.
+- The folder store kept a copy of every log it had written for as long as the process
+  lived. It drops the copy when the session's host is closed as idle
+  (`packages/server/test/storeReads.test.ts`).
 - The first audit question after a start still reads every session's log once, to make the
   figures kept of it. They are in memory only and are made again after a restart.
 - A filter by destination, or two of person, kind, action and "changed" at once, is counted

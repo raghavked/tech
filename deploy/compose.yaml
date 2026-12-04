@@ -41,13 +41,20 @@ services:
     environment: &server-env
       HENOSIS_DATABASE_URL: postgres://henosis:${POSTGRES_PASSWORD}@db:5432/henosis
       # The secret that seals model keys and connector credentials
-      # (docs/07_security_and_compliance.md, "The sealing key"). To read it from a mounted
-      # secret or from your secrets manager's own command instead, replace this line with
-      # HENOSIS_KEYS_SECRET_FILE or HENOSIS_KEYS_SECRET_COMMAND: the server takes exactly one
-      # of the three. HENOSIS_KEYS_SECRET_PREVIOUS is the secret from before a change: what it
-      # sealed still opens until `henosis keys rotate` has sealed it again.
-      HENOSIS_KEYS_SECRET: ${HENOSIS_KEYS_SECRET:?set HENOSIS_KEYS_SECRET in deploy/.env}
+      # (docs/07_security_and_compliance.md, "The sealing key"). The server takes exactly one
+      # of three, and deploy/.env says which: the secret itself (HENOSIS_KEYS_SECRET), a file
+      # that holds it (HENOSIS_KEYS_SECRET_FILE; deploy/.env.example shows the two lines that
+      # mount a file of this machine as the compose secret below), or a command that prints
+      # it (HENOSIS_KEYS_SECRET_COMMAND). HENOSIS_KEYS_SECRET_REQUIRED makes a server with
+      # none of the three say so and end instead of starting with nothing to seal with.
+      # HENOSIS_KEYS_SECRET_PREVIOUS is the secret from before a change: what it sealed still
+      # opens until `henosis keys rotate` has sealed it again.
+      HENOSIS_KEYS_SECRET: ${HENOSIS_KEYS_SECRET:-}
+      HENOSIS_KEYS_SECRET_FILE: ${HENOSIS_KEYS_SECRET_FILE:-}
+      HENOSIS_KEYS_SECRET_COMMAND: ${HENOSIS_KEYS_SECRET_COMMAND:-}
+      HENOSIS_KEYS_SECRET_REQUIRED: "1"
       HENOSIS_KEYS_SECRET_PREVIOUS: ${HENOSIS_KEYS_SECRET_PREVIOUS:-}
+      HENOSIS_KEYS_SECRET_PREVIOUS_FILE: ${HENOSIS_KEYS_SECRET_PREVIOUS_FILE:-}
       HENOSIS_AUTH: ${HENOSIS_AUTH:-accounts}
       HENOSIS_TENANCY: ${HENOSIS_TENANCY:-workspaces}
       HENOSIS_SIGNUP: ${HENOSIS_SIGNUP:-open}
@@ -90,6 +97,11 @@ services:
       HENOSIS_LEASE_TTL: ${HENOSIS_LEASE_TTL:-}
     volumes:
       - data:/data
+    # The sealing secret as a compose secret: the file HENOSIS_KEYS_SECRET_HOST_FILE names on
+    # this machine is mounted read-only at /run/secrets/henosis_keys_secret. When it is unset
+    # the empty file deploy/no-keys-secret stands in, and nothing reads it.
+    secrets:
+      - henosis_keys_secret
     depends_on:
       db:
         condition: service_healthy
@@ -121,6 +133,10 @@ services:
     depends_on:
       server:
         condition: service_healthy
+
+secrets:
+  henosis_keys_secret:
+    file: ${HENOSIS_KEYS_SECRET_HOST_FILE:-./no-keys-secret}
 
 volumes:
   db:

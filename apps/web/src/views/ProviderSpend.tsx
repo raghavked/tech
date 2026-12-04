@@ -41,12 +41,19 @@ export function personProviderRows(usage: Pick<UsageReport, "byProvider"> | null
     .sort((a, b) => b.input + b.output - (a.input + a.output));
 }
 
-/** The sentence under the person-and-provider chart; the rows arrive largest first. */
-export function pairReading(rows: readonly BarRow[]): string {
-  const total = rows.reduce((n, r) => n + r.input + r.output, 0);
+/**
+ * The sentence under the person-and-provider chart; the rows arrive largest first. The rows
+ * are the heaviest people of each provider, so `whole` says what every pair came to and how
+ * many pairs there are, where the report does.
+ */
+export function pairReading(
+  rows: readonly BarRow[],
+  whole?: { total: number; pairs: number },
+): string {
+  const total = whole?.total ?? rows.reduce((n, r) => n + r.input + r.output, 0);
   const top = rows[0];
   if (!top || !total) return copy.viz.readingEmpty;
-  if (rows.length === 1) return c.pairOnly(top.label, top.sub ?? "");
+  if ((whole?.pairs ?? rows.length) === 1) return c.pairOnly(top.label, top.sub ?? "");
   const share = (top.input + top.output) / total;
   if (share <= 1 / 3) return c.pairEven;
   return c.pairTop(top.label, top.sub ?? "", Math.round(share * 100));
@@ -57,10 +64,19 @@ export function ProviderSpend({ usage }: { usage: UsageReport | null }) {
   if (usage && !usage.byProvider) return null;
   const providers = providerRows(usage);
   const people = personProviderRows(usage);
+  // Each provider lists its heaviest people; its own figure is everyone's, so the share is true.
+  const whole = {
+    total: providers.reduce((n, r) => n + r.input + r.output, 0),
+    pairs: (usage?.byProvider ?? []).reduce((n, p) => n + (p.usersTotal ?? p.users.length), 0),
+  };
   return (
     <>
       <Bars title={c.spendTitle} rows={providers} reading={readingOf(providers, c.spendNoun)} />
-      <Bars title={c.spendPeopleTitle} rows={people.slice(0, 12)} reading={pairReading(people)} />
+      <Bars
+        title={c.spendPeopleTitle}
+        rows={people.slice(0, 12)}
+        reading={pairReading(people, whole)}
+      />
     </>
   );
 }

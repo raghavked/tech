@@ -136,7 +136,16 @@ sends no email."
 
 - **Devices** are per person: a document of the person's own, `devices-<hash of their id>`,
   with their quiet hours and mail switch. Ten devices a person at most; the oldest makes
-  room.
+  room. The keys a browser gives (`p256dh` and `auth`) are sealed with the server's sealing
+  secret before they are stored, and opened only in memory to encrypt a notice
+  (`docs/07_security_and_compliance.md`, "The sealing key"). On a server with no sealing
+  secret at all they are stored as given, as before.
+- **Signing out** on a device ends that device's notices. The web app ends the browser's
+  own subscription and takes the device off the person's list; with built-in accounts the
+  sign-out route does it (`POST /api/account/signout { deviceId }`), and "Sign out
+  everywhere" takes every device of the person off. A sign-in that ends some other way (a
+  token that ran out, a logout the provider sent) does not: the device stays on the list
+  until the person turns it off or the push service says it is gone.
 - **The queue** is a store document, `push-queue`. A notice becomes jobs in it and the event
   that caused it goes on at once: nothing is sent from the event path. What was queued before
   a restart is sent after it.

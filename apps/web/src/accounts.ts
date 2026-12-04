@@ -12,6 +12,7 @@ import { useSyncExternalStore } from "react";
 import type { AuthInfo } from "./auth.js";
 import { copy } from "./copy.js";
 import { clearIdentity, getIdentity, onIdentityChange, saveIdentity } from "./identity.js";
+import { endPushOnSignOut } from "./push.js";
 import { apiUrl } from "./shell.js";
 
 export interface Account {
@@ -204,14 +205,21 @@ export function resendCode(): Promise<unknown> {
 /** End this session on the server and forget it here; the identity goes either way. */
 export function signOutAccount(): void {
   const token = tokenNow();
+  // This device's notices end with the session: the sign-out route takes the device off the list.
+  const deviceId = endPushOnSignOut({ tellServer: false });
   clearIdentity();
   setState({ account: null, mail: state.mail });
-  if (token) call("POST", "/api/account/signout", undefined, token).catch(() => undefined);
+  if (token)
+    call("POST", "/api/account/signout", deviceId ? { deviceId } : undefined, token).catch(
+      () => undefined,
+    );
 }
 
 /** End every session of the account, this one included. */
 export async function signOutEverywhere(): Promise<void> {
   await call("POST", "/api/account/signout-all", undefined, tokenNow());
+  // The server took every device of the account off its list; this browser ends its own half.
+  endPushOnSignOut({ tellServer: false });
   clearIdentity();
   setState({ account: null, mail: state.mail });
 }

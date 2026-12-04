@@ -6,7 +6,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChainEvent } from "@henosis/kernel";
+import { DEFAULT_SESSION_POLICY } from "@henosis/protocol";
+import { defaultTools, ScriptedModel } from "@henosis/runner";
 import { afterEach, describe, expect, it } from "vitest";
+import { ProjectHost } from "../src/projectHost.js";
 import { type AnyLog, eventsOf, FileStore } from "../src/store/index.js";
 
 const event = (seq: number): ChainEvent =>
@@ -82,5 +85,90 @@ describe("what the folder store keeps of the logs it reads", () => {
     expect(store.logsHeld().written).toBe(3);
     store.deleteLog("session", "old");
     expect(store.readLog("session", "old")).toBeNull();
+  });
+
+  it("drops the copy of a log its host let go of, and appends to it again from the file", () => {
+    const root = fresh();
+    const store = new FileStore(root);
+    for (let i = 0; i < 50; i++) store.writeLog("session", `s${i}`, logOf(3));
+    expect(store.logsHeld().written).toBe(50);
+    for (let i = 0; i < 50; i++) store.releaseLog("session", `s${i}`);
+    expect(store.logsHeld()).toEqual({ written: 0, read: 0 });
+    // Letting go of one the store does not hold does nothing.
+    store.releaseLog("session", "never");
+    // Every one is still in the folder, and an append finds what was written before.
+    expect(eventsOf(store.readLog("session", "s7") as AnyLog)).toHaveLength(3);
+    store.appendEvents("session", "s7", [event(3)]);
+    expect(eventsOf(new FileStore(root).readLog("session", "s7") as AnyLog)).toHaveLength(4);
+    expect(store.logsHeld().written).toBe(1);
+  });
+
+  it("a project lets go of a session's log when it closes the session's host as idle", async () => {
+    const root = fresh();
+    const store = new FileStore(root);
+    let clock = 1_000_000;
+    const host = new ProjectHost({
+      root,
+      store,
+      projectId: "billing",
+      orgId: "nw",
+      teamId: "pay",
+      name: "Billing",
+      model: new ScriptedModel(),
+      tools: defaultTools(),
+      // Nothing asks for approval: a session runs to its end and comes to rest.
+      sessionPolicy: {
+        ...DEFAULT_SESSION_POLICY,
+        approvals: {
+          read: "none",
+          write: "none",
+          exec: "none",
+          external: "none",
+          irreversible: "none",
+        },
+        maxTurns: 20,
+      },
+      now: () => clock,
+      sessionIdleMs: 60_000,
+    });
+    const ids = ["s1", "s2", "s3"];
+    for (const id of ids) {
+      const sh = host.session(id, { title: `Work ${id}`, ownerId: "ana" });
+      sh.session.join("main", { id: "ana", kind: "human", name: "Ana" }, "owner");
+      sh.session.directive("main", "ana", { text: "Build a doubling helper" });
+      await sh.drive();
+      sh.flush();
+    }
+    const sessionLogs = () => host.hosts.size;
+    expect(sessionLogs()).toBe(3);
+    // The three session logs and the project's ledger are held while their hosts are open.
+    expect(store.logsHeld().written).toBe(4);
+
+    clock += 61_000;
+    expect(host.sweep().closed.sort()).toEqual(ids);
+    // Only the ledger of the open project is left.
+    expect(store.logsHeld().written).toBe(1);
+
+    // The folder holds each log whole, as its host left it.
+    const before = eventsOf(new FileStore(root).readLog("session", "s2") as AnyLog);
+    expect(before.length).toBeGreaterThan(10);
+
+    // Someone comes back to one: the same log, and what it then writes is appended to it.
+    const back = host.session("s2");
+    expect(
+      back.session
+        .events("main")
+        .slice(0, before.length)
+        .map((e) => e.id),
+    ).toEqual(before.map((e) => e.id));
+    back.session.directive("main", "ana", { text: "And a tripling helper" });
+    await back.drive();
+    back.flush();
+    const after = eventsOf(new FileStore(root).readLog("session", "s2") as AnyLog);
+    expect(after.length).toBeGreaterThan(before.length);
+    expect(after.slice(0, before.length).map((e) => e.id)).toEqual(before.map((e) => e.id));
+    expect(store.logsHeld().written).toBe(2);
+    host.close();
+    expect(store.logsHeld().written).toBe(1);
   });
 });

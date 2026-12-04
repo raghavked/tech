@@ -10,6 +10,9 @@
  *                                                it, and `x-henosis-next` names the next offset
  *   GET  /api/governance/:org/verify?session=    recompute one session's hash chain
  *   GET  /api/governance/:org/verify?all=1       the same for every session in the query
+ *   GET  /api/governance/:org/audit/projects?q=&limit=&offset=   the projects the reader may
+ *                                                filter the trail by, a page at a time
+ *   GET  /api/governance/:org/spend?q=&limit=&offset=   (the people are a page; see below)
  *   GET  /api/governance/:org/spend              the limits and this period's use
  *   PUT  /api/governance/:org/spend              set the limits (admin)
  *   GET  /api/governance/:org/retention          the retention setting and the next sweep
@@ -45,7 +48,7 @@ import { writeWorkspaceArchive } from "./workspaceExport.js";
 import { ZipWriter } from "./zip.js";
 
 export const GOVERNANCE_PATH =
-  /^\/api\/governance\/([^/]+)(?:\/(audit|audit\.csv|audit\.json|verify|spend|retention|hold|export\.zip|sessions)(?:\/([^/]+)\/(delete))?)?$/;
+  /^\/api\/governance\/([^/]+)(?:\/(audit\/projects|audit|audit\.csv|audit\.json|verify|spend|retention|hold|export\.zip|sessions)(?:\/([^/]+)\/(delete))?)?$/;
 
 export interface AuditApiContext {
   orgs: OrgRegistry;
@@ -73,6 +76,9 @@ export const AUDIT_PAGE = 50;
  */
 export const AUDIT_EXPORT_PAGE = 10_000;
 export const AUDIT_PAGE_MAX = 200;
+/** Projects an audit page offers in its filter without being asked, and a page of the lookup. */
+export const AUDIT_FACET_PROJECTS = 20;
+export const AUDIT_PROJECTS_PAGE_MAX = 200;
 
 /** What a person may read of a workspace's trail: all of it, the projects they lead, or nothing. */
 export function auditStanding(
@@ -189,11 +195,46 @@ export function handleAuditApi(
     };
   };
 
+  /** The projects a reader may read the trail of, as the workspace lists them, by id. */
+  const readable = (r: {
+    admin: boolean;
+    leads: (projectId: string) => boolean;
+  }): { id: string; name: string }[] =>
+    (ctx.orgs.orgs.orgs.find((o) => o.id === orgId)?.teams ?? [])
+      .flatMap((t) => t.projects)
+      .filter((p) => r.admin || r.leads(p.id))
+      .map((p) => ({ id: p.id, name: p.name }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+
   return run(async () => {
     if (!part) {
       if (method !== "GET") return json(405, { error: "GET" });
       const s = standing();
       return json(200, { standing: s, canAudit: s !== null, canManage: s === "admin" });
+    }
+
+    if (part === "audit/projects") {
+      if (method !== "GET") return json(405, { error: "GET" });
+      const r = reader();
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const all = readable(r);
+      const matched = q
+        ? all.filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
+        : all;
+      const int = (k: string, fallback: number, max: number) => {
+        const raw = url.searchParams.get(k);
+        const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+        return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
+      };
+      const limit = Math.max(1, int("limit", AUDIT_FACET_PROJECTS, AUDIT_PROJECTS_PAGE_MAX));
+      const offset = int("offset", 0, Number.MAX_SAFE_INTEGER);
+      return json(200, {
+        projects: matched.slice(offset, offset + limit),
+        total: all.length,
+        matched: matched.length,
+        offset,
+        next: offset + limit < matched.length ? offset + limit : null,
+      });
     }
 
     if (part === "audit" || part === "audit.csv" || part === "audit.json") {
@@ -273,16 +314,18 @@ export function handleAuditApi(
       const offset = num("offset", 0, Number.MAX_SAFE_INTEGER);
       // The page is picked out of the stream of rows; the trail is not held or sorted whole.
       const { rows: page, total } = g.queryPage(orgId, r, q, { offset, limit });
-      // What the filters offer. The projects are the ones this reader may read, as the
-      // workspace lists them. The people are the ones on this page and the one filtered by:
-      // a person is found by name (GET /api/workspaces/:org/members?q=), not picked from a
-      // list of everyone who ever asked for something.
+      // What the filters offer. The people are the ones on this page and the one filtered
+      // by: a person is found by name (GET /api/workspaces/:org/members?q=), not picked from
+      // a list of everyone who ever asked for something. The projects are the first few this
+      // reader may read, with the one filtered by and how many there are; past that a
+      // project is found by name too (GET .../audit/projects?q=).
       const people = new Map<string, string>();
       for (const row of page) for (const p of row.askedBy) people.set(p.id, p.name);
       if (q.person && !people.has(q.person)) people.set(q.person, ctx.nameOf(q.person));
-      const projects = (ctx.orgs.orgs.orgs.find((o) => o.id === orgId)?.teams ?? [])
-        .flatMap((t) => t.projects)
-        .filter((p) => r.admin || r.leads(p.id));
+      const mayRead = readable(r);
+      const projects = mayRead.slice(0, AUDIT_FACET_PROJECTS);
+      const chosen = q.project ? mayRead.find((p) => p.id === q.project) : undefined;
+      if (chosen && !projects.includes(chosen)) projects.push(chosen);
       return json(200, {
         rows: page,
         total,
@@ -293,9 +336,8 @@ export function handleAuditApi(
           people: [...people]
             .map(([id, name]) => ({ id, name }))
             .sort((a, b) => a.name.localeCompare(b.name)),
-          projects: projects
-            .map((p) => ({ id: p.id, name: p.name }))
-            .sort((a, b) => a.id.localeCompare(b.id)),
+          projects,
+          projectsTotal: mayRead.length,
           kinds: AUDIT_KINDS,
           actions: AUDIT_ACTIONS,
         },
@@ -340,7 +382,19 @@ export function handleAuditApi(
         });
         ctx.log?.(`spend: ${userId} set the limits of ${orgId}`);
       } else if (method !== "GET") return json(405, { error: "GET or PUT" });
-      return json(200, { spend: g.spendView(orgId, userId, standing() === "admin") });
+      // The people are a page: the filter and the place ride on the request, on a change too.
+      const int = (k: string): number | undefined => {
+        const raw = url.searchParams.get(k);
+        const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
+        return Number.isInteger(n) && n >= 0 ? n : undefined;
+      };
+      return json(200, {
+        spend: g.spendView(orgId, userId, standing() === "admin", {
+          q: url.searchParams.get("q") ?? "",
+          limit: int("limit"),
+          offset: int("offset"),
+        }),
+      });
     }
 
     if (part === "retention") {

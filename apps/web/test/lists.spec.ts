@@ -224,3 +224,200 @@ test("a team's page is one request for all of its projects", async ({ page }) =>
     1,
   );
 });
+
+test("the open invitations, the people of the spend limits, the convene sheet's models and the trail's projects are asked of the server by page and by name", async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const t = token();
+  const ana = `ana-m${t}`;
+  await signIn(page, "Ana", ana);
+  const names = Array.from({ length: 64 }, (_, i) => {
+    const nn = String(i + 1).padStart(2, "0");
+    return i === 60 ? `Zofia ${nn}` : `Person ${nn}`;
+  });
+  const ws = await seedCompany(page, ana, `More ${t}`, names);
+  const org = ws.id;
+  const teamId = ws.teams[0]?.id as string;
+  // Twelve more open invitations (the one the people joined with stays open), two for admins.
+  for (let i = 0; i < 12; i++)
+    expect(
+      (
+        await page.request.post(`/api/workspaces/${org}/invites?user=${ana}`, {
+          data: { role: i < 2 ? "admin" : "member" },
+        })
+      ).status(),
+    ).toBe(201);
+  // Twenty-four more projects: more than the trail's filter offers without being asked.
+  for (let i = 1; i <= 24; i++)
+    expect(
+      (
+        await page.request.post(`/api/workspaces/${org}/projects?user=${ana}`, {
+          data: { name: `Venture ${String(i).padStart(2, "0")}`, teamId },
+        })
+      ).status(),
+    ).toBe(201);
+
+  // Settings, Invitations: ten of the thirteen, and the members answer no longer carries them all.
+  const members = page.waitForResponse(
+    (r) => r.url().includes(`/api/workspaces/${org}/members`) && r.url().includes("limit=10"),
+  );
+  const firstInvites = page.waitForResponse(
+    (r) => r.url().includes(`/api/workspaces/${org}/invites`) && r.url().includes("limit=10"),
+  );
+  await page.goto("/#/settings");
+  const membersBody = (await (await members).json()) as { invites: unknown[]; invitesOpen: number };
+  expect(membersBody.invitesOpen).toBe(13);
+  expect(membersBody.invites.length).toBeLessThanOrEqual(10);
+  const invitesBody = (await (await firstInvites).json()) as { invites: unknown[]; total: number };
+  expect(invitesBody.invites).toHaveLength(10);
+  expect(invitesBody.total).toBe(13);
+  const invites = page.getByRole("list", { name: "Invitations" });
+  await expect(invites.getByRole("listitem")).toHaveCount(10);
+  const invitePager = page.getByRole("navigation", { name: "invitations" });
+  await expect(invitePager).toContainText("1 to 10 of 13");
+  // The filter is the server's: "admin" keeps the two made for admins.
+  const askedInvites = page.waitForRequest(
+    (r) => r.url().includes(`/api/workspaces/${org}/invites`) && r.url().includes("q=admin"),
+  );
+  await page.getByLabel("Filter invitations").fill("admin");
+  await askedInvites;
+  await expect(invites.getByRole("listitem")).toHaveCount(2);
+  // Withdrawing one answers the page the admin is on: one is left under the same filter.
+  await invites
+    .getByRole("button", { name: /^Withdraw/ })
+    .first()
+    .click();
+  await expect(invites.getByRole("listitem")).toHaveCount(1);
+  await page.getByLabel("Filter invitations").fill("");
+  await expect(invitePager).toContainText("1 to 10 of 12");
+  // The pager is reached with the keyboard.
+  await invitePager.getByRole("button", { name: "Next" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(invitePager).toContainText("11 to 12 of 12");
+
+  // Settings, Spend limits: ten people of the sixty-five, found by name on the server.
+  const firstSpend = page.waitForResponse(
+    (r) => r.url().includes(`/api/governance/${org}/spend`) && r.url().includes("limit=10"),
+  );
+  await page.getByRole("button", { name: "Spend limits" }).first().click();
+  const spendBody = (await (await firstSpend).json()) as {
+    spend: { people: { id: string; name: string }[]; peopleTotal: number };
+  };
+  expect(spendBody.spend.people).toHaveLength(10);
+  expect(spendBody.spend.peopleTotal).toBe(65);
+  const spend = page.locator(`#spend-${org}`);
+  await expect(spend.getByRole("navigation", { name: "limits by person" })).toContainText(
+    "1 to 10 of 65",
+  );
+  const firstName = spendBody.spend.people[0]?.name as string;
+  const firstId = spendBody.spend.people[0]?.id as string;
+  // A limit typed on the first page stays typed while another person is found by name.
+  await spend.getByLabel(`${firstName}, tokens per month`).fill("300k");
+  const askedSpend = page.waitForRequest(
+    (r) => r.url().includes(`/api/governance/${org}/spend`) && r.url().includes("q=zofia"),
+  );
+  await spend.getByLabel("Filter limits by person").fill("zofia");
+  await askedSpend;
+  const zofia = spend.getByLabel("Zofia 61, tokens per month");
+  await expect(zofia).toBeVisible();
+  await expect(spend.getByLabel(`${firstName}, tokens per month`)).toHaveCount(0);
+  await zofia.fill("500k");
+  await zofia.press("Enter");
+  await expect(page.getByText("Limits saved.")).toBeVisible();
+  // Both were kept, and nobody else got a limit: the request named the two that changed.
+  const kept = (await (
+    await page.request.get(`/api/governance/${org}/spend?user=${ana}&limit=1`)
+  ).json()) as { spend: { policy: { people: Record<string, { month: number | null }> } } };
+  expect(kept.spend.policy.people).toEqual({
+    [firstId]: { day: null, month: 300_000 },
+    [userOf(60, org)]: { day: null, month: 500_000 },
+  });
+  // The page still shows the filtered row, with the limit as the server holds it.
+  await expect(zofia).toHaveValue("500k");
+  await spend.getByLabel("Filter limits by person").fill("");
+  await expect(spend.getByLabel(`${firstName}, tokens per month`)).toHaveValue("300k");
+
+  // The convene sheet: a workspace with more member models than a page lists a few and
+  // finds the rest by name; the convener's own model is picked though it is not on that page.
+  const groupName = `Circle ${t}`;
+  await page.goto(`/#/c/${org}?new=1`);
+  const sheet = page.getByRole("form", { name: "New group" });
+  await sheet.getByLabel("Name").fill(groupName);
+  await sheet.getByRole("button", { name: `Create #${groupName}` }).click();
+  await expect(page).toHaveURL(new RegExp(`#/c/${org}/grp_`));
+  await page.getByRole("button", { name: "Convene a council" }).click();
+  const convene = page.getByRole("form", { name: "Convene a council" });
+  await expect(convene).toBeVisible();
+  const models = convene.getByRole("group", { name: "Member models" });
+  await expect(models.getByRole("checkbox", { name: "Ana's agent" })).toBeChecked();
+  await expect(models).toContainText("1 of 65");
+  // A dozen and the one picked, not sixty-five.
+  expect(await models.getByRole("checkbox").count()).toBeLessThanOrEqual(13);
+  await expect(models.getByRole("checkbox", { name: "Zofia 61's agent" })).toHaveCount(0);
+  const askedModels = page.waitForRequest(
+    (r) => r.url().includes(`/api/chat/${org}/directory`) && r.url().includes("q=zofia"),
+  );
+  const find = convene.getByLabel("Find a member model by name");
+  await find.focus();
+  await page.keyboard.type("zofia");
+  await askedModels;
+  const hers = models.getByRole("checkbox", { name: "Zofia 61's agent" });
+  await expect(hers).toBeVisible();
+  await hers.check();
+  // Other words list other models; hers stays, first and checked.
+  await find.fill("person 07");
+  await expect(models.getByRole("checkbox", { name: "Person 07's agent" })).toBeVisible();
+  await expect(hers).toBeChecked();
+  await find.fill("");
+  await expect(hers).toBeChecked();
+  await expect(models).toContainText("2 of 65");
+  // She can chair, though the chair's list is not everyone either.
+  const chair = convene.getByLabel("Chair", { exact: true });
+  await chair.selectOption({ label: "Zofia 61's agent" });
+  const task = `Weigh the rollout ${t}`;
+  await convene.getByLabel("Task").fill(task);
+  await convene.getByRole("button", { name: "Convene", exact: true }).click();
+  await expect(page).toHaveURL(/\/council\/cnc_/, { timeout: 15_000 });
+  await expect(page.getByRole("region", { name: "Council room" })).toContainText(
+    "convened by Ana with 2 models",
+  );
+
+  // The audit trail: with more projects than the filter offers, one is found by name.
+  const trail = page.waitForResponse(
+    (r) => /\/api\/governance\/[^/]+\/audit\?/.test(r.url()) && r.url().includes(org),
+  );
+  await page.goto(`/#/audit/${org}`);
+  const facets = (
+    (await (await trail).json()) as {
+      facets: { projects: unknown[]; projectsTotal: number };
+    }
+  ).facets;
+  expect(facets.projectsTotal).toBe(25);
+  expect(facets.projects).toHaveLength(20);
+  const project = page.getByLabel("Project", { exact: true });
+  if (!(await project.isVisible())) await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(project).toBeVisible();
+  await expect(project).toHaveJSProperty("tagName", "INPUT");
+  const askedProjects = page.waitForRequest(
+    (r) => r.url().includes(`/api/governance/${org}/audit/projects`) && r.url().includes("q=vent"),
+  );
+  await project.fill("vent");
+  await askedProjects;
+  await expect(page.getByText(/more match\. Type more of the name to narrow them\./)).toBeVisible();
+  await project.fill("Venture 23");
+  await expect(page.getByText("Only what happened in Venture 23.")).toBeVisible();
+  const filtered = page.waitForRequest(
+    (r) =>
+      /\/api\/governance\/[^/]+\/audit\?/.test(r.url()) && /project=[^&]*venture-23/.test(r.url()),
+  );
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await filtered;
+  // Emptying the field is any project again.
+  await project.fill("");
+  const any = page.waitForRequest(
+    (r) => /\/api\/governance\/[^/]+\/audit\?/.test(r.url()) && !r.url().includes("project="),
+  );
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await any;
+});

@@ -80,7 +80,7 @@ const USAGE = `henosis <command> [options]
   account  reset <email> [--dir ./store] [--store ...] [--app-url URL]          built-in accounts: print a one-time link that sets a new password
   workspace admin <workspace> <email or user id> [--dir ./store] [--store ...]  make a person an admin of a workspace (the way back when
                                                                                 its only admin is gone); a running server applies it
-  keys     rotate [--dry-run] [--wait 30] [--dir ./store] [--store ...]         seal every model key and connector credential again under
+  keys     rotate [--dry-run] [--wait 30] [--dir ./store] [--store ...]         seal every model key, connector credential and push key again under
                                                                                 the current secret (after it changed, with the old one
                                                                                 as HENOSIS_KEYS_SECRET_PREVIOUS); a running server does it
   digest   [--dir ./store] [--out ./digests | --smtp smtp://u:p@host:587]      the leads' digests: .eml files, SMTP, or the text to stdout
@@ -101,6 +101,7 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              command that prints it (a secrets manager's own tool; run without a shell, 10 seconds at most unless
              HENOSIS_KEYS_SECRET_COMMAND_TIMEOUT says). Set one of the three. HENOSIS_KEYS_SECRET_PREVIOUS (or its
              _FILE or _COMMAND) is the secret from before a change: what it sealed still opens until keys rotate.
+             HENOSIS_KEYS_SECRET_REQUIRED=1 ends serve at once when none of the three is set.
              HENOSIS_TOKEN is the dev-mode shared token; HENOSIS_OIDC_ISSUER, HENOSIS_OIDC_CLIENT_ID
              and (optional) HENOSIS_OIDC_AUDIENCE switch serve to single sign-on (docs/07, "Identity").
              HENOSIS_OIDC_CLIENT_SECRET lets serve ask the provider whether an open sign-in is still active
@@ -113,14 +114,14 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              HENOSIS_AUTH=accounts keeps people on this server itself: an email and a password, no outside service
              (HENOSIS_SIGNUP=closed: a new account needs an invitation link; HENOSIS_TRUST_PROXY=1 behind one
              reverse proxy, so limits count the real client address; with HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM
-             emails are proven and passwords reset by a mailed code).
+             emails are proven and passwords reset by a mailed code). The digest command sends through the same
+             two when --smtp and --from are absent.
              HENOSIS_DATABASE_URL is the postgres store's connection string (or --database-url).
              HENOSIS_STANDBY=1 is --standby and HENOSIS_LEASE_TTL is --lease-ttl, in seconds (3 to 300).
              HENOSIS_MAX_TEAMS, HENOSIS_MAX_PROJECTS, HENOSIS_MAX_INVITES, HENOSIS_MAX_WORKSPACES_PER_PERSON,
              HENOSIS_MAX_CONNECTORS, HENOSIS_MAX_PERSONAL_CONNECTORS and HENOSIS_MAX_COUNCIL_MEMBERS set what a
              workspace and a person may hold (docs/20, "Limits"). HENOSIS_METRICS_TOKEN lets a scraper read
              GET /api/metrics; HENOSIS_PRICES_FILE names a JSON list of your own model prices for the cost estimate.
-             HENOSIS_SMTP_URL and HENOSIS_MAIL_FROM are what the digest command sends through when --smtp and --from are absent.
              HENOSIS_VAPID_PUBLIC_KEY, HENOSIS_VAPID_PRIVATE_KEY and HENOSIS_VAPID_SUBJECT (mailto: or https:) are the
              key pair serve signs web push notices with (docs/30); a folder store keeps a pair beside itself when they
              are unset, and with --store postgres push is off without them. HENOSIS_APP_URL is where the web app is
@@ -337,10 +338,24 @@ function egressDefaults(flags: Record<string, string | true>): EgressPolicy | nu
  * port opens: a server whose secret file or command fails must not sit there answering "still
  * loading". Null when it could not be read; the reason is already on stderr.
  */
+/** "1", "true", "yes" or "on" in an environment variable. */
+const isOn = (raw: string | undefined): boolean => /^(1|true|yes|on)$/i.test(raw?.trim() ?? "");
+
 function sealingSecrets(flags: Record<string, string | true>, root: string): KeysSecrets | null {
   try {
     // A folder store keeps a secret beside itself when the environment names none.
-    return keysSecretsFrom(process.env, flag(flags, "store", "file") === "file" ? root : null);
+    const secrets = keysSecretsFrom(
+      process.env,
+      flag(flags, "store", "file") === "file" ? root : null,
+    );
+    // A deployment that must never run without one (deploy/compose.yaml) says so.
+    if (!secrets.current && isOn(process.env.HENOSIS_KEYS_SECRET_REQUIRED)) {
+      process.stderr.write(
+        "henosis: HENOSIS_KEYS_SECRET_REQUIRED is set and there is no sealing secret. Set HENOSIS_KEYS_SECRET, or HENOSIS_KEYS_SECRET_FILE to a file that holds it, or HENOSIS_KEYS_SECRET_COMMAND to a command that prints it.\n",
+      );
+      return null;
+    }
+    return secrets;
   } catch (err) {
     process.stderr.write(`henosis: ${err instanceof Error ? err.message : String(err)}\n`);
     return null;

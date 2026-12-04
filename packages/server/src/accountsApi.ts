@@ -15,8 +15,11 @@
  *   GET  /api/account                          the account: id, name, email, whether it is proven
  *   PUT  /api/account            { name }      the name the person goes by
  *   POST /api/account/password   { current, next }   change it; every other session ends
- *   POST /api/account/signout                  end this session
- *   POST /api/account/signout-all              end every session, this one included
+ *   POST /api/account/signout { deviceId? }    end this session; with the id the browser was
+ *                                              given when it turned notifications on, that
+ *                                              device's push subscription ends with it
+ *   POST /api/account/signout-all              end every session, this one included, and
+ *                                              every push subscription of the person
  *   POST /api/account/verify     { code }      enter the mailed code: the email is proven
  *   POST /api/account/verify/resend            mail the code again
  *
@@ -56,6 +59,11 @@ export interface AccountsApiContext {
    * the sockets that were opened with them do not go on listening.
    */
   onSessionsEnded?: ((userId: string) => void) | undefined;
+  /**
+   * A sign-out ends the push subscription of the device it happened on (reach.ts); with null,
+   * of every device of the person. A device id that is not the person's does nothing.
+   */
+  endDevices?: ((userId: string, deviceId: string | null) => void) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -175,13 +183,18 @@ export function handleAccountsApi(
     }
     if (method !== "POST") return json(405, { error: "POST" });
     if (part === "signout") {
+      // The body is optional: an older page sends none.
+      const b = await body().catch(() => ({}) as Record<string, unknown>);
       accounts.signOut(token);
+      if (typeof b.deviceId === "string" && b.deviceId.length <= 64)
+        ctx.endDevices?.(id, b.deviceId);
       ctx.onSessionsEnded?.(id);
       return json(200, { ok: true });
     }
     if (part === "signout-all") {
       await ctx.fresh();
       const ended = accounts.signOutEverywhere(id);
+      ctx.endDevices?.(id, null);
       ctx.onSessionsEnded?.(id);
       return json(200, { ok: true, ended });
     }

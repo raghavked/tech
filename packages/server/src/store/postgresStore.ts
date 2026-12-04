@@ -67,6 +67,16 @@ const SCHEMA = [
   )`,
   // A database made before documents were counted gets the column; its documents start at 0.
   `alter table docs add column if not exists version bigint not null default 0`,
+  // Every write of a document takes the next number of one counter, in the write's own
+  // transaction, so a reader can ask for the documents written since the number it last saw
+  // (`docsSince`). A database made before the counter has its documents at 0.
+  `alter table docs add column if not exists seq bigint not null default 0`,
+  `create table if not exists docs_head (
+    id integer primary key,
+    seq bigint not null
+  )`,
+  `insert into docs_head (id, seq) values (1, 0) on conflict (id) do nothing`,
+  `create index if not exists docs_by_seq on docs (seq)`,
   `create table if not exists blobs (
     scope text not null,
     hash text not null,
@@ -449,7 +459,7 @@ export class PostgresStore implements Store {
   /** Write a document whole; answers its new version (one more than the store held). */
   async writeDoc(name: string, json: unknown): Promise<number> {
     checkId("doc", name);
-    if (!this.fence) return this.writeDocIn(this.pool, name, json);
+    // Always in a transaction: the counter's row and the document are written together.
     let version = 0;
     await this.transaction(async (c) => {
       version = await this.writeDocIn(c, name, json);
@@ -457,20 +467,35 @@ export class PostgresStore implements Store {
     return version;
   }
 
+  /**
+   * The counter's next number. The update locks the counter's row until this transaction
+   * ends, so writers take their numbers in the order they commit: once a reader has seen
+   * number N, every write with a lower number is already there to be read.
+   */
+  private async nextDocSeq(c: PgQueryable): Promise<number> {
+    const r = await c.query("update docs_head set seq = seq + 1 where id = 1 returning seq");
+    if (r.rows.length) return Number(r.rows[0]?.seq);
+    // A database whose schema was made before the counter and not brought up since.
+    await c.query("insert into docs_head (id, seq) values (1, 0) on conflict (id) do nothing");
+    const again = await c.query("update docs_head set seq = seq + 1 where id = 1 returning seq");
+    return Number(again.rows[0]?.seq ?? 0);
+  }
+
   private async writeDocIn(c: PgQueryable, name: string, json: unknown): Promise<number> {
     const body = JSON.stringify(json);
+    const seq = await this.nextDocSeq(c);
     // Twice at most: a document nobody wrote yet is inserted, and when another writer
     // inserted it between the two statements the update finds it the second time round.
     for (let attempt = 0; attempt < 2; attempt++) {
       const updated = await c.query(
-        "update docs set json = $2::jsonb, version = version + 1 where name = $1 returning version",
-        [name, body],
+        "update docs set json = $2::jsonb, version = version + 1, seq = $3 where name = $1 returning version",
+        [name, body, seq],
       );
       if (updated.rows.length) return Number(updated.rows[0]?.version);
       const made = await c.query(
-        `insert into docs (name, json, version) values ($1, $2::jsonb, 1)
+        `insert into docs (name, json, version, seq) values ($1, $2::jsonb, 1, $3)
          on conflict (name) do nothing returning version`,
-        [name, body],
+        [name, body, seq],
       );
       if (made.rows.length) return Number(made.rows[0]?.version);
     }
@@ -486,6 +511,30 @@ export class PostgresStore implements Store {
   async docVersions(): Promise<Map<string, number>> {
     const r = await this.pool.query("select name, version from docs");
     return new Map(r.rows.map((x) => [x.name as string, Number(x.version)]));
+  }
+
+  /** The counter's number now: every document write so far has this number or a lower one. */
+  async docsHead(): Promise<number> {
+    const r = await this.pool.query("select seq from docs_head where id = 1");
+    return Number(r.rows[0]?.seq ?? 0);
+  }
+
+  /**
+   * The documents written since the counter stood at `seq`, with their versions and the
+   * highest number among them: what a second process reads to find what changed, in place of
+   * every document's version.
+   */
+  async docsSince(seq: number): Promise<{ rows: { name: string; version: number }[]; head: number }> {
+    const r = await this.pool.query(
+      "select name, version, seq from docs where seq > $1 order by seq",
+      [seq],
+    );
+    let head = seq;
+    const rows = r.rows.map((x) => {
+      head = Math.max(head, Number(x.seq));
+      return { name: x.name as string, version: Number(x.version) };
+    });
+    return { rows, head };
   }
 
   async readDocVersioned(name: string): Promise<VersionedDoc | null> {

@@ -350,6 +350,45 @@ test("a subscription the push service says is gone comes off the list by itself"
   await expect(card(page)).toContainText("No device is subscribed.");
 });
 
+test("signing out on a device ends that device's notices: the server forgets it and the browser its subscription", async ({
+  page,
+  context,
+}) => {
+  const t = token();
+  const user = `sol-${t}`;
+  const browser = makeSubscriptionKeys();
+  await context.grantPermissions(["notifications"]);
+  await standInBrowser(page, {
+    endpoint: `http://127.0.0.1:${PUSH_PORT}/push/out-${t}`,
+    keys: browser.keys,
+  });
+  await signIn(page, "Sol", user);
+  await page.goto("/#/settings");
+  await card(page).getByRole("button", { name: "Turn on notifications on this device" }).click();
+  await expect(thisDevice(page)).toHaveAttribute("data-push-state", "on");
+  expect(await devicesOf(page, user)).toHaveLength(1);
+  const subscribed = () => page.evaluate(() => localStorage.getItem("stand-in.push.key") !== null);
+  expect(await subscribed()).toBe(true);
+
+  // Sign out from the account menu, with the keyboard.
+  const account = page
+    .getByRole("navigation", { name: "Sidebar" })
+    .getByRole("button", { name: /\bSol\b/ });
+  await account.focus();
+  await account.press("Enter");
+  await page
+    .getByRole("group", { name: "Account" })
+    .getByRole("button", { name: "Sign out" })
+    .click();
+  await expect.poll(async () => (await devicesOf(page, user)).length).toBe(0);
+  await expect.poll(subscribed).toBe(false);
+
+  // Signed in again, this device is off until the person turns it on.
+  await signIn(page, "Sol", user);
+  await page.goto("/#/settings");
+  await expect(thisDevice(page)).toHaveAttribute("data-push-state", "off");
+});
+
 test("quiet hours are set in the person's own time zone and kept; mail says plainly that this server sends none", async ({
   page,
 }) => {

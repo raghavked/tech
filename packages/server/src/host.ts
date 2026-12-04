@@ -233,6 +233,8 @@ export class SessionHost {
     // A stopped runner never drives again: one that is asked for later is made anew.
     this.runners.clear();
     this.flush();
+    // The store keeps no copy of a log whose host is gone (store/fileStore.ts).
+    this.writer.letGo();
     this.shut = true;
   }
 

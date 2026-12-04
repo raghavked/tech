@@ -34,6 +34,7 @@ import "./styles/work.css";
 import "./styles/lists.css";
 import "./styles/directory.css";
 import "./styles/gaps.css";
+import "./styles/loose.css";
 
 // PWA shell: the service worker caches the shell and passes /ws and /api through. Its URL
 // and scope follow the app's base (`/` here, `/app/` on the hosted deployment).

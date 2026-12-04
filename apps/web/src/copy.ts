@@ -4981,6 +4981,31 @@ export const copy = {
         `${countWord(n)} code ${n === 1 ? "run" : "runs"} at the provider. The provider bills sandbox time itself; it is not in this estimate.`,
     },
   },
+
+  /** Loose ends: a project found by name in the audit filter, a member model found by name in the convene sheet, and what the stream says when something waited too long. */
+  loose: {
+    projectFind: "type a name",
+    projectFinding: "Looking for projects.",
+    projectNone: "No project you can read matches.",
+    projectPick: "Choose one of the names offered.",
+    projectMore: (n: number) =>
+      `${n.toLocaleString("en-US")} more match. Type more of the name to narrow them.`,
+    projectChosen: (name: string) => `Only what happened in ${name}.`,
+    /** The people of the spend limits, as their filter and pager name them (not the People list's). */
+    spendPeople: "limits by person",
+    modelFind: "Find a member model by name",
+    modelNone: "No member model matches.",
+    /**
+     * The stream's own line for what expired (packages/server/src/lifetime.ts): what was asked
+     * (`run npm test`), how long it waited (`72 hours`), and what that means.
+     */
+    approvalExpired: (what: string, after: string) =>
+      `The request to ${what} expired after ${after} with no answer. Nothing was approved. Asking again starts a new request.`,
+    planExpired: (goal: string, after: string) =>
+      goal
+        ? `The plan for "${goal}" expired after ${after} with no answer. It was not approved. Proposing a plan again starts a new one.`
+        : `The plan expired after ${after} with no answer. It was not approved. Proposing a plan again starts a new one.`,
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

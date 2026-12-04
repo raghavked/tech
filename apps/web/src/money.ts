@@ -41,6 +41,8 @@ export interface MoneySpend {
   workspace: Periods;
   mine: Periods;
   people: ({ id: string; name: string } & Periods)[];
+  /** The people with a money limit of their own (absent on older servers, which sent everyone in `people`). */
+  moneyPeople?: ({ id: string; name: string } & Periods)[];
   providers: ({ provider: string } & Periods)[];
   teams: ({ id: string; name: string } & Periods)[];
   projects: ({ id: string; name: string; teamId: string } & Periods)[];
@@ -52,8 +54,9 @@ export interface MoneySpend {
 
 export type MoneyKind = "workspace" | "person" | "people" | "providers" | "teams" | "projects";
 
+// The card reads no page of the people: one row of them is asked for, the least a page holds.
 const path = (userId: string, org: string) =>
-  `/api/governance/${encodeURIComponent(org)}/spend?user=${encodeURIComponent(userId)}`;
+  `/api/governance/${encodeURIComponent(org)}/spend?user=${encodeURIComponent(userId)}&limit=1`;
 
 export const moneyApi = {
   spend: (userId: string, org: string) => getJson<{ spend: MoneySpend }>(path(userId, org)),
@@ -124,7 +127,9 @@ export function moneyRows(view: MoneySpend): MoneyRow[] {
       out.push({ kind, id, name: row?.name ?? id, cap, cost: costOf(row) });
     }
   };
-  named("people", m.people, (id) => view.people.find((p) => p.id === id));
+  // The people are a page: the ones with a money limit come named beside it (`moneyPeople`).
+  const people = [...(view.moneyPeople ?? []), ...view.people];
+  named("people", m.people, (id) => people.find((p) => p.id === id));
   named("teams", m.teams, (id) => view.teams.find((t) => t.id === id));
   named("projects", m.projects, (id) => view.projects.find((p) => p.id === id));
   named("providers", m.providers, (id) => view.providers.find((p) => p.provider === id));
@@ -145,11 +150,20 @@ export function moneyChange(
   return { money: { [kind]: next } };
 }
 
+/**
+ * A limit as it was typed: `usd` rounds an estimate of a hundred dollars or more to whole
+ * dollars, and a limit of $150.50 must not read as $151.
+ */
+function limitUsd(n: number): string {
+  if (Number.isInteger(n) || n < 100) return usd(n);
+  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 /** "$50.00 a day, $1,200 a month": a money limit as a sentence says it. */
 export function capText(cap: Cap, words: { day: string; month: string }): string {
   return [
-    cap.day !== null ? `${usd(cap.day)} ${words.day}` : null,
-    cap.month !== null ? `${usd(cap.month)} ${words.month}` : null,
+    cap.day !== null ? `${limitUsd(cap.day)} ${words.day}` : null,
+    cap.month !== null ? `${limitUsd(cap.month)} ${words.month}` : null,
   ]
     .filter(Boolean)
     .join(", ");

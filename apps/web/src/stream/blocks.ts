@@ -11,7 +11,7 @@
  * the stream's right-hand meta rule holds: people carry a time, the agent carries
  * "turn N · step k of m".
  */
-import { PLAN_NOT_APPROVED, type SessionState } from "@henosis/kernel";
+import { lifetimeText, PLAN_NOT_APPROVED, type SessionState } from "@henosis/kernel";
 import type { SessionEvent, ToolCall } from "@henosis/protocol";
 import { copy } from "../copy.js";
 import { webTarget } from "../network.js";
@@ -460,6 +460,28 @@ export class BlockFolder {
       case "plan.decided":
         divider(copy.stream.planDecided(name(e.actor), e.payload.status, e.payload.note ?? ""));
         break;
+      // What waited its workspace's lifetime with no answer (lifetime.ts): a line of its own,
+      // where it happened. An expiry of something a person had already settled changed
+      // nothing and is not said.
+      case "approval.expired": {
+        const a = s.approvals[e.payload.approvalId];
+        if (a?.expired?.seq !== e.seq) break;
+        const call = describeCall(a.call);
+        divider(
+          copy.loose.approvalExpired(
+            `${call.verb} ${call.object}`.trim(),
+            lifetimeText(e.payload.hours),
+          ),
+        );
+        break;
+      }
+      case "plan.expired": {
+        const p = s.plans[e.payload.planId];
+        if (p?.expired?.seq !== e.seq) break;
+        const goal = p.goal.length > 80 ? `${p.goal.slice(0, 79).trimEnd()}…` : p.goal;
+        divider(copy.loose.planExpired(goal, lifetimeText(e.payload.hours)));
+        break;
+      }
       case "project.directive.applied":
         divider(copy.stream.projectDirection(name(e.payload.author), e.payload.input.text));
         break;

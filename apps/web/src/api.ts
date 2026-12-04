@@ -163,8 +163,19 @@ export interface WorkspaceMembers {
   admins?: number;
   offset?: number;
   next?: number | null;
+  /** The newest few open invitations, and how many are open in all (absent on older servers). */
   invites: WorkspaceInvite[];
+  invitesOpen?: number;
   canManage: boolean;
+}
+
+/** One page of a workspace's invitations, as the server filtered them. */
+export interface WorkspaceInvites {
+  invites: WorkspaceInvite[];
+  total?: number;
+  matched?: number;
+  offset?: number;
+  next?: number | null;
 }
 
 /** Which page of the members a request is about: the filter and the place in the list. */
@@ -454,6 +465,13 @@ export interface ChatDirectoryListing {
   modelsTotal?: number;
   peopleInAll?: number;
   agentsInAll?: number;
+  modelsInAll?: number;
+  /**
+   * For the convene sheet: the asker's own member model and the chair the sheet proposes
+   * (their manager's agent, else their own), whatever page of the models they are on
+   * (absent on older servers).
+   */
+  convene?: { mine: ModelRow | null; chair: ModelRow | null };
 }
 
 /** What a page of the directory is asked for. */
@@ -674,10 +692,14 @@ export const api = {
       wsPath(userId, org, "/invites"),
       opts,
     ),
-  revokeInvite: (userId: string, org: string, inviteId: string) =>
-    sendJson<{ invites: WorkspaceInvite[] }>(
+  /** A page of the open invitations; the server filters by address, role or id. */
+  workspaceInvites: (userId: string, org: string, page: MembersQuery = {}) =>
+    getJson<WorkspaceInvites>(`${wsPath(userId, org, "/invites")}&state=open${membersQuery(page)}`),
+  /** Withdrawing answers the page the admin is looking at, so `page` rides along. */
+  revokeInvite: (userId: string, org: string, inviteId: string, page: MembersQuery = {}) =>
+    sendJson<WorkspaceInvites>(
       "DELETE",
-      wsPath(userId, org, `/invites/${encodeURIComponent(inviteId)}`),
+      `${wsPath(userId, org, `/invites/${encodeURIComponent(inviteId)}`)}&state=open${membersQuery(page)}`,
     ),
   addProject: (userId: string, org: string, name: string, teamId?: string) =>
     sendJson<{ workspace: Workspace }>("POST", wsPath(userId, org, "/projects"), {
@@ -800,13 +822,17 @@ export const api = {
   /** settings-page: which adapters run beside the server. */
   integrations: () => getJson<Integrations>("/api/integrations"),
   /** token-usage: totals by session, user, project and turn bucket (packages/server/src/usageApi.ts). */
-  usage: (q: UsageQuery = {}, page: { sessions?: number; people?: number } = {}) => {
+  usage: (
+    q: UsageQuery = {},
+    page: { sessions?: number; people?: number; providerPeople?: number } = {},
+  ) => {
     const p = new URLSearchParams();
     // `user` on any route says who is asking; the report's per-person filter is `owner`.
     for (const [k, v] of Object.entries(q)) if (v) p.set(k === "user" ? "owner" : k, v);
     // The two long lists are pages; a view that needs more rows than the default asks.
     if (page.sessions) p.set("sessions", String(page.sessions));
     if (page.people) p.set("people", String(page.people));
+    if (page.providerPeople) p.set("providerPeople", String(page.providerPeople));
     const qs = p.toString();
     return getJson<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
   },

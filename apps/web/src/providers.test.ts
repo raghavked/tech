@@ -142,5 +142,12 @@ describe("spend by provider", () => {
       "All of it was Ana on Anthropic.",
     );
     expect(pairReading([])).toBe("Nothing counted yet.");
+    // The rows are each provider's heaviest people: the share is of everything the report
+    // counted, and one row of several pairs is not "only".
+    const rows = personProviderRows(usage);
+    const total = rows.reduce((n, r) => n + r.input + r.output, 0);
+    expect(pairReading(rows.slice(0, 1), { total: total * 2, pairs: 40 })).not.toBe(
+      pairReading(rows.slice(0, 1)),
+    );
   });
 });

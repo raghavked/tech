@@ -216,6 +216,15 @@ tokensToo.'), and nothing of that request is kept. (Before, an unknown key was d
 the answer was 200.) A limit holds `day` and `month` and nothing else. A team or a project
 that is not this workspace's is refused by id.
 
+**The people are a page.** An admin's `GET` answers `people` a page at a time
+(`?q=&limit=&offset=`, 25 unless asked, 200 at most), the heaviest spenders of the month
+first, with `peopleTotal`, `peopleMatched`, `peopleOffset` and `peopleNext`. The people at
+or near a limit of theirs come beside the page whatever page they are on (`watch`, the first
+50, and `watchTotal`), and so do the people with a money limit of their own (`moneyPeople`).
+`people` in a `PUT` still replaces every person's limit; `peopleChanges` sets or lifts the
+limits of the people it names and leaves everybody else's, which is what the Settings card
+sends, since it shows one page. A request that carries both is refused.
+
 **Where it is enforced.** Every model call of a workspace passes one place
 (`WorkspaceModel.complete` in `packages/server/src/models.ts`): a session's turns, a council's
 answers, the desk, a skill draft and the guard screen. Before a call, the person the work is
@@ -510,11 +519,12 @@ Setting it is an admin's act and a row of the trail (`lifetime set`).
 ```
 GET  /api/governance/:org                    what the caller may do here
 GET  /api/governance/:org/audit              a page of the trail
+GET  /api/governance/:org/audit/projects     the projects the reader may filter by, by page and by name
 GET  /api/governance/:org/audit.csv          the whole query as CSV; with limit and offset, a page
 GET  /api/governance/:org/audit.json         the whole query as JSON; with limit and offset, a page
 GET  /api/governance/:org/verify?session=    hash one session's log again
 GET  /api/governance/:org/verify?all=1       the same for every session in the query
-GET  /api/governance/:org/spend              the limits and this period's use
+GET  /api/governance/:org/spend              the limits and this period's use; the people by page
 PUT  /api/governance/:org/spend              set the limits (admin)
 GET  /api/governance/:org/retention          the setting and the next sweep
 PUT  /api/governance/:org/retention          { days } (admin)

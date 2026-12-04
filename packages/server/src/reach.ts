@@ -21,6 +21,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Principal } from "./auth.js";
+import { noSealCounts, type SealCounts, type Sealed, type Sealer } from "./keys.js";
 import {
   type NoticeEmail,
   type NoticeMailer,
@@ -65,7 +66,14 @@ export interface Device {
   /** A native device token; for a browser, its push endpoint. */
   token: string;
   endpoint?: string;
+  /** The browser's push keys, opened. They are held here only; the store has them sealed. */
   keys?: PushKeys;
+  /**
+   * The keys as the store has them (`sealedKeys` in the document). Beside `keys` it is the
+   * seal they were read under or last written with; without `keys`, neither of this server's
+   * secrets opens it and it is written back as it was.
+   */
+  sealedKeys?: Sealed;
   /** What the device called itself: "Chrome on macOS". */
   label: string;
   addedAt: number;
@@ -123,6 +131,77 @@ const REST_MS = 5000;
 const KEEP_MAILED_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_SHOWN_MS = 2 * GIVE_UP_MS;
 
+/** The derived key push keys are sealed with, and what binds a sealed value to its device. */
+const SEAL_INFO = "push.devices.v1";
+const sealAad = (userId: string, deviceId: string): string => `${userId}\n${deviceId}`;
+
+function sealedOf(raw: unknown): Sealed | null {
+  if (!isRecord(raw) || raw.v !== 1) return null;
+  if (typeof raw.iv !== "string" || typeof raw.tag !== "string" || typeof raw.data !== "string")
+    return null;
+  return {
+    v: 1,
+    iv: raw.iv,
+    tag: raw.tag,
+    data: raw.data,
+    ...(typeof raw.kid === "string" ? { kid: raw.kid } : {}),
+  };
+}
+
+function plainKeysOf(raw: unknown): PushKeys | null {
+  return isRecord(raw) && typeof raw.p256dh === "string" && typeof raw.auth === "string"
+    ? { p256dh: raw.p256dh, auth: raw.auth }
+    : null;
+}
+
+/** How a device's push keys stand in the store: sealed under which secret, or not sealed. */
+type KeysUnder = "current" | "previous" | "plain" | "unreadable" | "none";
+
+function readKeys(
+  sealer: Sealer | null,
+  userId: string,
+  d: Record<string, unknown>,
+): { keys?: PushKeys; sealedKeys?: Sealed; under: KeysUnder } {
+  const sealed = sealedOf(d.sealedKeys);
+  if (sealed) {
+    const opened = sealer?.open(SEAL_INFO, sealAad(userId, String(d.id)), sealed) ?? null;
+    let keys: PushKeys | null = null;
+    try {
+      keys = opened ? plainKeysOf(JSON.parse(opened.value)) : null;
+    } catch {
+      keys = null;
+    }
+    if (opened && keys) return { keys, sealedKeys: sealed, under: opened.under };
+    return { sealedKeys: sealed, under: "unreadable" };
+  }
+  // A row stored before keys were sealed: read as it is, sealed when it is next written.
+  const plain = plainKeysOf(d.keys);
+  return plain ? { keys: plain, under: "plain" } : { under: "none" };
+}
+
+/**
+ * What `henosis keys rotate --dry-run` counts of the devices, from the store alone: push keys
+ * by the secret they open under. A row that is not sealed yet counts with the previous ones,
+ * because the same run seals it.
+ */
+export function countDeviceSeals(store: LiveStore, sealer: Sealer): SealCounts {
+  const out = noSealCounts();
+  if (!sealer.configured) return out;
+  for (const name of store.listDocs()) {
+    if (!name.startsWith(DEVICES_DOC_PREFIX)) continue;
+    const raw = store.readDoc(name);
+    if (!isRecord(raw) || typeof raw.userId !== "string" || !Array.isArray(raw.devices)) continue;
+    for (const d of raw.devices) {
+      if (!isRecord(d) || typeof d.id !== "string") continue;
+      const { under } = readKeys(sealer, raw.userId, d);
+      if (under === "current") out.current += 1;
+      else if (under === "previous" || under === "plain") out.previous += 1;
+      else if (under === "unreadable") out.unreadable += 1;
+    }
+  }
+  return out;
+}
+
 export function devicesDocOf(userId: string): string {
   return `${DEVICES_DOC_PREFIX}${createHash("sha256").update(userId).digest("hex").slice(0, 40)}`;
 }
@@ -150,6 +229,16 @@ export interface ReachOptions {
   appUrl?: string | null | undefined;
   /** What the stop link is signed with (the keys secret, or the push private key). */
   secret?: string | null | undefined;
+  /**
+   * The secret before the current one (`HENOSIS_KEYS_SECRET_PREVIOUS`): a stop link in a mail
+   * that was sent before the secret changed is still honoured while this is given.
+   */
+  previousSecret?: string | null | undefined;
+  /**
+   * Seals a browser's push keys before they are stored (keys.ts). Without one, or with one
+   * that has no secret, the keys are stored as the browser gave them.
+   */
+  sealer?: Sealer | null | undefined;
   /**
    * The proven address of a person where the server itself knows (built-in accounts). When
    * absent, the address is the one a verified sign-in last carried (`seen`).
@@ -267,8 +356,12 @@ export class Reach {
   private readonly log: (line: string) => void;
   private readonly fetch: typeof fetch;
   private readonly hosts: readonly string[];
+  private readonly sealer: Sealer | null;
+  /** How each device's keys stood when they were read or last written. */
+  private readonly under = new WeakMap<Device, KeysUnder>();
 
   constructor(private readonly opts: ReachOptions) {
+    this.sealer = opts.sealer?.configured ? opts.sealer : null;
     this.store = opts.store;
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? (() => {});
@@ -323,15 +416,13 @@ export class Reach {
         platform !== "desktop"
       )
         continue;
-      const keys = isRecord(d.keys) ? d.keys : null;
-      devices.push({
+      const { under, ...keys } = readKeys(this.sealer, raw.userId, d);
+      const device: Device = {
         id: d.id,
         platform,
         token: d.token,
         ...(typeof d.endpoint === "string" ? { endpoint: d.endpoint } : {}),
-        ...(keys && typeof keys.p256dh === "string" && typeof keys.auth === "string"
-          ? { keys: { p256dh: keys.p256dh, auth: keys.auth } }
-          : {}),
+        ...keys,
         label: cleanLabel(d.label, platform),
         addedAt: typeof d.addedAt === "number" ? d.addedAt : 0,
         lastReachedAt: typeof d.lastReachedAt === "number" ? d.lastReachedAt : null,
@@ -339,7 +430,9 @@ export class Reach {
         muted: cleanMuted(d.muted),
         pausedUntil: cleanPause(d.pausedUntil),
         shown: isRecord(d.shown) ? (d.shown as Record<string, number>) : {},
-      });
+      };
+      this.under.set(device, under);
+      devices.push(device);
     }
     const quiet = parseQuiet(raw.quiet, NO_QUIET);
     return {
@@ -453,7 +546,7 @@ export class Reach {
           for (const [tag, at] of Object.entries(d.shown))
             if (now - at > KEEP_SHOWN_MS) delete d.shown[tag];
         try {
-          this.store.writeDoc(devicesDocOf(userId), p);
+          this.store.writeDoc(devicesDocOf(userId), this.stored(p));
         } catch (err) {
           this.log(`reach: the devices of ${userId} were not kept: ${messageOf(err)}`);
         }
@@ -472,6 +565,56 @@ export class Reach {
       this.release = null;
       release?.();
     }
+  }
+
+  /**
+   * A person's document as the store keeps it: each browser's push keys sealed under the
+   * current secret. A seal that is already current is written again as it is; one the
+   * previous secret made, and keys that were stored before sealing, are sealed afresh here,
+   * so any write of the document brings it up to date. A seal neither secret opens is
+   * written back untouched: with the right secret it opens again.
+   */
+  private stored(p: Person): Record<string, unknown> {
+    const sealer = this.sealer;
+    const devices = p.devices.map((d) => {
+      const { keys, sealedKeys, ...rest } = d;
+      if (!keys) return sealedKeys ? { ...rest, sealedKeys } : rest;
+      if (!sealer) return { ...rest, keys };
+      if (!sealedKeys || this.under.get(d) !== "current") {
+        d.sealedKeys = sealer.seal(SEAL_INFO, sealAad(p.userId, d.id), JSON.stringify(keys));
+        this.under.set(d, "current");
+      }
+      return { ...rest, sealedKeys: d.sealedKeys };
+    });
+    return { ...p, devices };
+  }
+
+  /**
+   * `henosis keys rotate` (sealing.ts): push keys the previous secret sealed, and keys stored
+   * before they were sealed at all, are sealed under the current secret and written. The
+   * count is of devices; a dry run writes nothing.
+   */
+  rotate(dry: boolean): SealCounts & { rotated: number } {
+    const out = { ...noSealCounts(), rotated: 0 };
+    if (!this.sealer) return out;
+    for (const p of this.people.values()) {
+      let stale = false;
+      for (const d of p.devices) {
+        const under = this.under.get(d) ?? (d.keys ? "plain" : "none");
+        if (under === "current") out.current += 1;
+        else if (under === "unreadable") out.unreadable += 1;
+        else if (under === "previous" || under === "plain") {
+          out.previous += 1;
+          stale = true;
+        }
+      }
+      if (stale && !dry) this.unsaved.add(p.userId);
+    }
+    if (!dry && out.previous > 0) {
+      this.flush();
+      out.rotated = out.previous;
+    }
+    return out;
   }
 
   /** Stop the timers and write what is held; nothing is sent after. */
@@ -586,6 +729,8 @@ export class Reach {
       const earlier = p.devices.find((d) => d.platform === "web" && d.endpoint === endpoint);
       device = earlier ?? this.newDevice("web", endpoint, { endpoint });
       device.keys = keys;
+      delete device.sealedKeys;
+      this.under.set(device, "plain");
       delete device.refused;
       if (!earlier) p.devices.push(device);
     } else {
@@ -625,6 +770,17 @@ export class Reach {
     this.unsaved.add(userId);
     this.flush();
     return true;
+  }
+
+  /** "Sign out everywhere": every device of the person leaves the list. */
+  removeDevices(userId: string): number {
+    const p = this.people.get(userId);
+    if (!p || p.devices.length === 0) return 0;
+    const n = p.devices.length;
+    for (const d of [...p.devices]) this.forget(p, d);
+    this.unsaved.add(userId);
+    this.flush();
+    return n;
   }
 
   /** What a device's own Settings page says it wants: the kinds it mutes, and its pause. */
@@ -678,7 +834,10 @@ export class Reach {
    * again (`resume`). Null when this server did not sign the token.
    */
   stopMail(token: string, resume: boolean): "stopped" | "resumed" | null {
-    const userId = this.opts.secret ? readStopToken(this.opts.secret, token) : null;
+    // A mail sent before the secret changed carries a link the previous secret signed.
+    const userId =
+      (this.opts.secret ? readStopToken(this.opts.secret, token) : null) ??
+      (this.opts.previousSecret ? readStopToken(this.opts.previousSecret, token) : null);
     if (!userId) return null;
     this.setMail(this.person(userId), resume);
     this.unsaved.add(userId);

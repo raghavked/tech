@@ -456,6 +456,8 @@ Postgres alike:
 | `invites.<workspace>` | its invitations (the hash of each token, never the token) and who was taken out of it and when |
 | `people-other.<00-ff>` | people who are in no workspace yet, and any membership that names a workspace, team or project the server does not know, so nothing a row held is dropped |
 | `orgs` | `{"split":1,"orgs":[]}`: the mark that the store is in this shape, and the group mapping (`sso`) when there is one |
+| `agents.<workspace>` | its shared team agents |
+| `agents` | `{"split":1,"agents":[...]}`: the mark, and the rows that are no workspace's (a person's own agent where the server has no row for the person) |
 
 A workspace id the server made is used in the document's name as it is. An id somebody wrote
 by hand that a document name cannot hold is named `_` and sixteen hex digits of its hash;
@@ -475,9 +477,20 @@ to go back, do not start an older build on a moved store.
 writes these documents: `orgs.json` and `users.json` stay whole and pretty, and an operator
 who edits them by hand is read as before.
 
-What this does not lift: a second process still asks for the version of every document
-before a write to find the ones that changed (one query), and the shared team agents
-(`agents`) are one document for the server.
+The shared team agents move the same way and at the same moment: each workspace's document
+is written first and the mark on `agents` last, a move stopped half way starts again from
+`agents`, and one organisation keeps `agents.json` whole. A store that never had an `agents`
+document is marked when the first shared agent is saved.
+
+**Finding what changed.** On Postgres every write of a document takes the next number of
+one counter (the row of `docs_head`) in the write's own transaction, and the document keeps
+it (`docs.seq`). A second process asks for the documents with a number above the last one
+it saw, so a look reads as many rows as changed, not one per document. The counter's row is
+locked for the length of the write, so numbers are taken in the order writes are stored and
+a look cannot pass over one that is still on its way. Every few minutes a look still asks
+for every version, which is what finds a write made by a build from before the numbers. An
+idle server looks every five seconds, so a key rotation or an admin grant an operator's
+command left is taken in without waiting for somebody's request.
 
 ## Metrics and request ids
 

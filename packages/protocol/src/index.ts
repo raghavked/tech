@@ -253,8 +253,12 @@ export interface UsageProviderRow {
   calls: number;
   /** The same spend by the model id called, largest first. */
   models: { model: string; usage: Usage; calls: number }[];
-  /** The same spend by the person it is attributed to (a session's owner, a model's owner), largest first. */
+  /**
+   * The same spend by the person it is attributed to (a session's owner, a model's owner),
+   * largest first. A page: `usersTotal` says how many people there are (absent on older servers).
+   */
   users: { userId: string; name: string; usage: Usage }[];
+  usersTotal?: number;
 }
 
 export interface UsageProjectRow {

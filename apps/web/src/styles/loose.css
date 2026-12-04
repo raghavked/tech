@@ -1,0 +1,54 @@
+/*
+ * Loose ends in Settings and the convene sheet: a person's row in the spend limits, the
+ * column names over a phone's two limit fields, and the field that finds a member model.
+ */
+
+/* A person's row: the avatar stays beside the name, and a long name wraps in its own box. */
+.gov-who .name.row {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.gov-who .name.row > .avatar {
+  flex: none;
+}
+.gov-who .gov-name {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The people's fields sit under "Per day" and "Per month" at the top of the card. On a phone
+ * the fields are two to a row and the top of the card is off screen, so the people's own
+ * grid says the names again there.
+ */
+.gov-grid > .gov-colhead.again {
+  display: none;
+}
+@media (max-width: 640px) {
+  .gov-grid > .gov-colhead.again {
+    display: block;
+  }
+}
+
+/* The convene sheet's field that finds a member model, in a workspace with many. */
+.convene .list-filter {
+  margin: 0 0 4px;
+}
+
+/*
+ * Directory sync, Groups: a group's name is how an admin tells two groups apart, so a long
+ * one wraps onto a second line instead of being cut with nothing to say so.
+ */
+.dir-group > .ellipsis {
+  flex: 1 1 200px;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+}
+.dir-group > .ellipsis .t {
+  overflow-wrap: anywhere;
+}

@@ -103,8 +103,12 @@ export interface ConveneInput {
  * into its room) and says what the server refused instead of closing over it; while the socket
  * is away it keeps what was typed and waits.
  */
+/** Member models the convene sheet lists at once in a workspace with more than a page of them. */
+const MODEL_MATCHES = 12;
+
 export function ConveneSheet({
   group,
+  orgId,
   meId,
   directory,
   connected,
@@ -114,6 +118,7 @@ export function ConveneSheet({
   onConvene,
 }: {
   group: Group;
+  orgId: string;
   meId: string;
   directory: ChatDirectoryListing | null;
   /** The chat socket is open: a council is only convened while it is. */
@@ -124,10 +129,33 @@ export function ConveneSheet({
   onClose: () => void;
   onConvene: (input: ConveneInput) => void;
 }) {
-  const models = useMemo(() => memberModels(directory), [directory]);
-  const mine = models.find((m) => m.ownerId === meId);
+  // The page of member models the chat already holds. In a workspace with more models than a
+  // page, the sheet finds them by name on the server, a few at a time (`big`).
+  const held = useMemo(() => memberModels(directory), [directory]);
+  const inAll = directory?.modelsInAll ?? directory?.modelsTotal ?? held.length;
+  const big = inAll > held.length;
+  const [q, setQ] = useState("");
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(q.trim()), 250);
+    return () => clearTimeout(t);
+  }, [q]);
+  const found = useFetch(
+    big ? () => api.chatDirectory(orgId, { q: asked, limit: MODEL_MATCHES }) : null,
+    `convene:${orgId}:${asked}`,
+  );
+  // The answer that goes with what is typed now; an older one is not shown under newer words.
+  const fresh = big && found.data && asked === q.trim() ? found.data : null;
+  // The server names the convener's own model and the chair it proposes whatever page they
+  // are on; an older server's page is searched for them, as before.
+  const mine = directory?.convene?.mine ?? held.find((m) => m.ownerId === meId);
   // The chair the sheet proposes: the convener's manager's agent, else the convener's own.
-  const proposed = useMemo(() => defaultChair(directory, meId), [directory, meId]);
+  const proposed = useMemo(
+    () => directory?.convene?.chair ?? defaultChair(directory, meId),
+    [directory, meId],
+  );
+  // The models picked stay in hand, whatever the list shows next.
+  const [kept, setKept] = useState<Map<string, ModelRow>>(() => new Map());
   const [task, setTask] = useState("");
   const [picked, setPicked] = useState<Set<string>>(() => new Set(mine ? [mine.profileId] : []));
   const [chair, setChair] = useState<string>(proposed?.profileId ?? "");
@@ -152,6 +180,24 @@ export function ConveneSheet({
     if (mine) setPicked((prev) => (prev.size ? prev : new Set([mine.profileId])));
     if (proposed) setChair((prev) => prev || proposed.profileId);
   }, [mine?.profileId, proposed?.profileId]);
+  // Every model the sheet can name: the ones picked, the convener's own, the proposed chair,
+  // and the page on screen. A small workspace's page is all of them, as it always was.
+  const listed = big ? (fresh?.models ?? held).slice(0, MODEL_MATCHES) : held;
+  const models = useMemo(() => {
+    const byId = new Map<string, ModelRow>();
+    for (const m of [...kept.values(), ...(mine ? [mine] : []), ...listed])
+      byId.set(m.profileId, m);
+    if (proposed && !byId.has(proposed.profileId)) byId.set(proposed.profileId, proposed);
+    return [...byId.values()];
+  }, [kept, mine, proposed, listed]);
+  // What the list shows: in a large workspace the picked first, then the matches.
+  const shown = big
+    ? [
+        ...models.filter((m) => picked.has(m.profileId)),
+        ...listed.filter((m) => !picked.has(m.profileId)),
+      ]
+    : models;
+  const moreModels = big ? Math.max(0, (fresh?.modelsTotal ?? inAll) - listed.length) : 0;
   // What the server refuses while the convene is out comes back here, with the sheet as it was.
   const errorsSeen = useRef(errors);
   useEffect(() => {
@@ -165,14 +211,20 @@ export function ConveneSheet({
   useEffect(() => {
     if (reconnecting) setSending(false);
   }, [reconnecting]);
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    const row = models.find((m) => m.profileId === id);
+    if (row) setKept((prev) => new Map(prev).set(id, row));
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  const nameOf = (id: string) => directory?.people.find((p) => p.id === id)?.name ?? id;
+  };
+  const nameOf = (id: string) =>
+    directory?.people.find((p) => p.id === id)?.name ??
+    fresh?.people.find((p) => p.id === id)?.name ??
+    id;
   const chosen = models.filter((m) => picked.has(m.profileId));
   // Any model may chair, picked or not: a chair outside the members only writes the plan.
   const chairRow = models.find((m) => m.profileId === chair) ?? proposed ?? chosen[0];
@@ -290,11 +342,24 @@ export function ConveneSheet({
             <fieldset className="field" aria-label={copy.council.members}>
               <span className="lbl">
                 {copy.council.members}
-                <span className="hint">{copy.chat.picked(chosen.length, models.length)}</span>
+                <span className="hint">{copy.chat.picked(chosen.length, inAll)}</span>
               </span>
               <span className="help">{copy.council.membersHint}</span>
+              {big && (
+                <label className="list-filter">
+                  <Icon d={ICONS.search} size={14} />
+                  <input
+                    type="search"
+                    aria-label={copy.loose.modelFind}
+                    placeholder={copy.loose.modelFind}
+                    autoComplete="off"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                  />
+                </label>
+              )}
               <div className="picks">
-                {models.map((m) => {
+                {shown.map((m) => {
                   const on = picked.has(m.profileId);
                   return (
                     <label className={`pick model${on ? " on" : ""}`} key={m.profileId}>
@@ -315,6 +380,16 @@ export function ConveneSheet({
                     </label>
                   );
                 })}
+                {moreModels > 0 && (
+                  <span className="help" aria-live="polite">
+                    {copy.scale.lists.moreMatches(moreModels)}
+                  </span>
+                )}
+                {big && fresh && fresh.models?.length === 0 && (
+                  <span className="help" aria-live="polite">
+                    {copy.loose.modelNone}
+                  </span>
+                )}
                 {directory && models.length === 0 && (
                   <span className="help">{copy.council.noModels}</span>
                 )}

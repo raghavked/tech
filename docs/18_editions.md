@@ -14,7 +14,7 @@ verify` proves it in both.
 |---|---|---|---|
 | Who | A founding team, a lab, one squad | A company with several teams and projects | A company with many orgs, compliance and a platform team |
 | Server | One `henosis serve` process, a folder as the store | One process per org, `henosis serve --store postgres` with the same logs in a database (`docs/04_technical_architecture.md`, "Storage"); `henosis migrate` moves a folder in and proves the copy by head hash. Or a workspace on the hosted service, where each company sees only its own (built; `20_hosting.md`, "Workspaces and keys") | Sharded session actors, a database and an object store, a control plane |
-| Identity | `users.json`, dev tokens | OIDC single sign-on, roles from the directory (`07_security_and_compliance.md`, "Identity") | SSO (OIDC or SAML), SCIM provisioning, device trust, per-event signatures |
+| Identity | `users.json`, dev tokens | OIDC single sign-on, roles from the directory, and directory sync over SCIM 2.0 (built; `07_security_and_compliance.md`, "Identity") | SSO over SAML as well as OIDC, device trust, per-event signatures |
 | Policy | Per project, set by its lead | Per project (built); per team with project overrides (owed) | Org policy packs with team and project overrides; approval rules as code |
 | Models | The scripted model; one key, the operator's own or one the org admin connects in Settings | A key per workspace, the company's own, sealed on the server (built); soft budgets per project and session (built); a key per team (owed) | A credential broker, per-participant grants, model routing and spend limits |
 | Memory | One org store, the curator on a timer | One store per org, scoped to teams and projects | Tiered storage, retention rules, legal hold |
@@ -40,8 +40,9 @@ thousands of observers.
 Team maps the same shape onto an OIDC provider: the directory's groups become teams, the
 token's subject becomes the user id, roles stay in Henosis (`packages/server/src/auth.ts`,
 `HENOSIS_OIDC_ISSUER`; the modes, claims and the `sso` mapping in `orgs.json` are in
-`07_security_and_compliance.md`, "Identity"). Enterprise adds SCIM so joining
-the company joins the circle on day one, device trust for the desktop, and per-participant
+`07_security_and_compliance.md`, "Identity"). Directory sync over SCIM 2.0 is built too: a
+person the company's directory adds is in the workspace from their first sign-in, and one it
+deactivates is out at once. Enterprise adds device trust for the desktop and per-participant
 signatures on approvals so a release gate is a cryptographic claim
 (`docs/research/identity-sso-device-trust.md`, `docs/research/approval-cryptography.md`).
 

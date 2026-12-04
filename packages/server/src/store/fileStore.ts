@@ -10,7 +10,8 @@
  *
  * It is a `Store` and a `LiveStore` at once: every method answers synchronously. An append
  * rewrites the file from a copy of the log kept in memory, so a flush never re-reads the disk.
- * Only the logs this process writes are kept that way. A log that is only read (a page of the
+ * Only the logs this process writes are kept that way, and only while their host is open
+ * (`releaseLog`). A log that is only read (a page of the
  * audit trail reads thousands) is handed over and let go, but for the few read last, so a
  * log that is opened and then written is not read from the disk twice.
  */
@@ -79,6 +80,15 @@ export class FileStore implements Store, LiveStore {
       }
     }
     return copyLog(log);
+  }
+
+  /**
+   * The host that wrote a log let go of it: the copy kept for its appends is dropped. Every
+   * append was written to the file as it was made, so the file is whole; a later append
+   * reads it again.
+   */
+  releaseLog(kind: LogKind, id: string): void {
+    this.logs.delete(`${kind}/${id}`);
   }
 
   /** How many logs are held in memory: the ones written here, and the few read last. */

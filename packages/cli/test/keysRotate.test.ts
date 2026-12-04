@@ -115,6 +115,55 @@ describe("henosis keys", () => {
     );
   });
 
+  it("with HENOSIS_KEYS_SECRET_REQUIRED, a database server with no secret says so and ends; a mounted file is enough", async () => {
+    const root = mkdtempSync(join(tmpdir(), "henosis-keys-"));
+    roots.push(root);
+    const port = await freePort();
+    // The database is never reached: the secret is read before the port opens or a store is.
+    const args = [
+      CLI,
+      "serve",
+      "--port",
+      String(port),
+      "--dir",
+      root,
+      "--store",
+      "postgres",
+      "--database-url",
+      "postgres://nobody@127.0.0.1:1/none",
+    ];
+    const none = spawnSync(process.execPath, args, {
+      env: { ...cleanEnv(), HENOSIS_KEYS_SECRET_REQUIRED: "1" },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(none.status).toBe(2);
+    expect(none.stderr).toContain(
+      "henosis: HENOSIS_KEYS_SECRET_REQUIRED is set and there is no sealing secret. Set HENOSIS_KEYS_SECRET, or HENOSIS_KEYS_SECRET_FILE to a file that holds it, or HENOSIS_KEYS_SECRET_COMMAND to a command that prints it.",
+    );
+    // The empty stand-in deploy/compose.yaml mounts when no file was named is not a secret.
+    const empty = join(root, "no-keys-secret");
+    writeFileSync(empty, "");
+    const standIn = spawnSync(process.execPath, args, {
+      env: { ...cleanEnv(), HENOSIS_KEYS_SECRET_REQUIRED: "1", HENOSIS_KEYS_SECRET_FILE: empty },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(standIn.status).toBe(2);
+    expect(standIn.stderr).toMatch(/gave a secret of 0 characters\. It must be at least 16\./);
+    // The file form alone satisfies it: a folder store starts and says where the secret is from.
+    const held = join(root, "keys.secret.mounted");
+    writeFileSync(held, `${NEW}\n`);
+    const ok = await serve(join(root, "store"), {
+      HENOSIS_KEYS_SECRET_REQUIRED: "1",
+      HENOSIS_KEYS_SECRET_FILE: held,
+    });
+    const health = (await (await fetch(`${ok.base}/api/health`)).json()) as {
+      sealing?: { source: string };
+    };
+    expect(health.sealing?.source).toBe("file");
+  });
+
   it("seals a workspace's key again under a new secret beside a running server, with no downtime", async () => {
     const root = mkdtempSync(join(tmpdir(), "henosis-keys-"));
     roots.push(root);

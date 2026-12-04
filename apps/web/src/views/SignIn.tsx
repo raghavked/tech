@@ -18,6 +18,7 @@ import {
 } from "../auth.js";
 import { copy } from "../copy.js";
 import { clearIdentity, type Identity } from "../identity.js";
+import { endPushOnSignOut } from "../push.js";
 import { navigate } from "../router.js";
 import { Loader } from "../ui.js";
 
@@ -59,6 +60,7 @@ export function SsoSignIn({
           type="button"
           className="btn ghost sm"
           onClick={() => {
+            endPushOnSignOut();
             forgetSession();
             clearIdentity();
           }}

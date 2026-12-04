@@ -40,8 +40,10 @@ Goal: three engineering teams using Henosis weekly on real multi-hour agent runs
 - **Harness adapters.** Host a Claude Agent SDK run as a Henosis session (the adapter maps
   its hooks to turn, tool and approval events). Then LangGraph and the OpenAI Agents SDK.
   The kernel does not change; the runner grows a `HarnessRunner`.
-- **Identity.** OIDC login is done (`07_security_and_compliance.md`, "Identity"). Next:
-  per-event signatures, SCIM, a device-flow sign-in for the CLI. Per-participant tool
+- **Identity.** OIDC login is done, and so is directory sync over SCIM 2.0: a company's
+  identity provider adds, changes and deactivates people and groups
+  (`07_security_and_compliance.md`, "Identity"). Next: per-event signatures and a
+  device-flow sign-in for the CLI. Per-participant tool
   credentials through a server-side broker so an action runs with the authority of those
   who approved it.
 - **Sandboxing.** Per-session container for tools; network off by default.

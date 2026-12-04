@@ -41,6 +41,14 @@ export class LogWriter {
     }
   }
 
+  /**
+   * The host is closing and has flushed: the store may drop the copy of the log it kept for
+   * this writer's appends (`LiveStore.releaseLog`). A flush after this still works.
+   */
+  letGo(): void {
+    this.store.releaseLog?.(this.kind, this.id);
+  }
+
   private write(log: AnyLog): "written" | "appended" | "unchanged" {
     const seen = this.seen;
     if (!seen) {

@@ -31,6 +31,7 @@ import type { Identity } from "../identity.js";
 import { navigate, paths } from "../router.js";
 import { SpendRing } from "../SpendRing.js";
 import { Avatar, Icon, Loader, toast } from "../ui.js";
+import { LIST_PAGE, ListFilter, ListPager, useServerList } from "./ListTools.js";
 
 const c = copy.governance;
 
@@ -101,18 +102,43 @@ function draftOf(
 export function SpendCard({ workspace, identity }: { workspace: Workspace; identity: Identity }) {
   const me = identity.userId;
   const org = workspace.id;
-  const loaded = useFetch(() => governanceApi.spend(me, org), `spend:${me}:${org}`);
-  const [saved, setSaved] = useState<SpendView | null>(null);
-  const view = saved ?? loaded.data?.spend ?? null;
+  const [view, setView] = useState<SpendView | null>(null);
+  // The people a page at a time, filtered by name or id on the server (ListTools.tsx). Each
+  // answer carries the limits and the workspace's use too, so the card is one request.
+  const pageOf = (v: SpendView) => ({
+    rows: v.people,
+    matched: v.peopleMatched ?? v.people.length,
+    total: v.peopleTotal ?? v.people.length,
+  });
+  const loaded = useServerList(
+    (q, offset, limit) =>
+      governanceApi.spend(me, org, { q, offset, limit }).then((res) => {
+        setView(res.spend);
+        return pageOf(res.spend);
+      }),
+    `spend:${me}:${org}`,
+  );
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** What the server said of each field: a field that differs from it was typed in. */
+  const base = useRef<Draft>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bad, setBad] = useState<string | null>(null);
   const errorId = useId();
   const card = useRef<HTMLDivElement>(null);
-  // The fields follow what the server holds until the person types.
+  // The fields follow what the server holds until the person types. Another page of people
+  // brings its own fields and leaves what was typed on the pages before it.
   useEffect(() => {
-    if (view?.canManage) setDraft(draftOf(view.policy, view.people, view.providers));
+    if (!view?.canManage) return;
+    const fresh = draftOf(view.policy, view.people, view.providers);
+    const was = base.current;
+    setDraft((d) => {
+      const next: Draft = { ...(d ?? {}) };
+      for (const [k, v] of Object.entries(fresh))
+        if (next[k] === undefined || next[k] === was[k]) next[k] = v;
+      return next;
+    });
+    base.current = { ...was, ...fresh };
   }, [view]);
 
   const head = (
@@ -211,11 +237,17 @@ export function SpendCard({ workspace, identity }: { workspace: Workspace; ident
     const workspaceCap = cap("workspace");
     const personCap = workspaceCap && cap("person");
     if (!workspaceCap || !personCap) return;
-    const people: Record<string, Cap> = {};
-    for (const p of view.people) {
-      const own = cap(`people:${p.id}`);
+    // Only the people whose fields were typed in are sent, on this page or one before it:
+    // everybody else's limit stays as it is.
+    const peopleChanges: Record<string, Cap> = {};
+    const typed = new Set<string>();
+    for (const k of Object.keys(d))
+      if (k.startsWith("people:") && d[k] !== base.current[k])
+        typed.add(k.slice("people:".length, k.lastIndexOf("|")));
+    for (const id of typed) {
+      const own = cap(`people:${id}`);
       if (!own) return;
-      if (own.day !== null || own.month !== null) people[p.id] = own;
+      peopleChanges[id] = own;
     }
     const providers: Record<string, Cap> = {};
     for (const p of view.providers) {
@@ -226,9 +258,18 @@ export function SpendCard({ workspace, identity }: { workspace: Workspace; ident
     setBusy(true);
     setError(null);
     governanceApi
-      .setSpend(me, org, { workspace: workspaceCap, person: personCap, people, providers })
+      .setSpend(
+        me,
+        org,
+        { workspace: workspaceCap, person: personCap, peopleChanges, providers },
+        { q: loaded.asked, offset: loaded.offset, limit: LIST_PAGE },
+      )
       .then((res) => {
-        setSaved(res.spend);
+        // What was typed is what the server now holds: the fields start again from its answer.
+        base.current = {};
+        setDraft(null);
+        setView(res.spend);
+        loaded.show(pageOf(res.spend));
         toast(c.saved);
       })
       .catch((err: unknown) => setError(messageOf(err)))
@@ -268,11 +309,19 @@ export function SpendCard({ workspace, identity }: { workspace: Workspace; ident
         </div>
 
         <h4>{c.people}</h4>
-        {view.people.length === 0 ? (
+        <ListFilter list={loaded} what={copy.loose.spendPeople} />
+        {loaded.total === 0 && !loaded.loading ? (
           <p className="small muted">{c.peopleEmpty}</p>
         ) : (
           <div className="gov-grid">
-            {view.people.map((p) => (
+            {/* On a phone the column names at the top of the card are far away: said again here. */}
+            <span className="gov-colhead again" aria-hidden="true">
+              {c.perDay}
+            </span>
+            <span className="gov-colhead again" aria-hidden="true">
+              {c.perMonth}
+            </span>
+            {loaded.rows.map((p) => (
               <PersonRow
                 key={p.id}
                 p={p}
@@ -282,6 +331,7 @@ export function SpendCard({ workspace, identity }: { workspace: Workspace; ident
             ))}
           </div>
         )}
+        <ListPager list={loaded} what={copy.loose.spendPeople} />
 
         {view.providers.length > 0 && (
           <>
@@ -340,8 +390,10 @@ function PersonRow({
       <span className="gov-who">
         <span className="name row">
           <Avatar id={p.id} name={p.name} />
-          {p.name}
-          <span className="small muted">{p.own ? c.ownLimit : c.usesDefault}</span>
+          <span className="gov-name">
+            {p.name}
+            <span className="small muted">{p.own ? c.ownLimit : c.usesDefault}</span>
+          </span>
         </span>
         <span className="gov-use">
           <CapMeter use={p.day} period="day" what={p.name} />
@@ -548,7 +600,8 @@ export function DataCard({ workspace, identity }: { workspace: Workspace; identi
 /** The team page: who is near or over a spend limit. Nothing for a person who is not an admin. */
 export function SpendWatch({ orgId, userId }: { orgId: string | null; userId: string }) {
   const loaded = useFetch(
-    orgId ? () => governanceApi.spend(userId, orgId) : null,
+    // The people at or near a limit come named beside the page; one row of the page is enough.
+    orgId ? () => governanceApi.spend(userId, orgId, { limit: 1 }) : null,
     `spend-watch:${userId}:${orgId ?? ""}`,
   );
   const view = loaded.data?.spend;
@@ -556,6 +609,9 @@ export function SpendWatch({ orgId, userId }: { orgId: string | null; userId: st
   const rows = nearOrOver(view);
   const capped =
     view.people.some((p) => p.day.limit !== null || p.month.limit !== null) ||
+    view.policy.person.day !== null ||
+    view.policy.person.month !== null ||
+    Object.keys(view.policy.people).length > 0 ||
     view.workspace.day.limit !== null ||
     view.workspace.month.limit !== null;
   if (!capped) return null;

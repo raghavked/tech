@@ -14,6 +14,8 @@
  *   POST   /api/workspaces/:org/invites { role?, email? }   an invitation link; the token is
  *                                                answered once (admin)
  *   DELETE /api/workspaces/:org/invites/:id      withdraw it (admin)
+ *   GET    /api/workspaces/:org/invites?q=&state=&limit=&offset=   a page of the invitations
+ *                                                (admin); `state=open` keeps the open ones
  *   POST   /api/workspaces/:org/teams    { name }            add a team (admin)
  *   POST   /api/workspaces/:org/projects { name, teamId? }   add a project (admin)
  *   GET    /api/workspaces/:org/model            what the workspace runs on; never the key
@@ -47,6 +49,11 @@ export const MEMBERS_PAGE = 50;
 export const MEMBERS_PAGE_MAX = 200;
 
 /** A whole number from the query, at least 0 and at most `max`; `fallback` when absent or not one. */
+/** Open invitations a members answer carries, rows on one page of the invitations, and the most one request may ask for. */
+export const INVITES_IN_MEMBERS = 10;
+export const INVITES_PAGE = 50;
+export const INVITES_PAGE_MAX = 200;
+
 export function intParam(url: URL, key: string, fallback: number, max: number): number {
   const raw = url.searchParams.get(key);
   const n = raw === null || raw.trim() === "" ? Number.NaN : Number(raw);
@@ -349,12 +356,18 @@ export function handleWorkspaceApi(
           admins: all.filter((p) => p.role === "admin").length,
           offset,
           next: offset + limit < matched.length ? offset + limit : null,
-          // The invitations still open: the ones an admin can act on. A used or withdrawn
-          // one is in the audit trail, not in every answer about the members.
-          invites: isAdmin() ? ctx.orgs.invitesOf(orgId).filter((i) => i.state === "open") : [],
+          // The invitations still open: the ones an admin can act on, the newest few and
+          // how many there are. The rest are read by page (GET .../invites). A used or
+          // withdrawn one is in the audit trail, not in every answer about the members.
+          ...openInvites(),
           canManage: isAdmin(),
         });
       };
+      function openInvites(): { invites: unknown[]; invitesOpen: number } {
+        if (!isAdmin()) return { invites: [], invitesOpen: 0 };
+        const open = ctx.orgs.invitesOf(orgId).filter((i) => i.state === "open");
+        return { invites: open.slice(0, INVITES_IN_MEMBERS), invitesOpen: open.length };
+      }
       if (!item) return method === "GET" ? answer() : json(405, { error: "GET" });
       if (method === "PUT") {
         needAdmin("change a role");
@@ -397,6 +410,31 @@ export function handleWorkspaceApi(
 
     if (part === "invites") {
       needAdmin("invite people");
+      // A page of the invitations, newest first. `q` is looked for in the address, the role
+      // and the id; `state=open` keeps the ones an admin can still withdraw. The filter and
+      // the place ride on a withdrawal too, so its answer is the page the admin is on.
+      const page = () => {
+        const all = ctx.orgs.invitesOf(orgId);
+        const state = url.searchParams.get("state");
+        const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+        const inState = state === "open" ? all.filter((i) => i.state === "open") : all;
+        const matched = q
+          ? inState.filter((i) =>
+              [i.email ?? "", i.role, i.id].some((f) => f.toLowerCase().includes(q)),
+            )
+          : inState;
+        const limit = Math.max(1, intParam(url, "limit", INVITES_PAGE, INVITES_PAGE_MAX));
+        let offset = intParam(url, "offset", 0, Number.MAX_SAFE_INTEGER);
+        if (offset > 0 && offset >= matched.length)
+          offset = Math.max(0, Math.floor((matched.length - 1) / limit) * limit);
+        return {
+          invites: matched.slice(offset, offset + limit),
+          total: inState.length,
+          matched: matched.length,
+          offset,
+          next: offset + limit < matched.length ? offset + limit : null,
+        };
+      };
       if (method === "POST" && !item) {
         const body = await bodyThenFresh("invite people");
         const role = body.role === "admin" ? "admin" : "member";
@@ -414,9 +452,9 @@ export function handleWorkspaceApi(
         if (!ctx.orgs.revokeInvite(orgId, item))
           throw new WorkspaceError("not_found", "That invitation does not exist.");
         ctx.audit?.(orgId, userId, "invitation withdrawn", "An invitation was withdrawn");
-        return json(200, { invites: ctx.orgs.invitesOf(orgId) });
+        return json(200, page());
       }
-      if (method === "GET" && !item) return json(200, { invites: ctx.orgs.invitesOf(orgId) });
+      if (method === "GET" && !item) return json(200, page());
       return json(405, { error: "POST, or DELETE with an id" });
     }
 

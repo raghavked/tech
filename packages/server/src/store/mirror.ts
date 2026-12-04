@@ -24,6 +24,8 @@
  * - No document write is lost to a refresh. Each document carries the version the database
  *   gave its last write. `refreshDocs()` asks for versions only, reads the documents whose
  *   version moved, and never replaces a document that has a write of this process waiting.
+ *   Where the store numbers its document writes (Postgres), a look asks only about the
+ *   documents written since the look before it, and about all of them every few minutes.
  */
 import type { BranchMeta, ChainEvent } from "@henosis/kernel";
 import type { StoreLease } from "./lease.js";
@@ -72,6 +74,11 @@ interface Queued {
 const MAX_BATCH = 200;
 /** File versions read per round when the mirror loads. */
 const BLOB_PAGE = 100;
+/**
+ * How often a look asks for every document's version, where the looks in between ask only for
+ * the documents written since the last one (`refreshDocs`).
+ */
+export const ALL_VERSIONS_EVERY_MS = 5 * 60_000;
 /** How often a write the database answered with an error is sent before it is reported. */
 const TRIES = 3;
 const MAX_RETRY_MS = 5000;
@@ -86,6 +93,13 @@ export class MirrorStore implements LiveStore {
   private readonly docs = new Map<string, unknown>();
   /** The version the database gave each document when this process last read or wrote it. */
   private readonly docVersion = new Map<string, number>();
+  /**
+   * Where the inner store's count of document writes stood when it was last looked at
+   * (`docsSince`); null until it is known, and on a store that does not count.
+   */
+  private docSeq: number | null = null;
+  /** When every document's version was last asked for, on this process's clock. */
+  private allLookedAt = 0;
   /** How many times each document was written here (for a store that keeps no versions). */
   private readonly docWrites = new Map<string, number>();
   /** Writes of each document that are not in the database yet. */
@@ -147,6 +161,12 @@ export class MirrorStore implements LiveStore {
       }
     }
     if (inner.readDocs) {
+      // The count is read before the documents: a write that lands between the two reads is
+      // asked for again at the first look, never missed.
+      if (inner.docsHead && inner.docsSince) {
+        m.docSeq = await inner.docsHead();
+        m.allLookedAt = Date.now();
+      }
       for (const d of await inner.readDocs()) {
         m.docs.set(d.name, d.json);
         m.docVersion.set(d.name, d.version);
@@ -268,7 +288,23 @@ export class MirrorStore implements LiveStore {
     const inner = this.inner;
     try {
       if (inner.docVersions && inner.readDocVersioned) {
-        for (const [name, version] of await inner.docVersions()) {
+        // Where the store numbers its document writes, only the documents written since the
+        // last look are asked about. Every version is still asked for once in a while: a
+        // server built before the numbers writes documents without one.
+        let versions: Iterable<[string, number]>;
+        const counted = inner.docsHead && inner.docsSince;
+        const now = Date.now();
+        if (counted && this.docSeq !== null && now - this.allLookedAt < ALL_VERSIONS_EVERY_MS) {
+          const since = await inner.docsSince?.(this.docSeq);
+          versions = (since?.rows ?? []).map((r): [string, number] => [r.name, r.version]);
+          this.docSeq = Math.max(this.docSeq, since?.head ?? this.docSeq);
+        } else {
+          const head = counted ? await inner.docsHead?.() : undefined;
+          versions = await inner.docVersions();
+          if (head !== undefined) this.docSeq = head;
+          this.allLookedAt = now;
+        }
+        for (const [name, version] of versions) {
           if (this.docPending.get(name)) continue;
           if (this.docs.has(name) && version <= (this.docVersion.get(name) ?? -1)) continue;
           const row = await inner.readDocVersioned(name);

@@ -16,6 +16,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { signOutAccount } from "./accounts.js";
 import { type AuthInfo, decodeJwt, loadAuthInfo } from "./auth.js";
 import { clearIdentity, getIdentity, type Identity, saveIdentity } from "./identity.js";
+import { endPushOnSignOut } from "./push.js";
 
 /**
  * The identity a Supabase access token names: the user id is `sub`, the name comes from
@@ -138,6 +139,7 @@ export async function verifyCode(info: AuthInfo, email: string, code: string): P
 
 /** End the session here and forget the identity. */
 export async function signOut(info: AuthInfo): Promise<void> {
+  endPushOnSignOut();
   try {
     const c = await supabaseClient(info);
     await c.auth.signOut({ scope: "local" });
@@ -158,6 +160,7 @@ export function signOutAnywhere(): void {
     return;
   }
   if (getIdentity()?.provider !== "supabase") {
+    endPushOnSignOut();
     clearIdentity();
     return;
   }

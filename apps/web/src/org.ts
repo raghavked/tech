@@ -136,8 +136,9 @@ export const orgApi = {
       ws(userId, org, `/orphans/${enc(sessionId)}/take`),
       {},
     ),
+  // The cards that read this draw teams and projects: one row of the people is asked for.
   spend: (userId: string, org: string) =>
-    getJson<{ spend: ScopedSpend }>(gov(userId, org, "/spend")),
+    getJson<{ spend: ScopedSpend }>(`${gov(userId, org, "/spend")}&limit=1`),
   setSpend: (
     userId: string,
     org: string,

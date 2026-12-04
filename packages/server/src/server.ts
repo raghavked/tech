@@ -88,7 +88,7 @@ import {
 import { Governance } from "./governance.js";
 import type { ClientLink, SessionHost } from "./host.js";
 import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readBody, readJson } from "./http.js";
-import { type KeysSecretSource, KeyVault, type SealCounts } from "./keys.js";
+import { type KeysSecretSource, KeyVault, type SealCounts, Sealer } from "./keys.js";
 import { handleLifetimeApi, WaitLifetime } from "./lifetime.js";
 import { resolveLimits, type ServerLimits } from "./limits.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
@@ -244,6 +244,16 @@ export interface ServerOptions {
   keysSecretPrevious?: string | null | undefined;
   keysSecretSource?: KeysSecretSource | undefined;
   /**
+   * On a database: how often an idle server looks for what an operator's command left
+   * (`OPERATOR_LOOK_DB_MS` when absent). A test's seam.
+   */
+  operatorLookMs?: number | undefined;
+  /**
+   * On a database: how old the documents may be before a read looks for what another process
+   * wrote (`FRESH_FOR_MS`, two seconds, when absent). A test's seam.
+   */
+  freshForMs?: number | undefined;
+  /**
    * Whether the server's own environment key may be called. True by default (`henosis serve`
    * on a person's own machine); the hosted service passes false, so only the key a workspace
    * connected ever reaches the provider for that workspace.
@@ -326,6 +336,12 @@ const DEFAULT_POLICY: SessionPolicy = { ...DEFAULT_SESSION_POLICY };
 
 /** How often the server looks for an admin grant the operator's command left. */
 const GRANTS_LOOK_MS = 2000;
+/**
+ * The same look on a database, where it is a question to the database each time (which
+ * documents were written since the last look): a little slower, and still within the time
+ * `henosis keys rotate` and `henosis workspace admin` wait for the server.
+ */
+export const OPERATOR_LOOK_DB_MS = 5000;
 
 /** How often an open socket's token is verified again. */
 const SOCKET_RECHECK_MS = 30_000;
@@ -585,6 +601,10 @@ export class HenosisServer {
       appUrl: opts.appUrl ?? null,
       // The stop link of a mail is signed with the secret the server already keeps.
       secret: opts.keysSecret ?? opts.vapid?.privateKey ?? null,
+      // A link in a mail sent before the secret changed is honoured while the old one is given.
+      previousSecret: opts.keysSecretPrevious ?? null,
+      // A browser's push keys are sealed like the other secrets the server keeps (keys.ts).
+      sealer: new Sealer(opts.keysSecret ?? null, opts.keysSecretPrevious ?? null),
       // Built-in accounts know whose address was proven by a mailed code; elsewhere it is
       // the address a verified sign-in carried (`reach.seen`).
       ...(accounts
@@ -796,6 +816,8 @@ export class HenosisServer {
     this.revocations = oidc ? new Revocations(this.store, opts.now) : null;
     this.seen = oidc ? new SeenLog(this.store, opts.now) : null;
     if (this.revocations) this.auth.useRevocations(this.revocations);
+    // The mapping's claims are read from the registry as it stands (auth.ts).
+    this.auth.useMapping(() => this.orgs.sso);
     this.auth.log = opts.log ?? null;
     this.directory = new Directory({
       store: this.store,
@@ -1995,10 +2017,35 @@ export class HenosisServer {
         ),
       "agentsOffset",
     );
+    const profiles = this.orgs.agentProfiles(orgId);
     const someModels = page(
-      this.orgs.agentProfiles(orgId).filter((p) => has(p.name, p.model, nameOf(p.ownerId ?? ""))),
+      profiles.filter((p) => has(p.name, p.model, nameOf(p.ownerId ?? ""))),
       "modelsOffset",
     );
+    const modelRow = (p: (typeof profiles)[number]) => ({
+      profileId: p.id,
+      name: p.name,
+      ownerId: p.ownerId,
+      provider: p.provider,
+      model: p.model,
+      // What it runs on in this workspace right now: the provider's name and the model id.
+      runs: this.models.runsOn(orgId, p),
+      manages: managesOf(p.ownerId),
+    });
+    // The convene sheet opens with the viewer's own model picked and their manager's agent in
+    // the chair. Both are named here whatever page of the models they are on, so the sheet
+    // never needs the whole list to find them.
+    const mine = viewer ? profiles.find((p) => p.ownerId === viewer) : undefined;
+    const viewerTeams = viewer ? teamsOf(viewer) : [];
+    const manager = viewer
+      ? profiles.find(
+          (p) =>
+            p.ownerId !== null &&
+            p.ownerId !== viewer &&
+            managesOf(p.ownerId).some((t) => viewerTeams.includes(t)),
+        )
+      : undefined;
+    const chair = manager ?? mine ?? profiles[0];
     // The people the page must be able to name, wherever in the list they are.
     const asked = new Set([...listOf("ids"), ...(viewer ? [viewer] : [])]);
     const shown = new Set(somePeople.rows.map((p) => p.id));
@@ -2023,18 +2070,11 @@ export class HenosisServer {
       agentsNext: someAgents.next,
       agentsInAll: agents.length,
       live,
-      models: someModels.rows.map((p) => ({
-        profileId: p.id,
-        name: p.name,
-        ownerId: p.ownerId,
-        provider: p.provider,
-        model: p.model,
-        // What it runs on in this workspace right now: the provider's name and the model id.
-        runs: this.models.runsOn(orgId, p),
-        manages: managesOf(p.ownerId),
-      })),
+      models: someModels.rows.map(modelRow),
       modelsTotal: someModels.total,
       modelsNext: someModels.next,
+      modelsInAll: profiles.length,
+      convene: { mine: mine ? modelRow(mine) : null, chair: chair ? modelRow(chair) : null },
     };
   }
 
@@ -2123,11 +2163,20 @@ export class HenosisServer {
     for (const c of this.connections) if (c.userId() === userId) c.end();
   }
 
-  /** What a person who may no longer sign in here is told (the web client stops re-dialling on it). */
+  /**
+   * What a person who may no longer sign in here is told (the web client stops re-dialling on
+   * it): the directory deactivated them, or the provider ended this sign-in. The second is
+   * asked again here because a token is verified before the documents are read again: a
+   * logout another process of a shared store took in is honoured by the request that reads it.
+   */
   private refusedByDirectory(who: Principal | null): AuthError | null {
-    return who?.verified && this.directory.blocked(who.userId)
-      ? new AuthError("your organisation's directory deactivated this account")
-      : null;
+    if (!who?.verified) return null;
+    if (this.directory.blocked(who.userId))
+      return new AuthError("your organisation's directory deactivated this account");
+    const details = this.revocations ? this.auth.detailsOf(who) : null;
+    if (details && this.revocations?.refuses(details))
+      return new AuthError(`your sign-in was ended by ${this.auth.providerName}; sign in again`);
+    return null;
   }
 
   /**
@@ -2357,7 +2406,8 @@ export class HenosisServer {
     // flood of writes is not a flood of reads of every document; past that it waits its turn
     // like any other read.
     const now = force && this.refreshes.take("documents");
-    if (!now && Date.now() - this.freshAt < FRESH_FOR_MS) return Promise.resolve();
+    if (!now && Date.now() - this.freshAt < (this.opts.freshForMs ?? FRESH_FOR_MS))
+      return Promise.resolve();
     if (this.freshening) return this.freshening;
     this.freshening = refresh()
       .then((changed) => {
@@ -2515,12 +2565,18 @@ export class HenosisServer {
       this.deskTimer.unref();
     }
     // What `henosis workspace admin` and `henosis keys rotate` leave is taken in within a few
-    // seconds also on a server nobody is asking anything. On a database the documents are read
-    // again when a request arrives (`freshen`), so there a request brings it in.
-    if (!this.operatorTimer && !this.store.refreshDocs) {
-      this.operatorTimer = setInterval(() => {
-        if (!this.closed) this.applyGrants();
-      }, GRANTS_LOOK_MS);
+    // seconds also on a server nobody is asking anything. On a database the command's write is
+    // another process's: the documents written since the last look are read first.
+    if (!this.operatorTimer) {
+      const shared = Boolean(this.store.refreshDocs);
+      this.operatorTimer = setInterval(
+        () => {
+          if (this.closed) return;
+          if (shared) void this.lookForOperator();
+          else this.applyGrants();
+        },
+        shared ? (this.opts.operatorLookMs ?? OPERATOR_LOOK_DB_MS) : GRANTS_LOOK_MS,
+      );
       this.operatorTimer.unref();
     }
     // A sign-in that ended since a socket opened ends the socket: each one's token is
@@ -2555,6 +2611,23 @@ export class HenosisServer {
   /** When the operator's admin grants were last looked for (adminGrants.ts). */
   private grantsAt = 0;
 
+  /**
+   * The timer's look on a database: only the process that serves the store reads what was
+   * written since its last look, and then takes in what an operator's command left there.
+   * Nothing a failure here does reaches anybody; the next look tries again.
+   */
+  private async lookForOperator(): Promise<void> {
+    try {
+      if (!(await this.serving()) || this.closed) return;
+      await this.freshen(true);
+      if (!this.closed) this.applyGrants(true);
+    } catch (err) {
+      this.opts.log?.(
+        `operator: the look failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   /** Take in what `henosis workspace admin` left for this server, every couple of seconds at most. */
   private applyGrants(force = false): void {
     const now = Date.now();
@@ -2574,6 +2647,7 @@ export class HenosisServer {
         store: this.store,
         vault: this.vault,
         connectors: this.connectors,
+        devices: this.reach,
         audit: (orgId, act, note) =>
           void this.governance.recordAdmin(orgId, null, act, note, { agent: "Operator" }),
         now: this.opts.now,
@@ -2925,6 +2999,11 @@ export class HenosisServer {
           // still holds a live session comes back.
           onSessionsEnded: (userId) => {
             for (const c of this.connections) if (c.userId() === userId) c.end();
+          },
+          // A device that signed out gets no more notices (reach.ts).
+          endDevices: (userId, deviceId) => {
+            if (deviceId) this.reach.removeDevice(userId, deviceId);
+            else this.reach.removeDevices(userId);
           },
           log: this.opts.log,
         },

@@ -121,9 +121,13 @@ export interface UsageSource {
 /** Rows of `bySession` and `byUser` on one page, and the most one request may ask for. */
 export const USAGE_PAGE = 100;
 export const USAGE_PAGE_MAX = 500;
+/** People listed under each provider of `byProvider` unless `providerPeople` asks for more. */
+export const USAGE_PROVIDER_PEOPLE = 20;
 
 /**
- * Cut the two long lists of a report to the page asked for, and say what they held. Applied
+ * Cut the long lists of a report to the page asked for, and say what they held: the sessions
+ * (`sessions`, `sessionsOffset`), the people (`people`, `peopleOffset`) and the people under
+ * each provider (`providerPeople`, `providerPeopleOffset`). Applied
  * last, after private sessions were withheld, so a page never counts what the reader may not see.
  */
 export function pageUsage(report: UsageReport, params: URLSearchParams): UsageReport {
@@ -141,6 +145,12 @@ export function pageUsage(report: UsageReport, params: URLSearchParams): UsageRe
     ...report,
     bySession: cut(report.bySession, "sessions", "sessionsOffset"),
     byUser: cut(report.byUser, "people", "peopleOffset"),
+    // Each provider names the people who spent the most there, with how many there are in all.
+    byProvider: report.byProvider.map((p) => {
+      const limit = Math.max(1, num("providerPeople", USAGE_PROVIDER_PEOPLE, USAGE_PAGE_MAX));
+      const offset = num("providerPeopleOffset", 0, Number.MAX_SAFE_INTEGER);
+      return { ...p, users: p.users.slice(offset, offset + limit), usersTotal: p.users.length };
+    }),
     sessionsTotal: report.bySession.length,
     usersTotal: report.byUser.length,
     turnsCounted: report.bySession.reduce((n, r) => n + r.turns, 0),

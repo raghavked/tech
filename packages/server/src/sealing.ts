@@ -34,6 +34,7 @@ import {
   Sealer,
 } from "./keys.js";
 import type { OrgRegistry } from "./orgs.js";
+import { countDeviceSeals } from "./reach.js";
 import type { LiveStore } from "./store/index.js";
 
 export const KEYS_ROTATION_DOC = "keys-rotation";
@@ -97,6 +98,11 @@ export function countRotation(store: LiveStore, secrets: KeysSecrets): RotationC
   );
   add(out, keys);
   add(out, creds);
+  // A person's devices belong to no workspace: their push keys count in the totals only.
+  const devices = countDeviceSeals(store, new Sealer(secrets.current, secrets.previous));
+  out.current += devices.current;
+  out.previous += devices.previous;
+  out.unreadable += devices.unreadable;
   const touched = new Set<string>();
   for (const from of [keys, creds])
     for (const [org, c] of from) if (c.previous > 0) touched.add(org);
@@ -123,6 +129,8 @@ export interface ApplyRotationDeps {
   store: LiveStore;
   vault: KeyVault;
   connectors: ConnectorRegistry;
+  /** People's devices (reach.ts): the push keys a browser gave are sealed with the same secret. */
+  devices?: { rotate(dry: boolean): SealCounts & { rotated: number } } | undefined;
   /** A row of a workspace's audit trail (governance.ts `recordAdmin`). */
   audit: (orgId: string, act: string, note: string) => void;
   now?: (() => number) | undefined;
@@ -147,6 +155,14 @@ export function applyRotation(deps: ApplyRotationDeps): RotationCount | null {
   const creds = deps.connectors.rotate(false);
   add(count, keys);
   add(count, creds);
+  // Push keys are a person's, not a workspace's: they count, and no audit trail has a row.
+  const devices = deps.devices?.rotate(false);
+  if (devices) {
+    count.current += devices.current;
+    count.previous += devices.previous;
+    count.unreadable += devices.unreadable;
+    count.rotated += devices.rotated;
+  }
   const orgs = new Set([...keys.keys(), ...creds.keys()]);
   for (const orgId of orgs) {
     const n = (keys.get(orgId)?.rotated ?? 0) + (creds.get(orgId)?.rotated ?? 0);

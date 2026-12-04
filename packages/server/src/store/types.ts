@@ -91,6 +91,13 @@ export interface Store {
    * so a reader fetches only the documents that changed.
    */
   docVersions?(): Soon<Map<string, number>>;
+  /**
+   * A store that numbers its document writes in the order they were stored: the number of the
+   * last write (`docsHead`), and the documents written since a number with the highest number
+   * among them (`docsSince`). A reader that has both asks only for what changed.
+   */
+  docsHead?(): Soon<number>;
+  docsSince?(seq: number): Soon<{ rows: { name: string; version: number }[]; head: number }>;
   /** A document with its version; null when absent. */
   readDocVersioned?(name: string): Soon<VersionedDoc | null>;
   /** Every document with its version, in one read. */
@@ -147,6 +154,12 @@ export interface LiveStore {
    * documents again and name those that changed. Absent on a store one process owns.
    */
   refreshDocs?(): Promise<string[]>;
+  /**
+   * The host that wrote this log has let go of it (a session at rest whose host was closed).
+   * A store that keeps a copy of every log it writes drops that copy; the log is read from
+   * the durable copy when it is next asked for. Absent on a store that keeps none.
+   */
+  releaseLog?(kind: LogKind, id: string): void;
   /**
    * Write a log that must not exist yet. Where the durable copy already holds a log of that
    * kind and id (another process made it), the durable copy is left as it is and the write is

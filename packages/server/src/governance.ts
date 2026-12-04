@@ -288,8 +288,24 @@ export interface SpendView {
   workspace: { day: CapUse; month: CapUse };
   /** The asker's own use against their own limit. */
   mine: { day: CapUse; month: CapUse };
-  /** For an admin: every person who used tokens this month or has a limit of their own. */
-  people: { id: string; name: string; day: CapUse; month: CapUse; own: boolean }[];
+  /**
+   * For an admin: a page of the people of the workspace, the heaviest spenders of the month
+   * first, filtered by name or id when `q` was given. `peopleTotal` is everyone, and
+   * `peopleMatched` those the filter kept.
+   */
+  people: SpendPerson[];
+  peopleTotal: number;
+  peopleMatched: number;
+  peopleOffset: number;
+  peopleNext: number | null;
+  /**
+   * For an admin: the people at or near a limit of theirs (80 % and up), the ones at it
+   * first, whatever page they are on. The first `SPEND_WATCH_MAX`; `watchTotal` is all.
+   */
+  watch: SpendPerson[];
+  watchTotal: number;
+  /** For an admin: the people with a money limit of their own, so the page can name each. */
+  moneyPeople: SpendPerson[];
   providers: { provider: string; day: CapUse; month: CapUse }[];
   /** For an admin: every team, and the projects that spent this month or have a limit. */
   teams: { id: string; name: string; day: CapUse; month: CapUse }[];
@@ -300,6 +316,26 @@ export interface SpendView {
   /** For an admin of a workspace with no limit: one to start from. */
   suggested: { workspaceMonth: number; cost: number | null } | null;
 }
+
+export interface SpendPerson {
+  id: string;
+  name: string;
+  day: CapUse;
+  month: CapUse;
+  own: boolean;
+}
+
+/** Which page of the people a spend view carries. */
+export interface SpendPeoplePage {
+  q?: string | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+}
+
+/** People on one page of the spend view, the most one request may ask for, and the most watched people listed. */
+export const SPEND_PEOPLE_PAGE = 25;
+export const SPEND_PEOPLE_PAGE_MAX = 200;
+export const SPEND_WATCH_MAX = 50;
 
 export interface RetentionView {
   days: number | null;
@@ -1022,7 +1058,7 @@ export class Governance {
     // believes they set and did not is worse than a refusal.
     const known: readonly string[] = SPEND_KEYS;
     for (const key of Object.keys(raw))
-      if (!known.includes(key) && key !== "money" && key !== "tokensToo")
+      if (!known.includes(key) && key !== "money" && key !== "tokensToo" && key !== "peopleChanges")
         throw new GovernanceError(
           "invalid",
           `"${key}" is not a spend limit. A request can set ${SPEND_KEYS.slice(0, -1).join(", ")} and ${SPEND_KEYS[SPEND_KEYS.length - 1]} in tokens, the same under money in dollars, and tokensToo.`,
@@ -1080,10 +1116,25 @@ export class Governance {
     };
     checkCaps(raw, "tokens");
     if (isRecord(raw.money)) checkCaps(raw.money, "dollars");
+    // `peopleChanges` sets or lifts the limits of the people it names and leaves every other
+    // person's as it is: what a page that shows some of the people sends. `people` still
+    // replaces them all.
+    const { peopleChanges, ...rest } = raw;
+    if (peopleChanges !== undefined) {
+      if (!isRecord(peopleChanges))
+        throw new GovernanceError("invalid", "peopleChanges is an object of limits by person.");
+      if (raw.people !== undefined)
+        throw new GovernanceError(
+          "invalid",
+          "Send people (every person's limit) or peopleChanges (some of them), not both.",
+        );
+      checkCaps({ people: peopleChanges }, "tokens");
+    }
     const was = this.spendPolicy(orgId);
     const next = normalizeSpend({
       ...was,
-      ...raw,
+      ...rest,
+      ...(isRecord(peopleChanges) ? { people: { ...was.people, ...peopleChanges } } : {}),
       // A request that names some money limits leaves the other money limits as they are.
       money:
         raw.money === null ? null : { ...was.money, ...(isRecord(raw.money) ? raw.money : {}) },
@@ -1624,7 +1675,7 @@ export class Governance {
   };
 
   /** The caps and this period's use against each, as one person may read them. */
-  spendView(orgId: string, userId: string, admin: boolean): SpendView {
+  spendView(orgId: string, userId: string, admin: boolean, page: SpendPeoplePage = {}): SpendView {
     const policy = this.spendPolicy(orgId);
     const c = this.countersFor(orgId);
     const money = policy.money;
@@ -1701,11 +1752,18 @@ export class Governance {
       month: c.month,
       workspace: use(policy.workspace, c.d.total, c.m.total, "*", money?.workspace),
       mine: { day: mine.day, month: mine.month },
-      people: admin
-        ? [...ids]
-            .map(of)
-            .sort((a, b) => b.month.used - a.month.used || a.name.localeCompare(b.name))
-        : [],
+      ...(admin
+        ? this.spendPeople([...ids].map(of), page, Object.keys(money?.people ?? {}))
+        : {
+            people: [],
+            peopleTotal: 0,
+            peopleMatched: 0,
+            peopleOffset: 0,
+            peopleNext: null,
+            watch: [],
+            watchTotal: 0,
+            moneyPeople: [],
+          }),
       providers: admin
         ? [...providers].sort().map((provider) => ({
             provider,
@@ -1769,6 +1827,56 @@ export class Governance {
               cost: rate === null ? null : (suggestedMonth * rate) / 1_000_000,
             }
           : null,
+    };
+  }
+
+  /** The people of a spend view: one page of them, those at or near a limit, and those with a money limit. */
+  private spendPeople(
+    all: SpendPerson[],
+    page: SpendPeoplePage,
+    withMoney: string[],
+  ): Pick<
+    SpendView,
+    | "people"
+    | "peopleTotal"
+    | "peopleMatched"
+    | "peopleOffset"
+    | "peopleNext"
+    | "watch"
+    | "watchTotal"
+    | "moneyPeople"
+  > {
+    all.sort((a, b) => b.month.used - a.month.used || a.name.localeCompare(b.name));
+    const q = (page.q ?? "").trim().toLowerCase();
+    const matched = q
+      ? all.filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
+      : all;
+    const limit = Math.max(1, Math.min(page.limit ?? SPEND_PEOPLE_PAGE, SPEND_PEOPLE_PAGE_MAX));
+    let offset = page.offset ?? 0;
+    if (offset > 0 && offset >= matched.length)
+      offset = Math.max(0, Math.floor((matched.length - 1) / limit) * limit);
+    const tone = (use: CapUse): 0 | 1 | 2 =>
+      use.limit === null || use.limit <= 0
+        ? 0
+        : use.used >= use.limit
+          ? 2
+          : use.used / use.limit >= 0.8
+            ? 1
+            : 0;
+    const toneOf = (p: SpendPerson) => tone(p.day) || tone(p.month);
+    const watched = all
+      .filter((p) => toneOf(p) > 0)
+      .sort((a, b) => toneOf(b) - toneOf(a) || a.name.localeCompare(b.name));
+    const money = new Set(withMoney);
+    return {
+      people: matched.slice(offset, offset + limit),
+      peopleTotal: all.length,
+      peopleMatched: matched.length,
+      peopleOffset: offset,
+      peopleNext: offset + limit < matched.length ? offset + limit : null,
+      watch: watched.slice(0, SPEND_WATCH_MAX),
+      watchTotal: watched.length,
+      moneyPeople: all.filter((p) => money.has(p.id)),
     };
   }
 

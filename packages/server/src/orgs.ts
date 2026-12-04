@@ -13,7 +13,9 @@
  *   with what they are in that one. `people-other.<00-ff>` keeps people who are in no
  *   workspace yet and memberships that name nothing the server knows. `orgs` then holds only
  *   the mark that the store was moved (and the group mapping, when there is one). The move
- *   happens once, the first time a server of workspaces starts on the old shape.
+ *   happens once, the first time a server of workspaces starts on the old shape. The shared
+ *   team agents move the same way: `agents.<workspace>` is a workspace's own, and `agents`
+ *   keeps the mark and the rows that are no workspace's.
  *
  * What the registry holds in memory is the same in both shapes.
  */
@@ -105,6 +107,17 @@ export const ORG_DOC_PREFIX = "org.";
 export const PEOPLE_DOC_PREFIX = "people.";
 export const PEOPLE_OTHER_PREFIX = "people-other.";
 export const INVITES_DOC_PREFIX = "invites.";
+/**
+ * A workspace's shared team agents: `agents.<ws>`. What is left in `agents` once a store is
+ * moved is the mark and the rows that are no workspace's (a person's own agent where
+ * users.json does not know the person).
+ */
+export const AGENTS_DOC = "agents";
+export const AGENTS_DOC_PREFIX = "agents.";
+const WorkspaceAgentsDoc = z.object({
+  orgId: z.string(),
+  agents: z.array(AgentProfile).default([]),
+});
 /** The mark `orgs` carries once its content lives in a document per workspace. */
 const SPLIT_MARK = 1;
 const OrgDoc = z.object({ org: OrgsFile.shape.orgs.element });
@@ -123,6 +136,9 @@ const docKey = (orgId: string): string =>
   /^[a-z0-9][a-z0-9-]{0,39}$/.test(orgId) ? orgId : `_${hex(orgId).slice(0, 16)}`;
 const orgDoc = (orgId: string): string => `${ORG_DOC_PREFIX}${docKey(orgId)}`;
 const invitesDoc = (orgId: string): string => `${INVITES_DOC_PREFIX}${docKey(orgId)}`;
+const agentsDoc = (orgId: string): string => `${AGENTS_DOC_PREFIX}${docKey(orgId)}`;
+/** A shared team agent that belongs to one workspace: the rows a workspace's document holds. */
+const ofWorkspace = (a: AgentProfile): boolean => a.ownerId === null && Boolean(a.orgId);
 const peopleDoc = (orgId: string | null, userId: string): string =>
   orgId === null
     ? `${PEOPLE_OTHER_PREFIX}${hex(userId).slice(0, 2)}`
@@ -133,7 +149,8 @@ export function isRegistryDoc(name: string): boolean {
   return (
     name === "orgs" ||
     name === "users" ||
-    name === "agents" ||
+    name === AGENTS_DOC ||
+    name.startsWith(AGENTS_DOC_PREFIX) ||
     name === INVITES_DOC ||
     name.startsWith(SSO_USERS_PREFIX) ||
     name.startsWith(ORG_DOC_PREFIX) ||
@@ -300,6 +317,8 @@ export class OrgRegistry {
   private held: Tenancy = "shared";
   /** Whether the store keeps a document per workspace (see the module comment). */
   private split = false;
+  /** Whether the shared team agents are kept a document per workspace (`agents.<ws>`). */
+  private agentsSplit = false;
   /** What each people document holds: its rows by person. Only where the store is split. */
   private readonly peopleRows = new Map<string, Map<string, User>>();
   /** The workspace each people document is of; null for the people in none. */
@@ -331,8 +350,12 @@ export class OrgRegistry {
   constructor(rootOrStore: string | LiveStore) {
     this.store = typeof rootOrStore === "string" ? new FileStore(rootOrStore) : rootOrStore;
     const orgsDoc = this.store.readDoc("orgs");
-    const agentsDoc = this.store.readDoc("agents");
-    this.agents = agentsDoc ? AgentsFile.parse(agentsDoc) : { agents: [] };
+    const agentsRoot = this.store.readDoc(AGENTS_DOC);
+    this.agents = agentsRoot ? AgentsFile.parse(agentsRoot) : { agents: [] };
+    if (marked(agentsRoot)) {
+      this.agentsSplit = true;
+      this.loadAgents();
+    }
     this.orgsPersisted = Boolean(orgsDoc);
     this.users = new Map();
     this.invites = [];
@@ -366,6 +389,78 @@ export class OrgRegistry {
   set tenancy(next: Tenancy) {
     this.held = next;
     if (next === "workspaces" && !this.split) this.splitStore();
+    if (next === "workspaces" && !this.agentsSplit) this.splitAgents();
+  }
+
+  // ---- the shared team agents, a document per workspace ------------------------------------
+
+  /** Read `agents` and every `agents.<ws>` of a store that keeps the agents per workspace. */
+  private loadAgents(): void {
+    const root = AgentsFile.safeParse(this.store.readDoc(AGENTS_DOC));
+    const rows: AgentProfile[] = root.success
+      ? root.data.agents.filter((a) => !ofWorkspace(a))
+      : [];
+    for (const name of this.store.listDocs()) {
+      if (!name.startsWith(AGENTS_DOC_PREFIX)) continue;
+      const doc = WorkspaceAgentsDoc.safeParse(this.store.readDoc(name));
+      if (!doc.success) continue;
+      for (const a of doc.data.agents) rows.push({ ...a, ownerId: null, orgId: doc.data.orgId });
+    }
+    this.agents.agents = rows;
+  }
+
+  /** Take one workspace's shared agents as the store holds them now. */
+  private takeAgentsDoc(name: string): void {
+    const doc = WorkspaceAgentsDoc.safeParse(this.store.readDoc(name));
+    if (!doc.success) return;
+    const orgId = doc.data.orgId;
+    this.agents.agents = [
+      ...this.agents.agents.filter((a) => !(ofWorkspace(a) && a.orgId === orgId)),
+      ...doc.data.agents.map((a) => ({ ...a, ownerId: null, orgId })),
+    ];
+  }
+
+  private writeAgentsDoc(orgId: string): void {
+    this.store.writeDoc(agentsDoc(orgId), {
+      orgId,
+      agents: this.agents.agents.filter((a) => ofWorkspace(a) && a.orgId === orgId),
+    });
+  }
+
+  /** What is left of `agents` once the workspaces have their own: the mark and the rows that are no workspace's. */
+  private writeAgentsRoot(): void {
+    this.store.writeDoc(AGENTS_DOC, {
+      split: SPLIT_MARK,
+      agents: this.agents.agents.filter((a) => !ofWorkspace(a)),
+    });
+  }
+
+  /**
+   * Move the one `agents` document to a document per workspace, the way `splitStore` moves
+   * the registry: each workspace's document first, the mark on `agents` last. A server
+   * stopped half way finds `agents` whole and unmarked and moves it again from the start.
+   * A store with no shared agents is marked only once it has some to write.
+   */
+  private splitAgents(): void {
+    this.agentsSplit = true;
+    const orgs = new Set<string>();
+    for (const a of this.agents.agents) if (ofWorkspace(a)) orgs.add(a.orgId as string);
+    for (const orgId of orgs) this.writeAgentsDoc(orgId);
+    if (this.store.readDoc(AGENTS_DOC)) this.writeAgentsRoot();
+  }
+
+  /**
+   * Write the agents after a change. One organisation: `agents`, whole. A document per
+   * workspace: that workspace's document, or with no workspace the rows that are nobody's.
+   */
+  private persistAgents(orgId: string | null): void {
+    if (!this.agentsSplit) {
+      this.store.writeDoc(AGENTS_DOC, this.agents);
+      return;
+    }
+    // The mark is in the store before a workspace's document is the only copy of its agents.
+    if (orgId === null || !marked(this.store.readDoc(AGENTS_DOC))) this.writeAgentsRoot();
+    if (orgId !== null) this.writeAgentsDoc(orgId);
   }
 
   // ---- a document per workspace --------------------------------------------------------
@@ -720,10 +815,14 @@ export class OrgRegistry {
         }
       }
     }
-    if (has("agents")) {
-      const agentsDoc = this.store.readDoc("agents");
-      if (agentsDoc) this.agents.agents = AgentsFile.parse(agentsDoc).agents;
-    }
+    if (has(AGENTS_DOC)) {
+      const root = this.store.readDoc(AGENTS_DOC);
+      // Another process moved the agents to a document per workspace.
+      if (marked(root)) this.agentsSplit = true;
+      if (this.agentsSplit) this.loadAgents();
+      else if (root) this.agents.agents = AgentsFile.parse(root).agents;
+    } else if (this.agentsSplit && changed)
+      for (const name of changed) if (name.startsWith(AGENTS_DOC_PREFIX)) this.takeAgentsDoc(name);
     this.resolved.clear();
     this.placing = null;
     this.loadResolved();
@@ -831,7 +930,7 @@ export class OrgRegistry {
     const at = this.agents.agents.findIndex((a) => a.ownerId === userId);
     if (at >= 0) this.agents.agents[at] = next;
     else this.agents.agents.push(next);
-    this.store.writeDoc("agents", this.agents);
+    this.persistAgents(null);
     return next;
   }
 
@@ -884,7 +983,7 @@ export class OrgRegistry {
       (a) => a.ownerId !== null || (scoped !== null && a.orgId !== scoped),
     );
     this.agents.agents = [...shared, ...kept];
-    this.store.writeDoc("agents", this.agents);
+    this.persistAgents(scoped);
     return shared;
   }
 

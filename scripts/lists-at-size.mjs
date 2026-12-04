@@ -13,7 +13,10 @@
  * scripted model. `measure` starts `henosis serve` on the store as it is (measure a copy when
  * the store is to be measured again), and times each route cold (the first request after the
  * start) and warm (the median of five more), with the size of the answer and the server's
- * memory after it. `--only audit` asks the audit trail alone (a first page, a later page, one
+ * memory after it. The rows from "invitations" on are the lists paged in the second round (the
+ * open invitations, the people of the spend limits, the convene sheet's models, the audit
+ * filter's projects; the usage report's people under each provider are in "usage of the
+ * workspace"). `--only audit` asks the audit trail alone (a first page, a later page, one
  * person's rows, the export), for the memory an audit question leaves behind by itself.
  */
 import { spawn } from "node:child_process";
@@ -232,6 +235,37 @@ async function measure() {
     }
     await push("usage of the workspace", `/api/usage?org=${ORG}`);
     await push("usage of one project", `/api/usage?project=${team.projects[0].id}`);
+  }
+  if (!auditOnly) {
+    // The lists that were still answered whole after the first round of paging. A server
+    // from before answers the same routes with everything (it does not read the page asked
+    // for), so one run of this script on each build is the before and the after.
+    await push(
+      "invitations, a page of the open ones",
+      `/api/workspaces/${ORG}/invites?state=open&limit=10`,
+    );
+    await push(
+      "invitations, filtered",
+      `/api/workspaces/${ORG}/invites?state=open&q=admin&limit=10`,
+    );
+    await push("spend limits, the card's first page", `/api/governance/${ORG}/spend?limit=10`);
+    await push(
+      "spend limits, people filtered",
+      `/api/governance/${ORG}/spend?q=person%200042&limit=10`,
+    );
+    await push(
+      "spend limits, read for the team and project cards",
+      `/api/governance/${ORG}/spend?limit=1`,
+    );
+    await push(
+      "convene sheet, models found by name",
+      `/api/chat/${ORG}/directory?q=person%200042&limit=12`,
+    );
+    // The route is new: a server from before answers 404 and its trail's first page names every project.
+    await push(
+      "audit filter, projects found by name",
+      `/api/governance/${ORG}/audit/projects?q=project%20042&limit=8`,
+    );
   }
   await push("audit, first page", `/api/governance/${ORG}/audit?limit=50`);
   if (auditOnly)

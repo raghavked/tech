@@ -31,6 +31,15 @@ const caps = (over: Partial<NonNullable<MoneySpend["policy"]["money"]>> = {}) =>
   ...over,
 });
 
+describe("a limit of a hundred dollars or more with cents", () => {
+  it("is said to the cent, as it was typed", () => {
+    const words = { day: "a day", month: "a month" };
+    expect(capText({ day: null, month: 150.5 }, words)).toBe("$150.50 a month");
+    expect(capText({ day: 50, month: 1200 }, words)).toBe("$50.00 a day, $1,200 a month");
+    expect(capText({ day: 12.5, month: 1234.56 }, words)).toBe("$12.50 a day, $1,234.56 a month");
+  });
+});
+
 describe("limits typed as money", () => {
   it("reads dollars as a person types them", () => {
     expect(parseUsd("")).toBeNull();

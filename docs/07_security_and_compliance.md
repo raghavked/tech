@@ -62,6 +62,12 @@ single sign-on, where to send the person.
 
 **Claims.** The user id is the token's `sub` (stable, opaque) or, when `orgs.json` sets
 `sso.userIdClaim: "email"`, its `email` (readable, but a provider may let it change). The
+groups are read from the claim `sso.groupsClaim` names (`groups` when it names none). Both
+are read from the mapping as it stands when a token is verified, so a change made through
+`PUT /api/sso` holds from the next token with no restart, and `GET /api/auth` tells the web
+app which claim names the person (`userIdClaim`, when it is not `sub`) so the id it asserts
+is the one the server reads. Changing `userIdClaim` on a server people already use gives
+every person a new id: their memberships in `users.json` are under the old one. The
 display name is `name`, then `preferred_username`, then `email`; `users.json` wins for a
 person it knows. In oidc mode a user id the client asserts beside the token (`userId`,
 `actor.id`, `?user=`) must equal the token's, or the request is refused with
@@ -543,8 +549,16 @@ not built.
    alone, and a request a stopped server never served is carried out when a server starts.
 4. When `pending` is 0, take the previous secret out of the environment at the next restart.
 
-A stop link in a mail the server sent before the change no longer works after it, because
-those links are signed with the secret; the next mail carries a good one. A secret that
+The push keys a browser hands the server when a person turns notices on are sealed with the
+same secret (`sealedKeys` in the person's `devices-*` document). A row stored before they
+were sealed is read as it is and sealed the next time the document is written;
+`henosis keys rotate` seals those and the ones under the previous secret, and counts them
+with the rest. They are a person's and no workspace's, so no audit trail has a row for them.
+
+A stop link in a mail the server sent before the change still works while the previous
+secret is given: the link is signed with the secret, and the server accepts one signed with
+either. Once the previous secret is taken out, a link from before the change is refused and
+the next mail carries a good one. A secret that
 leaked is answered by this rotation together with each key's owner revoking the key at its
 provider, since what leaked could open the sealed keys in any copy of the database.
 

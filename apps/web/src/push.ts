@@ -251,6 +251,26 @@ export async function turnOff(): Promise<PushView> {
   return fetchPush();
 }
 
+/**
+ * Signing out on this device ends its notices. Call it before the identity is forgotten: the
+ * request to the server goes out as the person who is still signed in. The browser's own
+ * subscription is ended too, so the push service has nothing left to deliver to.
+ *
+ * With `tellServer: false` the caller hands the returned device id to a sign-out route that
+ * ends the device itself (built-in accounts).
+ */
+export function endPushOnSignOut(opts: { tellServer?: boolean } = {}): string | null {
+  const id = thisDeviceId();
+  remember(null);
+  if (id && opts.tellServer !== false)
+    sendJson("DELETE", `/api/push/devices/${encodeURIComponent(id)}`).catch(() => undefined);
+  if (id)
+    void browserSubscription()
+      .then((sub) => sub?.unsubscribe())
+      .catch(() => undefined);
+  return id;
+}
+
 /** Take another device off the list. */
 export function removeDevice(id: string): Promise<PushView> {
   return sendJson<PushView>("DELETE", `/api/push/devices/${encodeURIComponent(id)}`);

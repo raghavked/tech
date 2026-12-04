@@ -326,6 +326,7 @@ export function ChatView({
   const conveneSheet = convening && (
     <ConveneSheet
       group={group}
+      orgId={orgId}
       meId={meId}
       directory={directory.data}
       connected={snap.connected}

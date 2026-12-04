@@ -9,6 +9,7 @@ import {
   useFetch,
   type Workspace,
   type WorkspaceInvite,
+  type WorkspaceInvites,
   type WorkspaceMembers,
 } from "../api.js";
 import { copy } from "../copy.js";
@@ -442,15 +443,7 @@ function People({
           {error}
         </p>
       )}
-      {admin && (
-        <Invites
-          workspace={workspace}
-          identity={identity}
-          invites={data?.invites ?? []}
-          onChange={(invites) => setData((d) => (d ? { ...d, invites } : d))}
-          onMade={paged.reload}
-        />
-      )}
+      {admin && <Invites workspace={workspace} identity={identity} onMade={paged.reload} />}
     </>
   );
 }
@@ -458,16 +451,23 @@ function People({
 function Invites({
   workspace,
   identity,
-  invites,
-  onChange,
   onMade,
 }: {
   workspace: Workspace;
   identity: Identity;
-  invites: WorkspaceInvite[];
-  onChange: (invites: WorkspaceInvite[]) => void;
   onMade: () => void;
 }) {
+  // The open invitations a page at a time, filtered by address, role or id on the server.
+  const pageOf = (res: WorkspaceInvites) => ({
+    rows: res.invites,
+    matched: res.matched ?? res.invites.length,
+    total: res.total ?? res.invites.length,
+  });
+  const paged = useServerList(
+    (q, offset, limit) =>
+      api.workspaceInvites(identity.userId, workspace.id, { q, offset, limit }).then(pageOf),
+    `invites:${workspace.id}`,
+  );
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"admin" | "member">("member");
   // The link just made, with the invitation it belongs to: withdrawing that one takes it away.
@@ -509,6 +509,7 @@ function Invites({
         // The next link is a member's unless the admin says otherwise again.
         setRole("member");
         onMade();
+        paged.reload();
       })
       .catch((err: unknown) => {
         setError(messageOf(err));
@@ -524,16 +525,18 @@ function Invites({
     setWithdrawing(i.id);
     setError(null);
     api
-      .revokeInvite(identity.userId, workspace.id, i.id)
+      .revokeInvite(identity.userId, workspace.id, i.id, {
+        q: paged.asked,
+        offset: paged.offset,
+        limit: LIST_PAGE,
+      })
       .then((res) => {
-        onChange(res.invites);
+        paged.show(pageOf(res));
         setMade((m) => (m?.id === i.id ? null : m));
       })
       .catch((err: unknown) => setError(messageOf(err)))
       .finally(() => setWithdrawing(null));
   };
-  const open = invites.filter((i) => i.state === "open");
-  const paged = useListPage(open, (i) => [i.email, i.role, i.id]);
   return (
     <div className="ws-card ws-invite">
       <h3>
@@ -613,7 +616,7 @@ function Invites({
         </div>
       )}
       <ListFilter list={paged} what={copy.scale.settings.invitations} />
-      {open.length > 0 && (
+      {paged.rows.length > 0 && (
         <ul className="list" aria-label={c.invitesOpen}>
           {paged.rows.map((i) => (
             <li className="rowitem" key={i.id}>

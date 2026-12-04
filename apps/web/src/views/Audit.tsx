@@ -30,6 +30,7 @@ import { ICONS, Icon, Loader, toast } from "../ui.js";
 
 const c = copy.governance;
 const pg = copy.paged;
+const lo = copy.loose;
 const PAGE = 50;
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -457,6 +458,99 @@ function PersonFind({
 /** People the person filter offers for what was typed. */
 const PERSON_MATCHES = 8;
 
+/**
+ * The project filter of a workspace with more projects than a page offers: a field that finds
+ * projects by name on the server, a few at a time, as the person filter does.
+ */
+function ProjectFind({
+  id,
+  orgId,
+  userId,
+  value,
+  known,
+  onChange,
+}: {
+  id: string;
+  orgId: string;
+  userId: string;
+  value: string;
+  /** The projects the page already names (the first few, and the one filtered by). */
+  known: { id: string; name: string }[];
+  onChange: (project: string) => void;
+}) {
+  const [text, setText] = useState(() => known.find((p) => p.id === value)?.name ?? "");
+  const [asked, setAsked] = useState("");
+  const chosen = useRef<string | null>(value || null);
+  // The filters were cleared from outside: the field empties with them.
+  useEffect(() => {
+    if (!value && chosen.current) {
+      chosen.current = null;
+      setText("");
+    }
+  }, [value]);
+  useEffect(() => {
+    const t = setTimeout(() => setAsked(text.trim()), 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  const found = useFetch(
+    asked ? () => governanceApi.auditProjects(userId, orgId, asked, PERSON_MATCHES) : null,
+    `audit-project:${orgId}:${asked}`,
+  );
+  const projects = found.data?.projects ?? [];
+  // Two projects of one name are told apart by their id.
+  const labelOf = (p: { id: string; name: string }) =>
+    projects.filter((x) => x.name === p.name).length > 1 ? `${p.name} · ${p.id}` : p.name;
+  const more = (found.data?.matched ?? projects.length) - projects.length;
+  const pick = (typed: string) => {
+    const hit = projects.find((x) => labelOf(x).toLowerCase() === typed.trim().toLowerCase());
+    chosen.current = hit ? hit.id : null;
+    onChange(hit ? hit.id : "");
+  };
+  // A whole name typed before the answer arrived is taken when the answer has that project.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: looked at once per answer
+  useEffect(() => {
+    if (!chosen.current && text.trim()) pick(text);
+  }, [found.data]);
+  const waiting = Boolean(text.trim()) && (asked !== text.trim() || found.loading);
+  return (
+    <div className="field">
+      <label htmlFor={id}>{c.project}</label>
+      <input
+        id={id}
+        type="search"
+        className="input"
+        list={`${id}-list`}
+        autoComplete="off"
+        placeholder={`${c.anyProject} · ${lo.projectFind}`}
+        aria-describedby={`${id}-help`}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          pick(e.target.value);
+        }}
+      />
+      <datalist id={`${id}-list`}>
+        {projects.map((x) => (
+          <option key={x.id} value={labelOf(x)} />
+        ))}
+      </datalist>
+      <span id={`${id}-help`} className="small muted" aria-live="polite">
+        {value
+          ? lo.projectChosen(text.trim() || value)
+          : !text.trim()
+            ? ""
+            : waiting
+              ? lo.projectFinding
+              : projects.length === 0
+                ? lo.projectNone
+                : more > 0
+                  ? lo.projectMore(more)
+                  : lo.projectPick}
+      </span>
+    </div>
+  );
+}
+
 function Filters({
   id,
   open,
@@ -528,22 +622,34 @@ function Filters({
           ))}
         </select>
       </div>
-      <div className="field">
-        <label htmlFor={`${uid}-project`}>{c.project}</label>
-        <select
+      {(page?.facets.projectsTotal ?? 0) > (page?.facets.projects.length ?? 0) ? (
+        // More projects than the page names: one is found by name, as a person is.
+        <ProjectFind
           id={`${uid}-project`}
-          className="input"
+          orgId={orgId}
+          userId={userId}
           value={draft.project}
-          onChange={(e) => set("project", e.target.value)}
-        >
-          <option value="">{c.anyProject}</option>
-          {(page?.facets.projects ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </div>
+          known={page?.facets.projects ?? []}
+          onChange={(project) => set("project", project)}
+        />
+      ) : (
+        <div className="field">
+          <label htmlFor={`${uid}-project`}>{c.project}</label>
+          <select
+            id={`${uid}-project`}
+            className="input"
+            value={draft.project}
+            onChange={(e) => set("project", e.target.value)}
+          >
+            <option value="">{c.anyProject}</option>
+            {(page?.facets.projects ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="field">
         <label htmlFor={`${uid}-action`}>{c.action}</label>
         <select

@@ -26,6 +26,8 @@ export interface AuthInfo {
   tokenEndpoint?: string;
   endSessionEndpoint?: string | null;
   scopes?: string[];
+  /** oidc: the claim that names the person when the server's mapping says it is not `sub`. */
+  userIdClaim?: "sub" | "email";
   /** oidc: the provider could not be reached for its endpoints; shown in place of the button. */
   error?: string;
   /** supabase (supabase.ts): the project the browser creates its client against. */
@@ -274,7 +276,7 @@ export async function completeSignIn(auth: AuthInfo, query: string): Promise<str
   const token = data.id_token as string;
   const claims = decodeJwt(token);
   if (claims?.nonce !== pending.nonce) throw new Error("the token is not the one asked for");
-  const id = identityOfToken(token);
+  const id = identityOfToken(token, auth.userIdClaim);
   if (!id) throw new Error("the token names nobody");
   if (data.refresh_token) s?.setItem(REFRESH_KEY, data.refresh_token);
   else s?.removeItem(REFRESH_KEY);
@@ -291,7 +293,7 @@ export async function refreshToken(auth: AuthInfo): Promise<boolean> {
   if (!refresh) return false;
   try {
     const data = await tokenRequest(auth, { grant_type: "refresh_token", refresh_token: refresh });
-    const id = identityOfToken(data.id_token as string);
+    const id = identityOfToken(data.id_token as string, auth.userIdClaim);
     if (!id) return false;
     if (data.refresh_token) s?.setItem(REFRESH_KEY, data.refresh_token);
     saveIdentity(id);

@@ -141,7 +141,10 @@ export interface AuditPage {
   standing: "admin" | "lead";
   facets: {
     people: AuditPerson[];
+    /** The first few projects the reader may filter by, with the one filtered by. */
     projects: { id: string; name: string }[];
+    /** How many there are in all (absent on older servers, which sent every one). */
+    projectsTotal?: number;
   };
 }
 
@@ -214,8 +217,39 @@ export interface SpendView {
   month: string;
   workspace: { day: CapUse; month: CapUse };
   mine: { day: CapUse; month: CapUse };
-  people: { id: string; name: string; day: CapUse; month: CapUse; own: boolean }[];
+  /** A page of the people, the heaviest spenders of the month first. */
+  people: SpendPerson[];
+  /** Everyone, and those the filter kept (absent on older servers, which sent every person). */
+  peopleTotal?: number;
+  peopleMatched?: number;
+  peopleOffset?: number;
+  /** The people at or near a limit of theirs, whatever page they are on, and how many in all. */
+  watch?: SpendPerson[];
+  watchTotal?: number;
   providers: { provider: string; day: CapUse; month: CapUse }[];
+}
+
+export interface SpendPerson {
+  id: string;
+  name: string;
+  day: CapUse;
+  month: CapUse;
+  own: boolean;
+}
+
+/** Which page of the people a spend view is asked for. */
+export interface SpendPeopleQuery {
+  q?: string;
+  offset?: number;
+  limit?: number;
+}
+
+function spendQuery(page: SpendPeopleQuery = {}): string {
+  const p = new URLSearchParams();
+  if (page.q?.trim()) p.set("q", page.q.trim());
+  if (page.offset) p.set("offset", String(page.offset));
+  if (page.limit) p.set("limit", String(page.limit));
+  return p.toString();
 }
 
 export interface RetentionView {
@@ -294,10 +328,24 @@ export const governanceApi = {
     ),
   verifyAll: (userId: string, org: string, f: AuditFilters) =>
     getJson<VerifyAll>(base(userId, org, "/verify", `all=1&${auditQuery(f)}`)),
-  spend: (userId: string, org: string) =>
-    getJson<{ spend: SpendView }>(base(userId, org, "/spend")),
-  setSpend: (userId: string, org: string, body: Partial<SpendPolicy>) =>
-    sendJson<{ spend: SpendView }>("PUT", base(userId, org, "/spend"), body),
+  /** The limits and this period's use; the people are a page the server filters by name or id. */
+  spend: (userId: string, org: string, page: SpendPeopleQuery = {}) =>
+    getJson<{ spend: SpendView }>(base(userId, org, "/spend", spendQuery(page))),
+  /**
+   * Set limits. `peopleChanges` names the people whose limit changes and leaves everybody
+   * else's; the answer is the page of people the admin is looking at, so `page` rides along.
+   */
+  setSpend: (
+    userId: string,
+    org: string,
+    body: Partial<SpendPolicy> & { peopleChanges?: Record<string, Cap> },
+    page: SpendPeopleQuery = {},
+  ) => sendJson<{ spend: SpendView }>("PUT", base(userId, org, "/spend", spendQuery(page)), body),
+  /** The projects the reader may filter the trail by, found by name a few at a time. */
+  auditProjects: (userId: string, org: string, q: string, limit: number) =>
+    getJson<{ projects: { id: string; name: string }[]; total: number; matched: number }>(
+      base(userId, org, "/audit/projects", `q=${encodeURIComponent(q)}&limit=${limit}`),
+    ),
   retention: (userId: string, org: string) =>
     getJson<{ retention: RetentionView }>(base(userId, org, "/retention")),
   setRetention: (userId: string, org: string, days: number | null) =>
@@ -346,10 +394,11 @@ export function capTone(use: CapUse): "none" | "under" | "near" | "over" {
 
 /** The people who are near or over a limit of theirs, the ones over first. */
 export function nearOrOver(
-  view: Pick<SpendView, "people">,
+  view: Pick<SpendView, "people" | "watch">,
 ): { id: string; name: string; tone: "near" | "over"; use: CapUse; period: "day" | "month" }[] {
   const out: ReturnType<typeof nearOrOver> = [];
-  for (const p of view.people) {
+  // The server names them whatever page of the people they are on; an older one sent everyone.
+  for (const p of view.watch ?? view.people) {
     for (const period of ["day", "month"] as const) {
       const tone = capTone(p[period]);
       if (tone === "near" || tone === "over") {
