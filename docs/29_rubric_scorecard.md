@@ -146,5 +146,10 @@ Still true, and a reason not to adopt for some:
   endpoint; a provider that offers neither is believed until the token expires. Without
   directory sync, a person removed from the directory stays listed for seven days after
   their last sign-in, not for ever (`docs/07_security_and_compliance.md`, "Revocation").
+- **Smaller things left.** The spend answer still lists every project that spent this
+  month. A sign-in that ends by expiry or a provider logout does not end that device's
+  notices; signing out does. Code in the provider's sandbox works with one provider. The
+  numbering of document writes that lets a second server read only what changed was tested
+  on an in-memory Postgres, not a real one under load.
 - **The hosted product runs on a demo-grade function and a shared database.** It is fine for
   a small team trying it and is not the shape to run a company on; the self-run shape is.

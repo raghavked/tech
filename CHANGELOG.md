@@ -228,6 +228,19 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Changed
 
+- [server] Open invitations, the audit filter's projects, the usage report's people per
+  provider, the convene sheet's models and the people of the spend limits are paged and
+  filtered on the server. At 1,000 people the members answer an admin reads went from
+  185 kB to 5.7 kB. The members answer no longer carries every open invitation, and the
+  default spend answer carries 25 people.
+- [server] A server of workspaces keeps its shared team agents per workspace (`agents.<ws>`),
+  moved on the first start as the registry was.
+- [server] On Postgres a second process reads only the documents written since its last
+  look (`docs.seq`, `docs_head`), and an idle server takes in a key rotation or an admin
+  grant within seconds. The folder store lets go of a closed session's log.
+- [web] The stream says when an approval or a plan expired.
+- `deploy/compose.yaml` can take the sealing secret from a file as a compose secret;
+  `HENOSIS_KEYS_SECRET_REQUIRED` keeps the server from starting with none.
 - [server] A server of workspaces keeps a document per workspace for its teams and
   projects, its people and its invitations, so one workspace's change no longer rewrites
   everyone's. A store in the old shape is moved on its first start; an older build started
@@ -290,6 +303,9 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Security
 
+- A browser's push keys are sealed in the store, and `henosis keys rotate` seals rows kept
+  before this. Signing out ends that device's notices. A mail's stop link survives a change
+  of the sealing secret while the previous one is given.
 - [server] A push subscription can name only a browser push service's host
   (`HENOSIS_PUSH_HOSTS` adds an operator's own), checked when it is saved and again when it
   is dialled, so nobody makes the server call an address of their choosing.
@@ -339,6 +355,12 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Fixed
 
+- The directory mapping's `userIdClaim` and `groupsClaim` take effect. They were stored and
+  never read, so the user id was always `sub`. A change holds from the next sign-in, and
+  changing `userIdClaim` on a live server gives everyone a new id.
+- After a back-channel logout taken by one server, the first request at another was still
+  answered. It is refused now.
+- A money limit of $100 or more kept its cents in the store and showed rounded.
 - The browser flows run in the full Chromium build in CI. Playwright's default headless
   shell has no notifications in it, so the flows for notices while the app is closed had
   failed in CI since they were added while passing locally.
