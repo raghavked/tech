@@ -28,6 +28,19 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Added
 
+- A person is reached when the app is closed. Web push goes to the devices they turn on in
+  Settings, Notifications, with no outside service of ours (`henosis vapid`,
+  `HENOSIS_VAPID_*`). Only things that wait on that person are sent, one notice per thing,
+  withdrawn when it is answered elsewhere; quiet hours hold notices and end with one
+  summary. With a mailer and `HENOSIS_APP_URL` the same things are mailed to a proven
+  address when no device was reached, with a one-click stop link
+  (`docs/30_notifications.md`).
+- A second server can run as a standby and takes over when the first is gone, in the length
+  of the lease plus the time to read the database: `henosis serve --standby`, the compose
+  profile `standby`, `GET /api/ready`, `HENOSIS_LEASE_TTL` (`docs/28_private_cloud.md`,
+  "Standby"). A turn that was running when a server stopped carries on, and says in its
+  session what is run again.
+- [server] `henosis migrate` copies file contents as well as logs and documents.
 - Several model providers on a workspace's own keys: Anthropic, OpenAI, Google and any
   OpenAI-compatible endpoint, each connected in Settings, with a workspace default and a
   provider per agent. A council can seat agents on different providers at one table
@@ -185,6 +198,16 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Changed
 
+- [server] The members, the chat directory, the usage report and the audit trail are
+  answered by page and filtered on the server; a manager's page is one request. Recorded
+  audit rows are read as needed, and an export walks the trail a page at a time.
+- [server] An open socket asks whether the server is there, so a frozen server is noticed
+  in five to ten seconds. Retention does not count a join or a leave as activity. The
+  `slack` and `github` commands answer their port at once, like `serve`.
+- A person whose session a spend limit stops is told, and so is a person put on a private
+  session's list.
+- [web] Someone who only reads a project (it is another team's) is not offered a session to
+  start there; the page says who can add them to the team.
 - [web] One type family. The interface is set in Hanken Grotesk, with IBM Plex Mono for
   code, commands, paths and keys only. No serif, no italics, no letter-spaced capitals;
   numbers line up in tables. Fonts are served with the app. Colours are unchanged.
@@ -221,6 +244,11 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Security
 
+- [server] A push subscription can name only a browser push service's host
+  (`HENOSIS_PUSH_HOSTS` adds an operator's own), checked when it is saved and again when it
+  is dialled, so nobody makes the server call an address of their choosing.
+- [server] Every write to the database checks that this server still holds the lease, so a
+  server that was frozen and woke after another took over writes nothing.
 - [server] Where people sign in, nothing is read before they have. A one-organisation
   server with company sign-in answered reads (transcripts, files, search, memory, the
   directory, usage) to a request with no token; every route and socket now requires a
@@ -265,6 +293,9 @@ least a minor bump; a fix is a patch. The pipeline itself is in `docs/16_desktop
 
 ### Fixed
 
+- A new session is made with the plan-first setting and the token budget its creator chose,
+  however busy the server is. The page could reach a busy server before the session was
+  made, and the session was then made with defaults and the budget lost.
 - [server] A workspace's history no longer slows it down. Three reducers copied their
   whole state for every event; a restart on fourteen months of a small company's use took
   13 minutes and now takes under 13 seconds on the same data.

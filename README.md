@@ -98,8 +98,11 @@ Claude on the web, Claude Desktop and Claude mobile are one product. Brand and m
 - **Governance.** An audit trail with admin acts, spend limits per person, team, project and
   workspace with an estimated cost, a workspace export, retention, and a legal hold
   (`docs/26_governance.md`). Teams with leads on a server of workspaces.
-- **Yours to run.** Two container images and a compose file with Postgres
-  (`docs/28_private_cloud.md`).
+- **Yours to run.** Two container images and a compose file with Postgres, and a standby
+  server that takes over in seconds when the first is gone (`docs/28_private_cloud.md`).
+- **Reaches people when the app is closed.** Web push to the devices a person turns on, and
+  mail where the server has a mailer, only for what waits on that person
+  (`docs/30_notifications.md`).
 
 ## Quickstart (five minutes, no network)
 
@@ -145,6 +148,8 @@ Environment the server reads:
 | `HENOSIS_OIDC_AUDIENCE` | what ID tokens' `aud` must carry when it is not the client id (optional) |
 | `HENOSIS_AUTH=supabase` | sign-in through Supabase Auth, with `SUPABASE_URL` and `SUPABASE_ANON_KEY` (optional `SUPABASE_JWT_SECRET`); on a `shared` server `HENOSIS_AUTO_JOIN` (`org:team:project:role`) places a new sign-up (`docs/20_hosting.md`) |
 | `HENOSIS_AUTH=accounts` | the server's own accounts: an email and a password, nothing outside. With it `HENOSIS_SIGNUP` (`open` or `closed`), `HENOSIS_TRUST_PROXY` (proxies in front), and `HENOSIS_SMTP_URL` with `HENOSIS_MAIL_FROM` to prove addresses (`docs/20_hosting.md`, "Built-in accounts") |
+| `HENOSIS_VAPID_PUBLIC_KEY`, `HENOSIS_VAPID_PRIVATE_KEY`, `HENOSIS_VAPID_SUBJECT` | the key pair web push is signed with (`henosis vapid` prints one); with them people can turn on notifications per device. `HENOSIS_PUSH_HOSTS` adds push hosts beside the browsers' own (`docs/30_notifications.md`) |
+| `HENOSIS_STANDBY=1`, `HENOSIS_LEASE_TTL` | `--standby`: wait while another server serves the database and take over when it is gone; the lease length in seconds, 3 to 300 (`docs/28_private_cloud.md`, "Standby") |
 | `HENOSIS_MAX_TEAMS`, `HENOSIS_MAX_PROJECTS`, `HENOSIS_MAX_INVITES`, `HENOSIS_MAX_WORKSPACES_PER_PERSON`, `HENOSIS_MAX_CONNECTORS`, `HENOSIS_MAX_PERSONAL_CONNECTORS`, `HENOSIS_MAX_COUNCIL_MEMBERS` | the limits a company meets, each with a default (`docs/20_hosting.md`) |
 | `HENOSIS_METRICS_TOKEN` | the operator's token for `GET /api/metrics` on a server of workspaces |
 | `HENOSIS_PRICES_FILE` | `henosis serve` only: a JSON list of the operator's own model prices, looked at before the list prices (`docs/26_governance.md`, "Estimated cost") |
@@ -232,8 +237,8 @@ docs/               thesis, market, landscape, product spec, architecture, kerne
                     roadmap, security, business model, threat model, sources, open questions,
                     brand, fleet, memory, copy, desktop release, performance, editions,
                     council, hosting, the firewall and guard, skills, the work panel,
-                    connectors, the desk, governance, benchmarks, private cloud, and the
-                    rubric scorecard; docs/research/ holds the deep-tech memos
+                    connectors, the desk, governance, benchmarks, private cloud, the
+                    rubric scorecard, and notifications; docs/research/ holds the deep-tech memos
 ```
 
 ## Development

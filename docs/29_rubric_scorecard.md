@@ -117,9 +117,12 @@ Still true, and a reason not to adopt for some:
   and the standby reads the whole database when it takes over.
 - **No directory sync (SCIM), no keys held in the customer's key-management service, no
   regional stores.**
-- **On the hosted product nothing reaches a person when the app is closed.** The hosted
-  server has no mailer set, and push to a phone or a browser has no delivery service behind
-  it yet.
+- **Reaching a person when the app is closed is built and not yet proven in the field.**
+  Web push goes to the devices a person turns on, and the hosted server has its key pair
+  set. It was tested against a stand-in push service; nobody has yet watched a notice arrive
+  from the hosted server in Chrome, Firefox, Safari or Edge. Mail for the same things needs a
+  mailer, which the hosted server does not have, and there is no native phone push
+  (`docs/30_notifications.md`).
 - **Two documents still hold everyone.** Every team and project of every workspace is one
   document, and every person another, so one workspace's change rewrites both. The lists
   that were sent whole (the people directory, a workspace's members, the usage report, the
