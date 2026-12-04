@@ -41,12 +41,17 @@ serving (see "Standby").
 | Variable | Value | Why |
 | --- | --- | --- |
 | `POSTGRES_PASSWORD` | required; letters and digits | the database's password. It is written into the database URL, so no characters a URL would need escaped |
-| `HENOSIS_KEYS_SECRET` | required; 16 characters or more | seals the model keys people connect. Keep a copy outside the database and its backups: a restored database without this secret cannot open its keys |
+| `HENOSIS_KEYS_SECRET` | required; 16 characters or more | seals the model keys and connector credentials people connect. Keep a copy outside the database and its backups: a restored database without this secret cannot open its keys |
+| `HENOSIS_KEYS_SECRET_FILE`, `HENOSIS_KEYS_SECRET_COMMAND` | in place of `HENOSIS_KEYS_SECRET`; exactly one of the three | the same secret from a mounted file, or from a command that prints it (your secrets manager's or key-management service's own tool; run without a shell, ten seconds at most unless `HENOSIS_KEYS_SECRET_COMMAND_TIMEOUT` says). A file or a command that fails stops the server before it opens its port. In `deploy/compose.yaml`, replace the `HENOSIS_KEYS_SECRET` line (`docs/07_security_and_compliance.md`, "The sealing key") |
+| `HENOSIS_KEYS_SECRET_PREVIOUS` (or `..._PREVIOUS_FILE`, `..._PREVIOUS_COMMAND`) | optional; only while the secret is being changed | the secret from before the change: what it sealed still opens until `henosis keys rotate` has sealed it again ("Operator commands" below) |
 | `HENOSIS_HTTP_PORT` | `8080` by default | the port the web front answers on |
 | `HENOSIS_SIGNUP` | `open` by default; `closed` | `closed`: a new account needs an invitation link. Start `open`, make the first account, then set `closed` and run `up -d` again |
 | `HENOSIS_TENANCY` | `workspaces` by default; `shared` | `workspaces`: each group makes its own workspace and sees only that. `shared`: one organisation for everyone on the server, with people placed by `users.json` or `HENOSIS_AUTO_JOIN` |
 | `HENOSIS_AUTH` | `accounts` by default; `oidc` | `accounts`: the server's own accounts, an email and a password, nothing outside. `oidc`: sign-in through your identity provider, with the next row |
 | `HENOSIS_OIDC_ISSUER`, `HENOSIS_OIDC_CLIENT_ID`, `HENOSIS_OIDC_AUDIENCE` | with `HENOSIS_AUTH=oidc`; the audience is optional | the OpenID Connect provider people sign in through (Okta, Entra ID, Google Workspace, Keycloak) and the public client the web app signs in as (`README.md`, "Environment the server reads") |
+| `HENOSIS_OIDC_CLIENT_SECRET` | optional, with `oidc` | a client secret the server alone holds. With it, and when the provider has an introspection endpoint, the server asks the provider whether each open sign-in is still active, so one the provider ended is closed before its token expires (`docs/07_security_and_compliance.md`, "Revocation") |
+| `HENOSIS_OIDC_INTROSPECT_SECONDS` | optional; 10 to 3600, 60 by default | how long one answer about a token is believed: one request to the provider per open sign-in per that many seconds |
+| `HENOSIS_OIDC_ABSENT_DAYS` | optional; 0 to 3650, 7 by default | after how many days without a valid sign-in a person loses what their directory groups gave them, until they sign in again. `0` never |
 | `HENOSIS_SMTP_URL`, `HENOSIS_MAIL_FROM` | optional, both or neither | with built-in accounts: proves addresses and resets passwords by a mailed code. Without them an operator resets a password with `henosis account reset` (below). With `HENOSIS_APP_URL` too, a person is mailed what waits on them when no device of theirs was reached (`docs/30_notifications.md`) |
 | `HENOSIS_APP_URL` | optional, such as `https://henosis.example.com/app` | where people reach the app, for links in mail and messages |
 | `HENOSIS_VAPID_PUBLIC_KEY`, `HENOSIS_VAPID_PRIVATE_KEY` | optional, both or neither; `henosis vapid` prints a pair ("Operator commands" below) | the key pair web push notices are signed with. Without it nothing reaches a browser while the app is closed, and Settings says so. The private key is a secret; a new pair means people turn notifications on again |
@@ -89,6 +94,15 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
 # it within a few seconds, writes the audit row and tells the workspace's admins
 docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
   node packages/cli/dist/main.js workspace admin acme ana@example.com --store postgres
+
+# after the sealing secret changed (the new one as HENOSIS_KEYS_SECRET, the old one as
+# HENOSIS_KEYS_SECRET_PREVIOUS, then `up -d`): count what is still sealed under the old one,
+# then seal it again under the new one. The running server does the work and writes the audit
+# rows; nothing stops, and nobody connects a key again
+docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
+  node packages/cli/dist/main.js keys rotate --dry-run --store postgres
+docker compose -f deploy/compose.yaml --env-file deploy/.env exec server \
+  node packages/cli/dist/main.js keys rotate --store postgres
 
 # what the server is doing; a line about a request ends with req=<the response's x-request-id>
 docker compose -f deploy/compose.yaml --env-file deploy/.env logs -f server
@@ -331,12 +345,18 @@ for a registry mirror of the three base images.
   Nobody can work during those seconds, and two servers do not share load.
 - **Memory follows the data.** The server keeps what it serves in memory. Plan the machine
   by the size of the organisation and watch it (`docs/17_performance.md`).
-- **No directory sync (SCIM), no keys held in your key-management service, no outbound
-  proxy setting for the agents' own web requests, no per-region stores.** People are added
-  by sign-in and invitation; model keys are sealed with `HENOSIS_KEYS_SECRET`. Under `oidc`
-  the people who signed in are kept across a restart and a socket closes within a minute of
-  its token expiring, but a person removed from your directory stays listed until SCIM
-  exists (`docs/07_security_and_compliance.md`, "Identity").
+- **No keys held in your key-management service, no outbound proxy setting for the agents'
+  own web requests, no per-region stores.** The secret that seals model keys can come from a
+  mounted file or from your secrets manager's own command, and can be changed without
+  downtime, but the server reads it once and holds the keys it derives in memory: it makes
+  no call to a KMS per request (`docs/07_security_and_compliance.md`, "The sealing key").
+- **Directory sync and revocation are tested against stand-ins.** Your identity provider can
+  add, change and remove people and groups over SCIM 2.0, end a sign-in by back-channel
+  logout, and be asked about a token by introspection
+  (`docs/07_security_and_compliance.md`, "Identity"). The tests send the request shapes Okta
+  and Microsoft Entra ID document, from a stub in this repository; nobody has yet run them
+  against the live services. Entra ID offers no introspection endpoint, so there a token is
+  believed until it expires unless Entra sends a back-channel logout.
 - **A legal hold is a flag, not write-once storage.** It stops the product's own retention
   and deletes (`docs/26_governance.md`, "Legal hold"); it does not stop someone with access to
   the database. Keep the database's own backups and access under your controls.

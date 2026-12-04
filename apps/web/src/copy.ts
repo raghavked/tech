@@ -4748,6 +4748,158 @@ export const copy = {
     expired: (hours: number) =>
       `Expired after ${countWord(hours)} hours with no answer. Nothing was approved.`,
   },
+
+  /** Directory sync and the sealing key in Settings, Workspace (views/DirectoryCards.tsx). */
+  directory: {
+    fold: "Directory sync",
+    title: "Directory sync",
+    intro:
+      "Your identity provider (Okta, Microsoft Entra ID, anything that speaks SCIM 2.0) adds and removes people here. A person it adds is in the workspace from their first sign-in, with no invitation. A person it deactivates is taken out at once.",
+    unavailable:
+      "This server has no sign-in, so directory sync has nobody to place. Whoever runs it turns on company sign-in or accounts first.",
+    reading: "Reading directory sync.",
+    loadError: "Directory sync could not be read.",
+    retry: "Try again",
+    urlLabel: "SCIM base URL",
+    urlNote: "Give your identity provider this address and a token as the bearer token.",
+    copy: "Copy",
+    copied: "Copied.",
+    tokensTitle: "Provisioning tokens",
+    noTokens: "No token yet.",
+    tokenLabel: "Label",
+    tokenLabelHint: "Okta",
+    makeToken: "Make a token",
+    tokenReady: "The token. It is shown once: copy it now.",
+    tokenNote:
+      "Only its hash is kept here. Whoever holds the token can add and remove people of this workspace.",
+    tokenName: (label: string) => label || "Token",
+    tokenMade: (by: string, when: string) => `Made by ${by} on ${when}`,
+    tokenUsed: (when: string) => `last used ${when}`,
+    tokenUnused: "not used yet",
+    revoke: "Revoke",
+    revokeOne: (label: string, when: string) => `Revoke ${label || "the token"} made on ${when}`,
+    revokeAsk: (label: string) =>
+      `Revoke ${label || "this token"}? Your identity provider is refused from its next request.`,
+    revoked: "The token was revoked.",
+    cancel: "Cancel",
+    counts: (c: { users: number; members: number; waiting: number; inactive: number }) =>
+      `${countWord(c.users)} pushed by the directory: ${countWord(c.members)} in the workspace, ${countWord(c.waiting)} waiting for their first sign-in, ${countWord(c.inactive)} deactivated or gone.`,
+    noneYet: "Nothing has been pushed yet.",
+    peopleTitle: "People the directory pushed",
+    peopleLine:
+      "A person is matched to the directory by the address their sign-in proves, or by the subject of its token. Nobody is matched by an address that was not proven.",
+    people: "people",
+    show: "Show",
+    state: {
+      member: "In the workspace",
+      waiting: "Waiting for first sign-in",
+      inactive: "Deactivated",
+      left: "Left by themselves",
+    },
+    nobody: "Nobody in this state.",
+    groupsTitle: "Groups",
+    groupsLine:
+      "A group is a team: it is made the first time the group is pushed, and the group's members are placed in it. A group can name a team's leads, or the workspace's admins, instead.",
+    groups: "groups",
+    groupPeople: (n: number) => (n === 1 ? "1 person" : `${countWord(n)} people`),
+    meansLabel: (group: string) => `What ${group} names`,
+    teamLabel: (group: string) => `The team ${group} names`,
+    meansTeam: "Members of a team",
+    meansLeads: "Leads of a team",
+    meansAdmins: "Admins of the workspace",
+    adminsAsk: (group: string, n: number) =>
+      `Make the ${n === 1 ? "one person" : `${countWord(n)} people`} of ${group} admins of the workspace? From then on a group decides who is an admin: people the directory manages outside it become members.`,
+    adminsYes: "Make them admins",
+    mapped: (group: string) => `${group} was mapped.`,
+    adminsNote:
+      "A group names the admins. For the people the directory manages, the group decides who is one.",
+    earlyLabel: "List people before their first sign-in",
+    earlyLine:
+      "For a directory whose externalId is the subject of the sign-in token, as Okta's is. Each person is then a person of the workspace as soon as the directory pushes them.",
+    earlyOn: "People are listed as soon as the directory pushes them.",
+    earlyOff: "People are matched at their first sign-in.",
+    managed: "Managed by directory sync",
+    managedHint: "Change this person in your identity provider.",
+    fromDirectory: "from the directory",
+    sealing: {
+      title: "Sealing key",
+      none: "This server has no sealing secret, so it keeps no model keys and no connector credentials.",
+      from: {
+        env: "The secret that seals model keys and connector credentials comes from the server's environment.",
+        file: "The secret that seals model keys and connector credentials comes from a file the server was given.",
+        command:
+          "The secret that seals model keys and connector credentials comes from a command the server runs when it starts.",
+        local:
+          "The secret that seals model keys and connector credentials is kept beside the store, on the server's own disk.",
+        none: "",
+      },
+      current: (n: number) =>
+        n === 0
+          ? "Nothing of this workspace is sealed yet."
+          : `${countWord(n)} sealed for this workspace, under the current secret.`,
+      pending: (n: number) =>
+        `${countWord(n)} still sealed under the previous secret. Whoever runs the server runs "henosis keys rotate" to seal ${n === 1 ? "it" : "them"} again; until then ${n === 1 ? "it opens" : "they open"} as before.`,
+      unreadable: (n: number) =>
+        `${countWord(n)} cannot be opened with the secrets this server has. Connect ${n === 1 ? "it" : "them"} again.`,
+      last: (when: string, n: number) =>
+        `Last rotation ${when}: ${countWord(n)} sealed again on this server.`,
+    },
+    /** Spend limits typed as money (views/MoneyLimits.tsx). */
+    money: {
+      title: "Limits in money",
+      intro:
+        "A limit can be typed in dollars, for a day or a month, beside a token limit or in place of one. It is held against the estimated cost at list price: an estimate, not your provider's bill.",
+      reading: "Reading the limits.",
+      loadError: "The limits could not be read.",
+      retry: "Try again",
+      scope: "Limit for",
+      kinds: {
+        workspace: "The workspace",
+        person: "Every person",
+        people: "One person",
+        teams: "A team",
+        projects: "A project",
+        providers: "A provider",
+      },
+      workspace: "The workspace",
+      everyPerson: "Every person",
+      findPerson: "Find a person",
+      findHint: "type a name",
+      which: {
+        people: "Person",
+        teams: "Team",
+        projects: "Project",
+        providers: "Provider",
+      },
+      noPerson: "Nobody matches.",
+      perDay: "Dollars a day",
+      perMonth: "Dollars a month",
+      amountHint: "no limit",
+      set: "Set limit",
+      invalid: "An amount is dollars and cents, like 50 or 12.50. Leave it empty for no limit.",
+      needOne: "Give an amount for the day, the month, or both.",
+      needWho: "Choose who the limit is for.",
+      saved: (who: string) => `The money limit for ${who} was set.`,
+      removed: (who: string) => `The money limit for ${who} was removed.`,
+      listTitle: "Limits set in money",
+      limits: "limits in money",
+      none: "No limit is set in money.",
+      words: { day: "a day", month: "a month" },
+      estimated: "by estimated cost at list price",
+      spent: (day: string, month: string) => `Estimated so far: ${day} today, ${month} this month.`,
+      nothingYet: "nothing",
+      remove: "Remove",
+      removeOne: (who: string) => `Remove the money limit for ${who}`,
+      unpricedTitle: "Not held by a money limit",
+      unpricedLine:
+        "These models have no known price, so by estimate their tokens cost nothing. A money limit does not hold them; a token limit does.",
+      unpricedRow: (tokens: string) => `${tokens} tokens this month`,
+      tooLabel: "Require a token limit beside every money limit",
+      tooLine:
+        "With this on, a money limit is refused where no token limit stands beside it, so a model with no known price is always held.",
+      mine: (limit: string) => `Your limit in money: ${limit}, by estimated cost at list price.`,
+    },
+  },
 } as const;
 
 /** A count with its thousands separated: the true figure, always said with what it counts. */

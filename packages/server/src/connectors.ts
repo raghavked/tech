@@ -38,7 +38,7 @@
  *   it, is withheld with it. While a person without the connector is present the model does
  *   not see the content either (packages/runner/src/runner.ts).
  */
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { fold, type Session } from "@henosis/kernel";
 import type { ConnectorRef, SessionEvent } from "@henosis/protocol";
 import {
@@ -56,6 +56,7 @@ import {
   type ToolImpl,
   wrapUntrusted,
 } from "@henosis/runner";
+import { noSealCounts, type SealCounts, type Sealed, Sealer } from "./keys.js";
 import { DEFAULT_LIMITS, type ServerLimits } from "./limits.js";
 import { NetworkError, type WorkspaceNetwork } from "./network.js";
 import type { LiveStore } from "./store/index.js";
@@ -112,11 +113,64 @@ interface ConnectorsFile {
   orgs: Record<string, { connectors: StoredConnector[] }>;
 }
 
-interface SealedSecret {
-  v: 1;
-  iv: string;
-  tag: string;
-  data: string;
+type SealedSecret = Sealed;
+
+/** The sealed credentials of every workspace, as the `secrets` document holds them. */
+function sealedSecretsOf(store: LiveStore): Record<string, Record<string, SealedSecret>> {
+  const doc = store.readDoc(SECRETS_DOC);
+  return isRecord(doc) && isRecord(doc.orgs)
+    ? (doc.orgs as Record<string, Record<string, SealedSecret>>)
+    : {};
+}
+
+/** How many sealed credentials (of one workspace, or of all) open under which secret. */
+export function sealedSecretCounts(store: LiveStore, sealer: Sealer, orgId?: string): SealCounts {
+  const out = noSealCounts();
+  for (const [org, own] of Object.entries(sealedSecretsOf(store))) {
+    if (orgId !== undefined && org !== orgId) continue;
+    for (const [id, sealed] of Object.entries(own))
+      out[sealer.under(`connector:${org}`, `connector:${org}:${id}`, sealed)] += 1;
+  }
+  return out;
+}
+
+/**
+ * Seal again, under the current secret, every credential that opens only under the previous
+ * one (sealing.ts). Answers the count per workspace; with `dryRun` nothing is written.
+ */
+export function rotateSealedSecrets(
+  store: LiveStore,
+  sealer: Sealer,
+  current: string | null,
+  dryRun = false,
+): Map<string, SealCounts & { rotated: number }> {
+  const out = new Map<string, SealCounts & { rotated: number }>();
+  const orgs = structuredClone(sealedSecretsOf(store));
+  let changed = false;
+  for (const [org, own] of Object.entries(orgs)) {
+    const counts = { ...noSealCounts(), rotated: 0 };
+    for (const [id, sealed] of Object.entries(own)) {
+      const aad = `connector:${org}:${id}`;
+      const opened = sealer.open(`connector:${org}`, aad, sealed);
+      if (!opened) counts.unreadable += 1;
+      else if (opened.under === "current") {
+        counts.current += 1;
+        // A credential from before secrets had ids gets one, so the next count does not try it.
+        if (!sealed.kid && !dryRun && current) {
+          sealed.kid = Sealer.kidOf(current);
+          changed = true;
+        }
+      } else if (dryRun) counts.previous += 1;
+      else {
+        own[id] = sealer.seal(`connector:${org}`, aad, opened.value);
+        counts.rotated += 1;
+        changed = true;
+      }
+    }
+    out.set(org, counts);
+  }
+  if (changed) store.writeDoc(SECRETS_DOC, { orgs });
+  return out;
 }
 
 /** A connector as the API answers it: never its credential, and its address only to who manages it. */
@@ -177,6 +231,8 @@ export interface ConnectorRegistryOptions {
   store: LiveStore;
   /** The server's vault secret (keys.ts `keysSecretFrom`); null when it has none. */
   secret: string | null;
+  /** The secret that was in use before: what it sealed still opens (`rotate` seals it again). */
+  previousSecret?: string | null | undefined;
   network: WorkspaceNetwork;
   /** A server of workspaces. */
   strict: () => boolean;
@@ -380,18 +436,31 @@ export class ConnectorRegistry {
 
   // ---- secrets --------------------------------------------------------------------------
 
-  private derive(orgId: string): Buffer {
-    // The same derivation as a model key's (keys.ts) under another label: another key.
-    return Buffer.from(
-      hkdfSync("sha256", this.opts.secret ?? "", "henosis.keys.v1", `connector:${orgId}`, 32),
-    );
+  /** The same derivation as a model key's (keys.ts) under another label: another key. */
+  private sealerNow: Sealer | null = null;
+  private get sealer(): Sealer {
+    this.sealerNow ??= new Sealer(this.opts.secret, this.opts.previousSecret ?? null);
+    return this.sealerNow;
+  }
+
+  /**
+   * How many of the sealed credentials (of one workspace, or of all) open under the current
+   * secret, under the previous one, or under neither.
+   */
+  sealing(orgId?: string): SealCounts {
+    return sealedSecretCounts(this.opts.store, this.sealer, orgId);
+  }
+
+  /**
+   * Seal again, under the current secret, every credential that opens only under the previous
+   * one. Answers the count per workspace; with `dryRun` nothing is written.
+   */
+  rotate(dryRun = false): Map<string, SealCounts & { rotated: number }> {
+    return rotateSealedSecrets(this.opts.store, this.sealer, this.opts.secret, dryRun);
   }
 
   private secretsDoc(): Record<string, Record<string, SealedSecret>> {
-    const doc = this.opts.store.readDoc(SECRETS_DOC);
-    return isRecord(doc) && isRecord(doc.orgs)
-      ? (doc.orgs as Record<string, Record<string, SealedSecret>>)
-      : {};
+    return sealedSecretsOf(this.opts.store);
   }
 
   private seal(orgId: string, id: string, value: string | null): void {
@@ -404,16 +473,7 @@ export class ConnectorRegistry {
           "unconfigured",
           "This server has no secret to seal a token with, so it keeps none. Add the connector without a token, or set HENOSIS_KEYS_SECRET.",
         );
-      const iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", this.derive(orgId), iv);
-      cipher.setAAD(Buffer.from(`connector:${orgId}:${id}`, "utf8"));
-      const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-      own[id] = {
-        v: 1,
-        iv: iv.toString("base64"),
-        tag: cipher.getAuthTag().toString("base64"),
-        data: data.toString("base64"),
-      };
+      own[id] = this.sealer.seal(`connector:${orgId}`, `connector:${orgId}:${id}`, value);
     }
     if (Object.keys(own).length) orgs[orgId] = own;
     else delete orgs[orgId];
@@ -424,21 +484,9 @@ export class ConnectorRegistry {
   private open(orgId: string, id: string): string | null {
     const sealed = this.secretsDoc()[orgId]?.[id];
     if (!sealed || !this.opts.secret) return null;
-    try {
-      const decipher = createDecipheriv(
-        "aes-256-gcm",
-        this.derive(orgId),
-        Buffer.from(sealed.iv, "base64"),
-      );
-      decipher.setAAD(Buffer.from(`connector:${orgId}:${id}`, "utf8"));
-      decipher.setAuthTag(Buffer.from(sealed.tag, "base64"));
-      return Buffer.concat([
-        decipher.update(Buffer.from(sealed.data, "base64")),
-        decipher.final(),
-      ]).toString("utf8");
-    } catch {
-      return null;
-    }
+    return (
+      this.sealer.open(`connector:${orgId}`, `connector:${orgId}:${id}`, sealed)?.value ?? null
+    );
   }
 
   // ---- who has what ---------------------------------------------------------------------

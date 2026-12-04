@@ -33,6 +33,12 @@ import {
   jwtVerify,
 } from "jose";
 import { type AutoJoinRule, parseAutoJoin } from "./orgs.js";
+import {
+  LOGOUT_EVENT,
+  LOGOUT_MAX_AGE_SECONDS,
+  LOGOUT_SKEW_SECONDS,
+  type Revocations,
+} from "./revocation.js";
 
 export type AuthMode = "dev" | "oidc" | "supabase" | "accounts";
 
@@ -65,6 +71,19 @@ export interface OidcConfig {
   scopes?: readonly string[] | undefined;
   /** The provider's name on the sign-in button; the issuer's host when absent. */
   name?: string | undefined;
+  /**
+   * `HENOSIS_OIDC_CLIENT_SECRET`: with it, and when the provider's discovery names an
+   * introspection endpoint (RFC 7662), an open socket's token is also asked about there, so a
+   * sign-in the provider ended is noticed before the token expires. Never sent to a browser.
+   */
+  clientSecret?: string | undefined;
+  /** `HENOSIS_OIDC_INTROSPECT_SECONDS`: how long one answer about a token is believed (60 by default, 10 at least). */
+  introspectSeconds?: number | undefined;
+  /**
+   * `HENOSIS_OIDC_ABSENT_DAYS`: days without a valid token after which what a person's
+   * directory groups gave them is taken back until they sign in again (7 by default; 0 never).
+   */
+  absentDays?: number | undefined;
 }
 
 export interface SupabaseConfig {
@@ -99,6 +118,20 @@ export interface Principal {
   groups: string[];
   /** True when a verified ID token named this person; false for a dev-mode assertion. */
   verified: boolean;
+}
+
+/** What else an oidc token proved, beside who the person is (`Auth.detailsOf`). */
+export interface TokenDetails {
+  /**
+   * The stable ids the token carried for this person (`sub`, and `oid` where the provider
+   * sends one), so a directory that knows them by one of those can match them (scim.ts).
+   */
+  subjects: string[];
+  /** The provider's session the token belongs to (`sid`), for a back-channel logout. */
+  sid: string | null;
+  /** When the token was issued and when it ends, in seconds since 1970. */
+  iat: number | null;
+  exp: number | null;
 }
 
 /** What `GET /api/auth` tells a client, so it knows how to sign in. */
@@ -139,7 +172,19 @@ interface Discovery {
   token_endpoint: string;
   jwks_uri: string;
   end_session_endpoint?: string;
+  introspection_endpoint?: string;
 }
+
+/** What a logout token said, once it was verified (OpenID Connect Back-Channel Logout 1.0). */
+export interface LogoutClaims {
+  sub: string | null;
+  sid: string | null;
+  iat: number;
+  jti: string;
+}
+
+/** How long one introspection answer about a token is believed, unless the operator says. */
+export const INTROSPECT_SECONDS = 60;
 
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const SUPABASE_AUDIENCE = "authenticated";
@@ -188,7 +233,26 @@ export function authConfigFromEnv(
   const clientId = env.HENOSIS_OIDC_CLIENT_ID?.trim();
   if (!clientId) throw new Error("HENOSIS_OIDC_ISSUER is set but HENOSIS_OIDC_CLIENT_ID is not");
   const audience = env.HENOSIS_OIDC_AUDIENCE?.trim();
-  return { mode: "oidc", issuer, clientId, ...(audience ? { audience } : {}) };
+  const clientSecret = env.HENOSIS_OIDC_CLIENT_SECRET?.trim();
+  const whole = (name: string, min: number, max: number): number | undefined => {
+    const raw = env[name]?.trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max)
+      throw new Error(`${name}=${raw} is not a whole number from ${min} to ${max}`);
+    return n;
+  };
+  const introspectSeconds = whole("HENOSIS_OIDC_INTROSPECT_SECONDS", 10, 3600);
+  const absentDays = whole("HENOSIS_OIDC_ABSENT_DAYS", 0, 3650);
+  return {
+    mode: "oidc",
+    issuer,
+    clientId,
+    ...(audience ? { audience } : {}),
+    ...(clientSecret ? { clientSecret } : {}),
+    ...(introspectSeconds !== undefined ? { introspectSeconds } : {}),
+    ...(absentDays !== undefined ? { absentDays } : {}),
+  };
 }
 
 /** The supabase settings with every default filled in. */
@@ -211,6 +275,15 @@ export class Auth {
   private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
   /** accounts: the registry that knows the sessions; the server hands it over (`useAccounts`). */
   private accounts: AccountsVerifier | null = null;
+  /** oidc: the rest of what a token proved, by the person `verify` answered. */
+  private readonly details = new WeakMap<Principal, TokenDetails>();
+  /** oidc: the logouts and inactive tokens the provider told of; the server hands it over. */
+  private revocations: Revocations | null = null;
+  /** oidc: what introspection last said of a token, by the token, with when it was asked. */
+  private readonly asked = new Map<string, { at: number; active: boolean }>();
+  private introspectFailedAt = 0;
+  /** A line for the operator's log; never a token. */
+  log: ((line: string) => void) | null = null;
 
   constructor(cfg: AuthConfig = { mode: "dev" }) {
     this.mode = cfg.mode;
@@ -236,6 +309,16 @@ export class Auth {
         jwtSecret: cfg.jwtSecret || null,
       };
     }
+  }
+
+  /** oidc: tokens a provider's logout or its introspection covers are refused from here on. */
+  useRevocations(revocations: Revocations): void {
+    this.revocations = revocations;
+  }
+
+  /** oidc: after how many days without a valid token a person's directory groups lapse; null outside oidc. */
+  get absentDays(): number | null {
+    return this.oidc ? (this.oidc.absentDays ?? null) : null;
   }
 
   /** accounts: the server's registry of accounts and sessions answers for a token from here on. */
@@ -370,13 +453,138 @@ export class Auth {
     const email = isTrue(payload.email_verified) ? stringClaim(payload, "email") : null;
     const name =
       stringClaim(payload, "name") ?? stringClaim(payload, "preferred_username") ?? email;
-    return {
+    const who: Principal = {
       userId,
       name,
       email,
       groups: groupsOf(payload[cfg.groupsClaim ?? "groups"]),
       verified: true,
     };
+    const subjects = [stringClaim(payload, "sub"), stringClaim(payload, "oid")].filter(
+      (v): v is string => v !== null,
+    );
+    const details: TokenDetails = {
+      subjects: [...new Set(subjects)],
+      sid: stringClaim(payload, "sid"),
+      iat: typeof payload.iat === "number" ? payload.iat : null,
+      exp: typeof payload.exp === "number" ? payload.exp : null,
+    };
+    // The provider ended this sign-in before the token's own end (revocation.ts).
+    if (this.revocations?.refuses(details) || this.revocations?.inactiveToken(token))
+      throw new AuthError(`your sign-in was ended by ${this.providerName}; sign in again`);
+    this.details.set(who, details);
+    return who;
+  }
+
+  /**
+   * Verify an open socket's token again. Beyond `verify`, where the provider has an
+   * introspection endpoint and the operator gave a client secret, the provider itself is
+   * asked whether the token is still active (RFC 7662); an answer is believed for a minute,
+   * so several sockets of one sign-in ask once. A provider that cannot be reached, or that
+   * refuses the question, ends nothing.
+   */
+  async checkAgain(token: string): Promise<Principal> {
+    const who = await this.verify(token);
+    const cfg = this.oidc;
+    if (!cfg?.clientSecret || !this.revocations) return who;
+    const doc = await this.discover();
+    if (!doc.introspection_endpoint) return who;
+    const now = Date.now();
+    const ttl = (cfg.introspectSeconds ?? INTROSPECT_SECONDS) * 1000;
+    let known = this.asked.get(token);
+    if (!known || now - known.at >= ttl) {
+      const active = await this.introspect(doc.introspection_endpoint, token, cfg);
+      if (active === null) return who;
+      if (this.asked.size > 50_000)
+        for (const [k, v] of this.asked) if (now - v.at >= ttl) this.asked.delete(k);
+      known = { at: now, active };
+      this.asked.set(token, known);
+    }
+    if (!known.active) {
+      this.asked.delete(token);
+      this.revocations.markInactive(token, this.details.get(who)?.exp ?? null);
+      throw new AuthError(`your sign-in was ended by ${this.providerName}; sign in again`);
+    }
+    return who;
+  }
+
+  /** Ask the provider about one token; null when it gave no usable answer. */
+  private async introspect(
+    endpoint: string,
+    token: string,
+    cfg: OidcConfig,
+  ): Promise<boolean | null> {
+    const basic = Buffer.from(
+      `${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret ?? "")}`,
+    ).toString("base64");
+    const failed = (why: string): null => {
+      // Said once a minute at most: a provider that is down is asked about every socket.
+      if (Date.now() - this.introspectFailedAt > 60_000) {
+        this.introspectFailedAt = Date.now();
+        this.log?.(`auth: token introspection gave no answer (${why}); sockets are kept`);
+      }
+      return null;
+    };
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Basic ${basic}`,
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "application/json",
+        },
+        body: new URLSearchParams({ token }).toString(),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return failed(`status ${res.status}`);
+      const body = (await res.json()) as { active?: unknown };
+      return typeof body.active === "boolean" ? body.active : failed("no active field");
+    } catch (err) {
+      return failed(err instanceof Error ? err.name : "error");
+    }
+  }
+
+  /**
+   * Verify a logout token the provider posted (back-channel logout): signed by the provider's
+   * key, from the issuer, for this client, recent, carrying the logout event and no nonce,
+   * and naming a person, a session, or both. A refusal's message says which of these failed.
+   */
+  async verifyLogoutToken(token: string): Promise<LogoutClaims> {
+    const cfg = this.oidc;
+    if (!cfg) throw new AuthError("this server does not sign people in through a provider");
+    const doc = await this.discover();
+    const jwks = this.jwks;
+    if (!jwks) throw new AuthError("the provider's keys are not available");
+    let payload: JWTPayload;
+    try {
+      const issuers = [cfg.issuer, doc.issuer].filter((v, i, a) => v && a.indexOf(v) === i);
+      ({ payload } = await jwtVerify(token, jwks, {
+        issuer: issuers,
+        audience: cfg.audience ?? cfg.clientId,
+      }));
+    } catch (err) {
+      throw new AuthError(describeJoseError(err));
+    }
+    const events = payload.events;
+    if (!events || typeof events !== "object" || !(LOGOUT_EVENT in (events as object)))
+      throw new AuthError("the token is not a logout token: it carries no logout event");
+    if (payload.nonce !== undefined)
+      throw new AuthError("the token is not a logout token: it carries a nonce");
+    const sub = stringClaim(payload, "sub");
+    const sid = stringClaim(payload, "sid");
+    if (!sub && !sid) throw new AuthError("the logout token names neither a person nor a session");
+    const jti = stringClaim(payload, "jti");
+    if (!jti) throw new AuthError("the logout token has no jti");
+    const now = Math.floor(Date.now() / 1000);
+    const iat = typeof payload.iat === "number" ? payload.iat : null;
+    if (iat === null || iat < now - LOGOUT_MAX_AGE_SECONDS || iat > now + LOGOUT_SKEW_SECONDS)
+      throw new AuthError("the logout token is too old, or has no time of issue");
+    return { sub, sid, iat, jti };
+  }
+
+  /** What else the token behind a verified person proved; null outside oidc. */
+  detailsOf(who: Principal | null | undefined): TokenDetails | null {
+    return who ? (this.details.get(who) ?? null) : null;
   }
 
   /**

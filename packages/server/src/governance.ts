@@ -103,6 +103,25 @@ export interface SpendPolicy {
   teams: Record<string, Cap>;
   /** Per project, by project id. */
   projects: Record<string, Cap>;
+  /**
+   * The same limits typed as money: US dollars of estimated cost at list price per UTC day
+   * and month, for the same scopes. Held beside the token limits or in place of them; absent
+   * while none is set. Tokens of a model that has no known price cost nothing here, so a
+   * money limit does not hold them.
+   */
+  money?: MoneyCaps;
+  /** An admin's rule: a money limit needs a token limit of the same scope and period beside it. */
+  tokensToo?: true;
+}
+
+/** Limits in estimated US dollars, by the scopes token limits have. */
+export interface MoneyCaps {
+  workspace: Cap;
+  person: Cap;
+  people: Record<string, Cap>;
+  providers: Record<string, Cap>;
+  teams: Record<string, Cap>;
+  projects: Record<string, Cap>;
 }
 
 export const NO_CAP: Cap = { day: null, month: null };
@@ -123,6 +142,8 @@ export const SPEND_KEYS = [
   "teams",
   "projects",
 ] as const;
+/** The largest money limit, in dollars: past it a number is a typing mistake. */
+export const MAX_MONEY_LIMIT = 1_000_000_000;
 
 /** A legal hold: who placed it, when, and the reason they gave. */
 export interface HoldMark {
@@ -190,6 +211,8 @@ interface Tally {
 }
 
 interface Bucket {
+  /** Tokens whose model has no known price, by `provider/model`: no money limit holds these. */
+  unpriced: Map<string, number>;
   total: number;
   users: Map<string, number>;
   providers: Map<string, number>;
@@ -237,6 +260,8 @@ export interface CapUse {
   used: number;
   /** Estimated US dollars of `used` at list price; null when none of it has a known price. */
   cost: number | null;
+  /** The limit in estimated US dollars at list price, where one is set. */
+  limitUsd?: number;
 }
 
 /** What the estimate rests on, so the page can say so. */
@@ -248,6 +273,11 @@ export interface SpendEstimate {
   /** This month's tokens with a known price, and without. */
   priced: number;
   unpriced: number;
+  /**
+   * For an admin, where there are any: the models used this month that have no known price,
+   * with their tokens. They count by tokens only; a money limit does not hold them.
+   */
+  unpricedModels?: { provider: string; model: string; tokens: number }[];
 }
 
 export interface SpendView {
@@ -289,6 +319,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 const emptyBucket = (): Bucket => ({
+  unpriced: new Map(),
   total: 0,
   users: new Map(),
   providers: new Map(),
@@ -307,6 +338,41 @@ function capOf(v: unknown): Cap {
 
 const hasCap = (c: Cap) => c.day !== null || c.month !== null;
 
+/** A money cap: dollars to the cent, or null. */
+function moneyCapOf(v: unknown): Cap {
+  const n = (x: unknown) =>
+    typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x * 100) / 100 : null;
+  return isRecord(v) ? { day: n(v.day), month: n(v.month) } : { ...NO_CAP };
+}
+
+function capsOf(
+  raw: Record<string, unknown>,
+  one: (v: unknown) => Cap,
+): Omit<SpendPolicy, "money" | "tokensToo"> {
+  const map = (v: unknown): Record<string, Cap> => {
+    const out: Record<string, Cap> = {};
+    if (!isRecord(v)) return out;
+    for (const [k, c] of Object.entries(v).slice(0, 5000)) {
+      const cap = one(c);
+      if (k && k.length <= 128 && hasCap(cap)) out[k] = cap;
+    }
+    return out;
+  };
+  return {
+    workspace: one(raw.workspace),
+    person: one(raw.person),
+    people: map(raw.people),
+    providers: map(raw.providers),
+    teams: map(raw.teams),
+    projects: map(raw.projects),
+  };
+}
+
+const capsUnset = (p: Omit<SpendPolicy, "money" | "tokensToo">): boolean =>
+  !hasCap(p.workspace) &&
+  !hasCap(p.person) &&
+  [p.people, p.providers, p.teams, p.projects].every((m) => Object.keys(m).length === 0);
+
 export function normalizeSpend(raw: unknown): SpendPolicy {
   if (!isRecord(raw))
     return {
@@ -317,32 +383,62 @@ export function normalizeSpend(raw: unknown): SpendPolicy {
       teams: {},
       projects: {},
     };
-  const map = (v: unknown): Record<string, Cap> => {
-    const out: Record<string, Cap> = {};
-    if (!isRecord(v)) return out;
-    for (const [k, c] of Object.entries(v).slice(0, 5000)) {
-      const cap = capOf(c);
-      if (k && k.length <= 128 && hasCap(cap)) out[k] = cap;
-    }
-    return out;
-  };
+  const money = isRecord(raw.money) ? capsOf(raw.money, moneyCapOf) : null;
   return {
-    workspace: capOf(raw.workspace),
-    person: capOf(raw.person),
-    people: map(raw.people),
-    providers: map(raw.providers),
-    teams: map(raw.teams),
-    projects: map(raw.projects),
+    ...capsOf(raw, capOf),
+    // Kept only while it says something, so a policy with no money limit reads as it always did.
+    ...(money && !capsUnset(money) ? { money } : {}),
+    ...(raw.tokensToo === true ? { tokensToo: true as const } : {}),
   };
 }
 
-/** Whether a policy limits anything at all. */
+/** Whether a policy limits anything at all, in tokens or in money. */
 export function spendUnset(p: SpendPolicy): boolean {
-  return (
-    !hasCap(p.workspace) &&
-    !hasCap(p.person) &&
-    [p.people, p.providers, p.teams, p.projects].every((m) => Object.keys(m).length === 0)
-  );
+  return capsUnset(p) && (!p.money || capsUnset(p.money));
+}
+
+/**
+ * Where a money limit stands with no token limit beside it, as a sentence; null when every
+ * money limit has one. A person's own money limit is covered by their own token limit or by
+ * the one everyone has.
+ */
+export function moneyWithoutTokens(
+  p: SpendPolicy,
+  nameOf: (kind: "person" | "provider" | "team" | "project", id: string) => string,
+): string | null {
+  const m = p.money;
+  if (!m) return null;
+  const lacks = (money: Cap, tokens: Cap): "day" | "month" | null =>
+    money.day !== null && tokens.day === null
+      ? "day"
+      : money.month !== null && tokens.month === null
+        ? "month"
+        : null;
+  const say = (what: string, period: "day" | "month") =>
+    `${what} has a money limit for the ${period} and no token limit for it. Set the token limit, or stop requiring one.`;
+  const w = lacks(m.workspace, p.workspace);
+  if (w) return say("The workspace", w);
+  const e = lacks(m.person, p.person);
+  if (e) return say("Every person", e);
+  for (const [id, cap] of Object.entries(m.people)) {
+    const own = p.people[id];
+    const period = lacks(cap, {
+      day: own?.day ?? p.person.day,
+      month: own?.month ?? p.person.month,
+    });
+    if (period) return say(nameOf("person", id), period);
+  }
+  const groups = [
+    ["provider", m.providers, p.providers],
+    ["team", m.teams, p.teams],
+    ["project", m.projects, p.projects],
+  ] as const;
+  for (const [kind, money, tokens] of groups)
+    for (const [id, cap] of Object.entries(money)) {
+      const period = lacks(cap, tokens[id] ?? NO_CAP);
+      if (period) return say(nameOf(kind, id), period);
+    }
+  return null;
 }
 
 /** "$12.40", "$0.03", "$1,250": an estimate as a sentence says it. */
@@ -926,51 +1022,89 @@ export class Governance {
     // believes they set and did not is worse than a refusal.
     const known: readonly string[] = SPEND_KEYS;
     for (const key of Object.keys(raw))
-      if (!known.includes(key))
+      if (!known.includes(key) && key !== "money" && key !== "tokensToo")
         throw new GovernanceError(
           "invalid",
-          `"${key}" is not a spend limit. A request can set ${SPEND_KEYS.slice(0, -1).join(", ")} and ${SPEND_KEYS[SPEND_KEYS.length - 1]}.`,
+          `"${key}" is not a spend limit. A request can set ${SPEND_KEYS.slice(0, -1).join(", ")} and ${SPEND_KEYS[SPEND_KEYS.length - 1]} in tokens, the same under money in dollars, and tokensToo.`,
         );
-    const bad = (v: unknown): boolean =>
-      v !== undefined &&
-      v !== null &&
-      !(typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1e15);
-    const check = (c: unknown) => {
-      if (c === undefined || c === null) return;
-      if (!isRecord(c) || bad(c.day) || bad(c.month))
-        throw new GovernanceError(
-          "invalid",
-          "A limit is a number of tokens, or empty for no limit.",
-        );
-      for (const key of Object.keys(c))
-        if (key !== "day" && key !== "month")
-          throw new GovernanceError(
-            "invalid",
-            `"${key}" is not part of a limit. A limit has day and month, each a number of tokens.`,
-          );
-    };
-    check(raw.workspace);
-    check(raw.person);
-    for (const group of [raw.people, raw.providers, raw.teams, raw.projects]) {
-      if (group === undefined || group === null) continue;
-      if (!isRecord(group))
-        throw new GovernanceError(
-          "invalid",
-          "Limits per person, provider, team and project are objects, by id.",
-        );
-      for (const c of Object.values(group)) check(c);
-    }
-    // A limit on a team or a project that is not this workspace's would limit nothing.
+    if (raw.tokensToo !== undefined && typeof raw.tokensToo !== "boolean")
+      throw new GovernanceError("invalid", "tokensToo is true or false.");
+    if (raw.money !== undefined && raw.money !== null && !isRecord(raw.money))
+      throw new GovernanceError("invalid", "Send the money limits as an object.");
     const org = this.deps.orgs.orgs.orgs.find((o) => o.id === orgId);
     const teamIds = new Set(org?.teams.map((t) => t.id) ?? []);
     const projectIds = this.projectIds(orgId);
-    for (const id of Object.keys(isRecord(raw.teams) ? raw.teams : {}))
-      if (!teamIds.has(id))
-        throw new GovernanceError("invalid", `There is no team ${id} in this workspace.`);
-    for (const id of Object.keys(isRecord(raw.projects) ? raw.projects : {}))
-      if (!projectIds.has(id))
-        throw new GovernanceError("invalid", `There is no project ${id} in this workspace.`);
-    const next = normalizeSpend({ ...this.spendPolicy(orgId), ...raw });
+    /** One set of limits, in tokens or in dollars: the same shape, the same refusals. */
+    const checkCaps = (caps: Record<string, unknown>, unit: "tokens" | "dollars") => {
+      const most = unit === "tokens" ? 1e15 : MAX_MONEY_LIMIT;
+      const what = unit === "tokens" ? "a number of tokens" : "a number of dollars";
+      const bad = (v: unknown): boolean =>
+        v !== undefined &&
+        v !== null &&
+        !(typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= most);
+      const check = (c: unknown) => {
+        if (c === undefined || c === null) return;
+        if (!isRecord(c) || bad(c.day) || bad(c.month))
+          throw new GovernanceError("invalid", `A limit is ${what}, or empty for no limit.`);
+        for (const key of Object.keys(c))
+          if (key !== "day" && key !== "month")
+            throw new GovernanceError(
+              "invalid",
+              `"${key}" is not part of a limit. A limit has day and month, each ${what}.`,
+            );
+      };
+      for (const key of Object.keys(caps))
+        if (unit === "dollars" && !known.includes(key))
+          throw new GovernanceError(
+            "invalid",
+            `"${key}" is not a money limit. Money limits are set for ${SPEND_KEYS.join(", ")}.`,
+          );
+      check(caps.workspace);
+      check(caps.person);
+      for (const group of [caps.people, caps.providers, caps.teams, caps.projects]) {
+        if (group === undefined || group === null) continue;
+        if (!isRecord(group))
+          throw new GovernanceError(
+            "invalid",
+            "Limits per person, provider, team and project are objects, by id.",
+          );
+        for (const c of Object.values(group)) check(c);
+      }
+      // A limit on a team or a project that is not this workspace's would limit nothing.
+      for (const id of Object.keys(isRecord(caps.teams) ? caps.teams : {}))
+        if (!teamIds.has(id))
+          throw new GovernanceError("invalid", `There is no team ${id} in this workspace.`);
+      for (const id of Object.keys(isRecord(caps.projects) ? caps.projects : {}))
+        if (!projectIds.has(id))
+          throw new GovernanceError("invalid", `There is no project ${id} in this workspace.`);
+    };
+    checkCaps(raw, "tokens");
+    if (isRecord(raw.money)) checkCaps(raw.money, "dollars");
+    const was = this.spendPolicy(orgId);
+    const next = normalizeSpend({
+      ...was,
+      ...raw,
+      // A request that names some money limits leaves the other money limits as they are.
+      money:
+        raw.money === null ? null : { ...was.money, ...(isRecord(raw.money) ? raw.money : {}) },
+      tokensToo: raw.tokensToo === undefined ? was.tokensToo === true : raw.tokensToo,
+    });
+    if (next.tokensToo) {
+      const lacking = moneyWithoutTokens(next, (kind, id) =>
+        kind === "person"
+          ? this.deps.nameOf(id)
+          : kind === "team"
+            ? `The ${this.deps.orgs.team(id)?.team.name ?? id} team`
+            : kind === "project"
+              ? `The project ${this.deps.orgs.project(id)?.name ?? id}`
+              : providerLabel(id),
+      );
+      if (lacking)
+        throw new GovernanceError(
+          "invalid",
+          `This workspace requires a token limit beside every money limit. ${lacking}`,
+        );
+    }
     this.writeField("spend", orgId, next);
     return next;
   }
@@ -990,7 +1124,7 @@ export class Governance {
         const provider = providers.length === 1 ? (providers[0] as string) : null;
         const cost = this.prices.cost(provider, r.model, r.usage);
         const add = (b: Bucket) =>
-          this.addTo(b, orgId, r.spender, provider, r.projectId, r.tokens, cost);
+          this.addTo(b, orgId, r.spender, provider, r.projectId, r.tokens, cost, r.model);
         add(c.m);
         if (rowDay === day) add(c.d);
       }
@@ -1025,9 +1159,14 @@ export class Governance {
     projectId: string | null | undefined,
     tokens: number,
     cost: { usd: number; asOf: string } | null,
+    model: string | null = null,
   ): void {
     const teamId = this.teamOf(orgId, projectId);
     b.total += tokens;
+    if (!cost) {
+      const label = `${provider ?? "unknown"}/${model || "unknown"}`;
+      b.unpriced.set(label, (b.unpriced.get(label) ?? 0) + tokens);
+    }
     if (who) b.users.set(who, (b.users.get(who) ?? 0) + tokens);
     if (provider) b.providers.set(provider, (b.providers.get(provider) ?? 0) + tokens);
     if (teamId) {
@@ -1069,11 +1208,19 @@ export class Governance {
     const teamId = this.teamOf(orgId, a.projectId);
     const teamCap = teamId ? policy.teams[teamId] : undefined;
     const projectCap = teamId && a.projectId ? policy.projects[a.projectId] : undefined;
-    if (!hasCap(policy.workspace) && !hasCap(personCap) && !providerCap && !teamCap && !projectCap)
+    if (
+      !hasCap(policy.workspace) &&
+      !hasCap(personCap) &&
+      !providerCap &&
+      !teamCap &&
+      !projectCap &&
+      !policy.money
+    )
       return;
     const c = this.countersFor(orgId);
     const name = who ? this.deps.nameOf(who) : "";
     const tail = "An admin can raise it in Settings, Workspace.";
+    this.admitMoney(orgId, policy, a, provider, c, name, tail);
     const checks: [number | null, number, string, string][] = [
       [
         personCap.day,
@@ -1164,6 +1311,99 @@ export class Governance {
     }
   }
 
+  /**
+   * The money limits of every scope a call falls in, with what the period has cost so far by
+   * estimate: `[limit, spent, mark, who it is about]`, a day's and a month's for each.
+   */
+  private moneyScopes(
+    orgId: string,
+    policy: SpendPolicy,
+    a: Attribution,
+    provider: string | null,
+    c: Counters,
+    name: string,
+  ): [number | null, number, string, string, "today's" | "this month's"][] {
+    const m = policy.money;
+    if (!m) return [];
+    const out: [number | null, number, string, string, "today's" | "this month's"][] = [];
+    const push = (cap: Cap | undefined, key: string, scope: string, label: string) => {
+      if (!cap) return;
+      out.push(
+        [cap.day, c.d.usd.get(key) ?? 0, `${c.day}|${scope}|usd`, label, "today's"],
+        [cap.month, c.m.usd.get(key) ?? 0, `${c.month}|${scope}|usd`, label, "this month's"],
+      );
+    };
+    const who = a.who;
+    if (who) {
+      const own = m.people[who];
+      push(
+        { day: own?.day ?? m.person.day, month: own?.month ?? m.person.month },
+        `person:${who}`,
+        `person:${who}`,
+        name,
+      );
+    }
+    push(m.workspace, "*", "workspace", "The workspace");
+    if (provider)
+      push(
+        m.providers[provider],
+        `provider:${provider}`,
+        `provider:${provider}`,
+        `The workspace's use of ${providerLabel(provider)}`,
+      );
+    const teamId = this.teamOf(orgId, a.projectId);
+    if (teamId) {
+      push(
+        m.teams[teamId],
+        `team:${teamId}`,
+        `team:${teamId}`,
+        `The ${this.deps.orgs.team(teamId)?.team.name ?? teamId} team`,
+      );
+      const projectId = a.projectId as string;
+      push(
+        m.projects[projectId],
+        `project:${projectId}`,
+        `project:${projectId}`,
+        `The project ${this.deps.orgs.project(projectId)?.name ?? projectId}`,
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Before a model call: refuse it when a money limit of a scope it falls in is reached. The
+   * cost is an estimate at list price, and the sentence says so; tokens of a model with no
+   * known price cost nothing here, so only a token limit holds those.
+   */
+  private admitMoney(
+    orgId: string,
+    policy: SpendPolicy,
+    a: Attribution,
+    provider: string | null,
+    c: Counters,
+    name: string,
+    tail: string,
+  ): void {
+    for (const [limit, spent, key, label, period] of this.moneyScopes(
+      orgId,
+      policy,
+      a,
+      provider,
+      c,
+      name,
+    )) {
+      if (limit === null || spent < limit) continue;
+      const sentence = `${label} has reached ${period} limit of ${usdText(limit)}, by estimated cost at list price. ${tail}`;
+      this.tell(orgId, `${key}|over`, a.who, {
+        verb: "reached",
+        what: `a spend limit of ${usdText(limit)} (estimated).`,
+        body: sentence,
+        whoName: label,
+      });
+      throw new SpendLimitError(sentence);
+    }
+  }
+
   /** After a model call: its tokens count, and the first crossing of 80 % of a limit is told once. */
   spent(
     orgId: string,
@@ -1188,12 +1428,26 @@ export class Governance {
       mproject: projectId ? (c.m.projects.get(projectId) ?? 0) : 0,
     };
     const cost = this.prices.cost(provider, model, usage);
-    this.addTo(c.d, orgId, a.who, provider, a.projectId, tokens, cost);
-    this.addTo(c.m, orgId, a.who, provider, a.projectId, tokens, cost);
     const policy = this.spendPolicy(orgId);
     const who = a.who;
-    const personCap = who ? this.capFor(policy, who) : NO_CAP;
     const name = who ? this.deps.nameOf(who) : "";
+    // What each money limit stood at before this call, to tell its first crossing of 80 %.
+    const moneyBefore = cost ? this.moneyScopes(orgId, policy, a, provider, c, name) : [];
+    this.addTo(c.d, orgId, a.who, provider, a.projectId, tokens, cost, model);
+    this.addTo(c.m, orgId, a.who, provider, a.projectId, tokens, cost, model);
+    for (const [limit, was, key, label, period] of moneyBefore) {
+      if (limit === null || !cost) continue;
+      const line = limit * SPEND_WARN;
+      const is = was + cost.usd;
+      if (was < line && is >= line && is < limit)
+        this.tell(orgId, `${key}|warn`, who, {
+          verb: "has used",
+          what: `80% of ${period} limit of ${usdText(limit)} (estimated).`,
+          body: `${label} has used ${usdText(is)} of ${period} limit of ${usdText(limit)}, by estimated cost at list price. At the limit, model calls stop until the period ends or an admin raises it.`,
+          whoName: label,
+        });
+    }
+    const personCap = who ? this.capFor(policy, who) : NO_CAP;
     const crossings: [number | null, number, number, string, string, string][] = [
       [personCap.day, before.du, before.du + tokens, `${c.day}|person:${who}`, name, "today's"],
       [
@@ -1373,9 +1627,25 @@ export class Governance {
   spendView(orgId: string, userId: string, admin: boolean): SpendView {
     const policy = this.spendPolicy(orgId);
     const c = this.countersFor(orgId);
-    const use = (cap: Cap, d: number, m: number, key: string) => ({
-      day: { limit: cap.day, used: d, cost: c.d.usd.get(key) ?? null },
-      month: { limit: cap.month, used: m, cost: c.m.usd.get(key) ?? null },
+    const money = policy.money;
+    const use = (cap: Cap, d: number, m: number, key: string, usd: Cap = NO_CAP) => ({
+      day: {
+        limit: cap.day,
+        used: d,
+        cost: c.d.usd.get(key) ?? null,
+        ...(usd.day !== null ? { limitUsd: usd.day } : {}),
+      },
+      month: {
+        limit: cap.month,
+        used: m,
+        cost: c.m.usd.get(key) ?? null,
+        ...(usd.month !== null ? { limitUsd: usd.month } : {}),
+      },
+    });
+    /** A person's money limit: their own, else what every person has. */
+    const moneyFor = (id: string): Cap => ({
+      day: money?.people[id]?.day ?? money?.person.day ?? null,
+      month: money?.people[id]?.month ?? money?.person.month ?? null,
     });
     const of = (id: string) => ({
       id,
@@ -1385,8 +1655,9 @@ export class Governance {
         c.d.users.get(id) ?? 0,
         c.m.users.get(id) ?? 0,
         `person:${id}`,
+        moneyFor(id),
       ),
-      own: policy.people[id] !== undefined,
+      own: policy.people[id] !== undefined || money?.people[id] !== undefined,
     });
     const org = this.deps.orgs.orgs.orgs.find((o) => o.id === orgId);
     const rate = c.m.priced.tokens > 0 ? (c.m.priced.usd / c.m.priced.tokens) * 1_000_000 : null;
@@ -1396,17 +1667,39 @@ export class Governance {
       SUGGESTED_MIN_WORKSPACE_MONTH,
       members * SUGGESTED_TOKENS_PER_PERSON_MONTH,
     );
-    const ids = new Set<string>([...c.m.users.keys(), ...Object.keys(policy.people)]);
+    const ids = new Set<string>([
+      ...c.m.users.keys(),
+      ...Object.keys(policy.people),
+      ...Object.keys(money?.people ?? {}),
+    ]);
     for (const p of this.deps.orgs.members(orgId)) ids.add(p.id);
-    const providers = new Set<string>([...c.m.providers.keys(), ...Object.keys(policy.providers)]);
+    const providers = new Set<string>([
+      ...c.m.providers.keys(),
+      ...Object.keys(policy.providers),
+      ...Object.keys(money?.providers ?? {}),
+    ]);
     const mine = of(userId);
+    const ownMoney = moneyFor(userId);
+    const unpricedModels = [...c.m.unpriced]
+      .map(([label, tokens]) => {
+        const at = label.indexOf("/");
+        return { provider: label.slice(0, at), model: label.slice(at + 1), tokens };
+      })
+      .sort((a, b) => b.tokens - a.tokens)
+      .slice(0, 50);
     return {
       // What other people's limits are is the admins' to read; one's own limit is one's own.
-      policy: admin ? policy : { ...NO_SPEND_POLICY, person: this.capFor(policy, userId) },
+      policy: admin
+        ? policy
+        : {
+            ...NO_SPEND_POLICY,
+            person: this.capFor(policy, userId),
+            ...(hasCap(ownMoney) ? { money: { ...NO_SPEND_POLICY, person: ownMoney } } : {}),
+          },
       canManage: admin,
       day: c.day,
       month: c.month,
-      workspace: use(policy.workspace, c.d.total, c.m.total, "*"),
+      workspace: use(policy.workspace, c.d.total, c.m.total, "*", money?.workspace),
       mine: { day: mine.day, month: mine.month },
       people: admin
         ? [...ids]
@@ -1421,6 +1714,7 @@ export class Governance {
               c.d.providers.get(provider) ?? 0,
               c.m.providers.get(provider) ?? 0,
               `provider:${provider}`,
+              money?.providers[provider],
             ),
           }))
         : [],
@@ -1433,6 +1727,7 @@ export class Governance {
               c.d.teams.get(t.id) ?? 0,
               c.m.teams.get(t.id) ?? 0,
               `team:${t.id}`,
+              money?.teams[t.id],
             ),
           }))
         : [],
@@ -1440,7 +1735,10 @@ export class Governance {
         ? (org?.teams ?? []).flatMap((t) =>
             t.projects
               .filter(
-                (p) => policy.projects[p.id] !== undefined || (c.m.projects.get(p.id) ?? 0) > 0,
+                (p) =>
+                  policy.projects[p.id] !== undefined ||
+                  money?.projects[p.id] !== undefined ||
+                  (c.m.projects.get(p.id) ?? 0) > 0,
               )
               .map((p) => ({
                 id: p.id,
@@ -1451,6 +1749,7 @@ export class Governance {
                   c.d.projects.get(p.id) ?? 0,
                   c.m.projects.get(p.id) ?? 0,
                   `project:${p.id}`,
+                  money?.projects[p.id],
                 ),
               })),
           )
@@ -1460,6 +1759,7 @@ export class Governance {
         asOf: c.m.asOf,
         priced: c.m.priced.tokens,
         unpriced: c.m.total - c.m.priced.tokens,
+        ...(admin && unpricedModels.length > 0 ? { unpricedModels } : {}),
       },
       unset,
       suggested:

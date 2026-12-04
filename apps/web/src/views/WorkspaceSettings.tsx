@@ -12,12 +12,14 @@ import {
   type WorkspaceMembers,
 } from "../api.js";
 import { copy } from "../copy.js";
+import { useManaged } from "../directory.js";
 import type { Identity } from "../identity.js";
 import { paths } from "../router.js";
 import { copyText, ICONS, Icon, toast } from "../ui.js";
 import { inviteUrl, reloadMe, reloadWorkspaces, shortDate, useWorkspaces } from "../workspaces.js";
 import { ConnectorsCard } from "./Connectors.js";
 import { FollowupsCard } from "./Desk.js";
+import { DirectorySyncCard, ManagedMark, SealingKeyLine } from "./DirectoryCards.js";
 import { DataCard, SpendCard } from "./GovernanceCards.js";
 import { LifetimeCard } from "./LifetimeCard.js";
 import {
@@ -30,6 +32,7 @@ import {
   WsFold,
 } from "./ListTools.js";
 import { ModelKeys } from "./ModelKeys.js";
+import { MoneyLimitsCard } from "./MoneyLimits.js";
 import { NetworkCard } from "./NetworkCard.js";
 import { ContinuityCard, LegalHoldCard, ScopedLimitsCard, TeamsCard } from "./OrgCards.js";
 import { useAuthInfo } from "./SignIn.js";
@@ -140,6 +143,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
         <NameRow workspace={workspace} identity={identity} admin={admin} />
       </div>
       <ModelKeys workspace={workspace} identity={identity} />
+      <SealingKeyLine workspace={workspace} identity={identity} />
       {/* In a large workspace the heavier cards wait, folded, until they are asked for. */}
       <WsFold title={cards.network} large={large}>
         <NetworkCard workspace={workspace} identity={identity} />
@@ -153,6 +157,7 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
       <WsFold title={cards.spend} large={large}>
         <SpendCard workspace={workspace} identity={identity} />
         {workspace.role && <ScopedLimitsCard workspace={workspace} identity={identity} />}
+        {workspace.role && <MoneyLimitsCard workspace={workspace} identity={identity} />}
       </WsFold>
       <WsFold title={cards.data} large={large}>
         <DataCard workspace={workspace} identity={identity} />
@@ -160,6 +165,11 @@ function WorkspaceSection({ workspace, identity }: { workspace: Workspace; ident
         {workspace.role && <LegalHoldCard workspace={workspace} identity={identity} />}
       </WsFold>
       {workspace.role && <ContinuityCard workspace={workspace} identity={identity} />}
+      {admin && (
+        <WsFold title={copy.directory.fold} large={large}>
+          <DirectorySyncCard workspace={workspace} identity={identity} />
+        </WsFold>
+      )}
       {workspace.role && <People workspace={workspace} identity={identity} admin={admin} />}
       {workspace.role && <TeamsCard workspace={workspace} identity={identity} />}
       {workspace.role && <Projects workspace={workspace} identity={identity} admin={admin} />}
@@ -341,6 +351,12 @@ function People({
   };
   // Admins in the whole workspace, as the server counts them, not on this page.
   const admins = data?.admins ?? (data?.members ?? []).filter((p) => p.role === "admin").length;
+  // The people on this page the company's directory manages: their rows say so (directory.ts).
+  const marks = useManaged(
+    me,
+    workspace.id,
+    paged.rows.map((p) => p.id),
+  );
   return (
     <>
       <h3>{c.membersTitle}</h3>
@@ -349,6 +365,7 @@ function People({
         {paged.rows.map((p) => {
           const self = p.id === me;
           const lastAdmin = p.role === "admin" && admins <= 1;
+          const held = marks[p.id];
           return (
             <li className="rowitem" key={p.id} data-member={p.id}>
               <span className="ellipsis">
@@ -378,7 +395,8 @@ function People({
                 />
               ) : (
                 <span className="row">
-                  {admin && !lastAdmin ? (
+                  {held && <ManagedMark />}
+                  {admin && !lastAdmin && !held?.role ? (
                     <select
                       className="select sm"
                       aria-label={c.roleOf(p.name)}
@@ -399,7 +417,7 @@ function People({
                   ) : (
                     <span className="small muted">{p.role === "admin" ? c.admin : c.member}</span>
                   )}
-                  {(self || admin) && !lastAdmin && (
+                  {(self || admin) && !lastAdmin && !held?.remove && (
                     <button
                       type="button"
                       className="btn ghost sm"

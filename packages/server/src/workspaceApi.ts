@@ -89,6 +89,18 @@ export interface WorkspaceApiContext {
   audit?: ((orgId: string, by: string | null, act: string, note: string) => void) | undefined;
   /** Called after a workspace connected a model key (governance.ts says so when no limit is set). */
   onKey?: ((orgId: string) => void) | undefined;
+  /**
+   * Directory sync (scim.ts): why a person the company's directory manages is not changed by
+   * hand, as a sentence; null when they may be.
+   */
+  managed?:
+    | ((
+        orgId: string,
+        userId: string,
+        what: "role" | "remove",
+        more?: { self?: boolean },
+      ) => string | null)
+    | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -350,6 +362,8 @@ export function handleWorkspaceApi(
         if (body.role !== "admin" && body.role !== "member")
           throw new WorkspaceError("invalid", "A role is admin or member.");
         const before = ctx.orgs.orgRole(item, orgId);
+        const held = before !== body.role ? ctx.managed?.(orgId, item, "role") : null;
+        if (held) throw new WorkspaceError("conflict", held);
         ctx.orgs.setOrgRole(orgId, item, body.role as WorkspaceRole);
         if (before !== body.role)
           ctx.audit?.(
@@ -363,6 +377,8 @@ export function handleWorkspaceApi(
       }
       if (method === "DELETE") {
         if (item !== userId) needAdmin("remove a member");
+        const held = ctx.managed?.(orgId, item, "remove", { self: item === userId });
+        if (held) throw new WorkspaceError("conflict", held);
         const gone = personName(item);
         ctx.orgs.removeMember(orgId, item);
         ctx.audit?.(

@@ -167,7 +167,7 @@ describe("limits per team and per project, with an estimated cost", () => {
     });
     expect(unknown.status).toBe(400);
     expect((unknown.body as { error: string }).error).toBe(
-      '"departments" is not a spend limit. A request can set workspace, person, people, providers, teams and projects.',
+      '"departments" is not a spend limit. A request can set workspace, person, people, providers, teams and projects in tokens, the same under money in dollars, and tokensToo.',
     );
     // Nothing of a refused request is kept, the part it did know included.
     expect((await spend("ana")).unset).toBe(true);

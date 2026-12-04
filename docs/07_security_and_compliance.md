@@ -136,19 +136,163 @@ so a socket whose ID token has expired, or whose built-in account session was en
 out, is told `unauthorized: the token has expired` and closed within a minute. The web
 client does not re-dial on that message: it asks the person to sign in. Verification is
 local (the provider's keys are cached), and a provider that cannot be reached closes nothing.
-A token the provider revoked before its expiry is not known to be revoked until it expires:
-keep ID tokens short, as providers do by default.
+A token says only when it expires. What ends a sign-in sooner is in "Revocation" below.
 
-**What SCIM will add** (Enterprise, `docs/research/identity-sso-device-trust.md`). The
-mapping above is pull: memberships are read off the token at sign-in. SCIM is push: a
-`/Users` and `/Groups` endpoint on the server through which the provider creates, changes
-and deactivates people between sign-ins. Deactivation (`active: false`) becomes a kernel
-event that evicts the actor from live sessions, releases their claims and withdraws their
-votes; a group change recomputes roles for connected participants and journals
-`role.changed` with `by: "scim"`; while the provider owns a field, `users.json` edits and
-in-app role changes to it are refused ("Roles are managed in Okta"). After that come device
-trust as an input to approval rules and per-participant signatures on approvals, so a
-release gate is a cryptographic claim and not a server's note.
+**Revocation** (`packages/server/src/revocation.ts`, under `oidc`). A provider has two ways to
+say that a sign-in ended before its token did, and the server takes both.
+
+- *Back-channel logout* (OpenID Connect Back-Channel Logout 1.0). Register
+  `https://<your host>/api/auth/backchannel-logout` as the client's back-channel logout URI
+  at the provider. The provider posts `logout_token=<a signed token>` there
+  (`application/x-www-form-urlencoded`). The server verifies it as it verifies an ID token
+  (the provider's key, the issuer, this client as audience) and checks that it is a logout
+  token: it carries the logout event, no nonce, a `jti`, a time of issue no older than ten
+  minutes, and a `sub`, a `sid`, or both. With a `sid` the tokens of that one session are
+  refused from then on; without one, every token of that person issued up to the logout.
+  Every open socket is checked again at once, so the ones the logout covers are told
+  `unauthorized: your sign-in was ended by <provider>; sign in again` and closed within the
+  second, not at the next thirty-second round. The route answers 200 with nothing, 400 with
+  `error` and `error_description` for a token that is not a valid logout token, and does not
+  exist (404) on a server that signs nobody in through a provider. The logouts are kept
+  thirty days in the store document `oidc-revocations`, so a restart and a standby refuse
+  the same tokens. A logout by `sid` reaches only tokens that carry a `sid`: ask the
+  provider to put it in ID tokens (`backchannel_logout_session_supported`).
+- *Token introspection* (RFC 7662). When the provider's discovery document names an
+  `introspection_endpoint` and the operator sets `HENOSIS_OIDC_CLIENT_SECRET`, the
+  thirty-second check of an open socket also asks the provider whether the token is still
+  active, with the client id and that secret as HTTP Basic credentials. An answer is believed
+  for sixty seconds (`HENOSIS_OIDC_INTROSPECT_SECONDS`, ten at least), so several sockets of
+  one sign-in ask once. `active: false` closes the sockets with the same sentence and the
+  token is refused on every route until it would have expired. A provider that cannot be
+  reached, or that refuses the question, ends nothing, and the log says so once a minute.
+  The secret stays on the server: the browser still signs in as a public client with PKCE.
+  The cost is one request to the provider per open sign-in per minute; at ten thousand
+  people that is about 170 a second, so check the provider's rate limit before turning it on.
+  Without the secret, or with a provider that has no introspection endpoint (Microsoft Entra
+  ID has none), a token is believed until it expires: keep ID tokens short.
+
+**A person the directory took out of a group.** Directory groups reach the server on the
+token. A person taken out of a group is out of what the group gave them at their next
+request with a token that no longer carries it; nothing waits for the mapping to change.
+A person who is removed from the provider altogether never shows another token, and a token
+that merely expired does not say whether its person left. So the server keeps the day each
+person last showed a valid token (documents `sso-seen.<xx>`) and, once an hour, takes back
+what directory groups gave anyone who has shown none for seven days
+(`HENOSIS_OIDC_ABSENT_DAYS`; `0` turns the rule off). They are no longer listed in those
+teams and projects, a row of the audit trail says why, and when they sign in again their
+groups are read afresh. What `users.json` or an admin's hand gave them is not touched. A
+company that needs a leaver gone the same minute uses directory sync, below.
+
+**Directory sync (SCIM 2.0)** (`packages/server/src/scim.ts`, `scimApi.ts`). The mapping
+above is pull: memberships are read off the token at sign-in. Directory sync is push: the
+company's identity provider creates, changes and deactivates people and groups between
+sign-ins, over SCIM 2.0 (RFC 7643, RFC 7644). It works for a workspace on a server of
+workspaces and for the organisation of a one-organisation server, and it needs a real way to
+sign in (`oidc`, `supabase` or `accounts`); a server in `dev` mode offers none.
+
+*Setting it up.* An admin opens Settings, Workspace, "Directory sync" and makes a
+provisioning token. The token is shown once; only its SHA-256 is kept (document
+`scim-head.<workspace>`), and making or revoking one is a row of the audit trail. A
+workspace keeps five live tokens at most, so one can be replaced without a gap. The identity
+provider is given the base URL the card shows, `https://<your host>/api/scim/v2`, and the
+token as its bearer token. The token is read from the `Authorization` header only.
+
+In Okta:
+
+1. Add or open the application, and under General turn on SCIM provisioning.
+2. Under Provisioning, Integration: SCIM connector base URL is the address from the card;
+   unique identifier field for users is `userName`; supported actions are Push New Users,
+   Push Profile Updates and Push Groups; authentication mode is HTTP Header, and the token
+   is the provisioning token.
+3. Test the connector, then under Provisioning, To App turn on Create Users, Update User
+   Attributes and Deactivate Users.
+4. Assign people and groups to the application, and under Push Groups choose the groups to
+   push.
+
+In Microsoft Entra ID:
+
+1. Open the enterprise application, then Provisioning, and set the mode to Automatic.
+2. Tenant URL is the address from the card and Secret Token is the provisioning token.
+   Test Connection, then save.
+3. Under Mappings keep `userPrincipalName` to `userName` and `mail` to
+   `emails[type eq "work"].value`. To match people by subject, map `objectId` to
+   `externalId`: Entra ID puts it in the ID token as `oid`, which the server reads.
+4. Assign users and groups, set the scope to assigned users and groups, and turn
+   provisioning on.
+
+*What the routes are.* `ServiceProviderConfig`, `ResourceTypes`, `Schemas`; `Users` and
+`Groups` with create, read, list, replace (`PUT`), `PATCH` and `DELETE`. Lists take
+`startIndex` and `count` (100 by default, 200 at most) and one filter, `attribute eq
+"value"`: `userName`, `externalId`, `id` or `emails.value` for users, `displayName`,
+`externalId`, `id` or `members.value` for groups. `PATCH` takes the operation shapes both
+providers send: an operation without a path whose value is an object (`{"active": false}`),
+`op` in any letter case, `"True"` and `"False"` as strings, paths such as
+`emails[type eq "work"].value` and `name.givenName`, members added as a list and removed
+either as `members[value eq "id"]` or as a list in the value. Attributes the server does not
+keep (the enterprise extension, a title, a password) are accepted and ignored. Bulk, sorting
+and ETags are not supported, and `ServiceProviderConfig` says so. Every answer is
+`application/scim+json`; a refusal is SCIM's error object with the status and, where the RFC
+has one, a `scimType`. A workspace's provider may make 300 requests at once and 40 a second
+after that; a body may be one megabyte; twenty wrong tokens from one address are answered
+429 until some time passes.
+
+*What a pushed user means.* A user the directory pushes becomes a person of the workspace
+when their sign-in is matched to it, with no invitation. The match is made by something the
+sign-in proved, never by an address somebody merely typed:
+
+- the token's subject equals the directory's `externalId` (`sub`, or `oid` where the
+  provider sends one), or equals its `userName`; or
+- the address the sign-in proved is one the directory lists for the user: `email_verified`
+  under `oidc`, a confirmed address under `supabase`, a mailed code under `accounts`.
+
+A pushed user who is already in the workspace is matched at the push itself, by their id or
+by the address their row holds, so a member the directory pushes and then deactivates is
+taken out without waiting for a request of theirs. A user the directory pushed as
+deactivated is matched only to take a member out; a stranger who proves that address is
+made nothing. Until a match, an active user is listed on the card as waiting for their first sign-in. On a
+one-organisation server under `oidc` an admin can say that the directory's `externalId` is
+the subject of the sign-in token, as Okta's is; each pushed user is then a person of the
+organisation, listed among its people and placed in its teams, before they have ever signed
+in. A server of workspaces does not offer that, because there the directory and the sign-in
+are not known to be the same company's.
+
+`active: false` or `DELETE` takes the person out at once: they leave the workspace as any
+removed person does (its sockets let go, its groups, their inbox of it), their sockets are
+closed, and their private sessions can be taken over by an admin. On a one-organisation
+server, which shows itself to anyone who can sign in, they are also refused at sign-in from
+then on (`unauthorized: your organisation's directory deactivated this account`) and their
+built-in account sessions end. Activating them again in the provider brings them back.
+
+*What a pushed group means.* A group is a team: the first push makes a team of that name (or
+takes the team that already has it), and the group's members are placed in it as members. In
+Settings an admin can make a group name the leads of a team, or the admins of the workspace,
+instead. Once a group names the admins, it decides who is one among the people the directory
+manages; people the directory does not manage keep the role they have. Renaming a group in
+the provider does not rename the team. Deleting a group takes back what it gave and leaves
+the team.
+
+*What is refused.* The directory never ends a workspace's last admin: deactivating or
+deleting that person, taking them out of the group that names the admins, or deleting that
+group is answered 409 with a sentence the provider shows in its provisioning log, and
+nothing changes. A person the directory manages is not changed by hand: removing them,
+changing their place in a team that comes from a group, and (once a group names the admins)
+changing their role are refused in Settings with "managed by directory sync", and their row
+says so. On a server of workspaces a managed person may still leave a workspace by
+themselves; the directory then does not bring them back until it activates them again.
+
+*Tenancy.* A token belongs to one workspace. Users and groups of another workspace do not
+exist for it: not by id, not in a list, not through a filter, not as a member of a group.
+
+*Where it is kept.* In documents of its own, per workspace, never in the documents that
+hold everyone: `scim-head.<workspace>` (tokens and settings) and `scim-users.<workspace>.<xx>`
+and `scim-groups.<workspace>.<xx>`, 256 small documents each by the first characters of an
+id, so one change rewrites a handful of records.
+
+*What it does not do.* It does not rename teams, does not put groups inside groups, does not
+copy managers or departments, and does not sign anyone in: SCIM says who may be here, the
+sign-in says who is at the keyboard. Device trust as an input to approval rules, and
+per-participant signatures on approvals, are still to come
+(`docs/research/identity-sso-device-trust.md`).
 
 ## Tenancy and model keys
 
@@ -321,18 +465,88 @@ for.
    deletes that provider's sealed key from the document; work that ran on it runs on the
    workspace default, and a workspace with no key left returns to the scripted demo model,
    which is also what a workspace without a key runs.
-7. *Rotation.* Changing `HENOSIS_KEYS_SECRET` makes every sealed key unopenable; each
-   workspace then connects its keys again. This is the response to a leaked secret, together
-   with each key's owner revoking it at its provider.
+7. *Rotation.* The secret is changed without stopping work and without anyone connecting a
+   key again; see "The sealing key" below. Changing it with no previous secret given makes
+   every sealed key unopenable, and each workspace then connects its keys again.
 
 Usage is billed by each provider to its key's owner. `HENOSIS_OFFLINE=1` blocks every
 provider call, every workspace key included; keys are kept and not called.
 
-**The secret.** `HENOSIS_KEYS_SECRET` (16 characters or more) lives in the server's
-environment, not in the store. Without it the server keeps no keys and Settings says so.
-`henosis serve` on a folder store, with the variable unset, keeps a random secret beside the
-store in `keys.secret` (mode 600); that suits one machine, and it means a copy of the whole
-folder carries both the sealed keys and the secret.
+**The sealing key** (`packages/server/src/keys.ts`, `sealing.ts`). One secret, 16 characters
+or more, seals every model key and every connector credential. It is never in the store.
+Without it the server keeps no keys and Settings says so. It reaches the server in one of
+three ways; set exactly one:
+
+| Variable | What it holds |
+| --- | --- |
+| `HENOSIS_KEYS_SECRET` | the secret itself |
+| `HENOSIS_KEYS_SECRET_FILE` | the path of a file that holds it: a Docker or Kubernetes secret mounted into the container |
+| `HENOSIS_KEYS_SECRET_COMMAND` | a command that prints it: the command-line tool of a key-management service or a secrets manager |
+
+The command is run once, when the server starts. It is run without a shell: the line is
+split into words (quotes keep a word together; a JSON array of strings is taken as the
+words), and nothing is expanded, piped or substituted. It has ten seconds
+(`HENOSIS_KEYS_SECRET_COMMAND_TIMEOUT`, in seconds). What it prints is the secret, less
+surrounding white space, and is never logged. A file that cannot be read, a command that
+fails or runs out of time, and a secret shorter than 16 characters each stop the server
+before its port opens, with one line that names the variable and how it failed and nothing
+the command printed. `henosis serve` on a folder store with none of the three set keeps a
+random secret beside the store in `keys.secret` (mode 600); that suits one machine, and it
+means a copy of the whole folder carries both the sealed keys and the secret.
+
+*How this maps to a key-management service or a secrets manager.* Keep the secret there and
+give the server a way to read it at start, with the server's own identity:
+
+```
+# AWS Secrets Manager, with the instance's or the task's role
+HENOSIS_KEYS_SECRET_COMMAND='aws secretsmanager get-secret-value --secret-id henosis/sealing --query SecretString --output text'
+# Google Secret Manager
+HENOSIS_KEYS_SECRET_COMMAND='gcloud secrets versions access latest --secret=henosis-sealing'
+# HashiCorp Vault
+HENOSIS_KEYS_SECRET_COMMAND='vault kv get -field=value secret/henosis/sealing'
+# a secret a KMS key wraps: the command unwraps it with that key
+HENOSIS_KEYS_SECRET_COMMAND='aws kms decrypt --ciphertext-blob fileb:///etc/henosis/sealing.enc --query Plaintext --output text'
+```
+
+The last one prints base64, which is a fine secret as it stands. A secrets operator that
+writes the secret to a file (the Secrets Store CSI driver, Vault Agent, External Secrets) is
+`HENOSIS_KEYS_SECRET_FILE`. Access to the secret is then granted, logged and revoked in the
+company's own service, and it is in no environment file and no image. The image holds no
+cloud tool: add the one you use to an image of your own built on it.
+
+*What this is not.* The server reads the secret once and holds the keys it derives in its
+own memory for as long as it runs. It does not call a key-management service for each
+request, the sealed keys are not wrapped one by one by a KMS key, and revoking the server's
+access in the KMS does not stop a server that is already running: stop the server for that.
+A person who controls the running server can read the keys it opens. Keys held and used
+inside the customer's KMS for every operation (bring your own key in the strict sense) are
+not built.
+
+*Changing it without downtime.*
+
+1. Put the new secret where the server reads the current one, and give the old one as
+   `HENOSIS_KEYS_SECRET_PREVIOUS` (or `HENOSIS_KEYS_SECRET_PREVIOUS_FILE`, or
+   `HENOSIS_KEYS_SECRET_PREVIOUS_COMMAND`). Restart the server, or let the standby take
+   over with the new settings. Everything still opens: what was sealed under the old secret
+   opens under it, and anything connected from now on is sealed under the new one.
+2. `GET /api/health` now says `sealing: { source, previous: true, pending: <n>, unreadable }`:
+   `pending` is how much is still sealed under the previous secret. An admin reads their own
+   workspace's part on the "Sealing key" line in Settings, Workspace.
+3. Run `henosis keys rotate --dry-run` with the server's environment to count what would be
+   sealed again; it writes nothing. Then run `henosis keys rotate`. Like `henosis account
+   reset`, the command works beside the running server: it leaves a request in a document of
+   its own (`keys-rotation`), and the serving process seals each model key and connector
+   credential again under the current secret, keeps what each says of itself (who connected
+   it, its model, what the provider last said), writes a row in the audit trail of each
+   workspace that had something, and leaves the count for the command to print. It is safe
+   to run twice and safe to interrupt: what is already under the current secret is left
+   alone, and a request a stopped server never served is carried out when a server starts.
+4. When `pending` is 0, take the previous secret out of the environment at the next restart.
+
+A stop link in a mail the server sent before the change no longer works after it, because
+those links are signed with the secret; the next mail carries a good one. A secret that
+leaked is answered by this rotation together with each key's owner revoking the key at its
+provider, since what leaked could open the sealed keys in any copy of the database.
 
 **What is logged.** The server's log says who connected a key and for which workspace, who
 disconnected one, who made a workspace, and that the provider refused a workspace's key. It
@@ -409,7 +623,8 @@ workspace is answered 404 by the privacy route like any other, and cannot put an
 ## What phase 0 does not do
 
 - **Authentication.** Dev mode is a shared token and client-asserted identity; Team edition
-  verifies OIDC ID tokens (see "Identity" above). Still to come: SAML through the provider's
+  verifies OIDC ID tokens, takes a provider's back-channel logout and introspection, and is
+  provisioned over SCIM (see "Identity" above). Still to come: SAML through the provider's
   OIDC facade, per-participant signatures on events, a device-flow sign-in for the CLI.
 - **Tool sandboxing.** `shell.run` is allow-listed and runs in a scratch copy with a timeout,
   but in the server's process and user. Phase 1: per-session container.

@@ -1,0 +1,186 @@
+/*
+ * Directory sync, the sealing key (views/DirectoryCards.tsx) and limits in money
+ * (views/MoneyLimits.tsx) in Settings, Workspace. Each card is a `.ws-card`
+ * (styles/workspace.css). Tokens only; both themes follow.
+ */
+/* ---- limits in money ---- */
+.money-card h4 {
+  margin: 6px 0 0;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.money-card .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.money-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.money-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+.money-form .field {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.money-form .field > label {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.money-form .field.money-amount {
+  flex: 0 1 140px;
+}
+.money-form :is(.input, .select) {
+  width: 100%;
+  min-width: 0;
+}
+.money-too {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.money-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+/* ---- directory sync ---- */
+.dir-card h4 {
+  margin: 6px 0 0;
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.dir-card .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.dir-card .field > :is(span, label) {
+  font: var(--t-kicker);
+  color: var(--ink-3);
+}
+.dir-card .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.dir-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dir-note {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--apricot-soft);
+  color: var(--ink);
+}
+.dir-address,
+.dir-tokenform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+}
+.dir-address .field,
+.dir-tokenform .field {
+  flex: 1 1 220px;
+}
+.dir-address .input,
+.dir-tokenform .input {
+  width: 100%;
+  min-width: 0;
+}
+.dir-wide {
+  flex-basis: 100%;
+}
+.dir-ask {
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.dir-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+.dir-filter .list-filter {
+  flex: 1 1 220px;
+}
+.dir-card .list[aria-busy="true"] {
+  opacity: 0.7;
+}
+.dir-group {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.dir-means {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.dir-means .select {
+  max-width: 100%;
+}
+.dir-early {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.dir-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.dir-managed {
+  white-space: nowrap;
+}
+
+/* ---- the sealing key: one quiet block under the keys ---- */
+.dir-sealing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.dir-sealing[data-state="unreadable"] {
+  border-color: var(--danger);
+}
+.settings .workspace .dir-sealing h3 {
+  margin: 0;
+}
+.dir-sealing p {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .dir-means {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .dir-means .select {
+    flex: 1 1 140px;
+  }
+}

@@ -1745,4 +1745,48 @@ export class OrgRegistry {
     this.persistInvites(i.orgId);
     return found.workspace;
   }
+
+  // ---- what directory sync and the token checks need (scim.ts, server.ts) ------------------
+
+  /**
+   * Put a person in a workspace with a role and no invitation: the company's directory said
+   * they are one of its people (scim.ts). A removal that stood in the way of older
+   * invitations is lifted, as it is when an operator grants an admin.
+   */
+  admitMember(orgId: string, who: PersonSeed, role: WorkspaceRole): void {
+    this.orgOr404(orgId);
+    this.place(who, (u) => {
+      u.orgs = [...u.orgs.filter((m) => m.orgId !== orgId), { orgId, role }];
+    });
+    const kept = this.removals.filter((r) => !(r.orgId === orgId && r.userId === who.userId));
+    if (kept.length !== this.removals.length) {
+      this.removals.splice(0, this.removals.length, ...kept);
+      this.persistInvites(orgId);
+    }
+  }
+
+  /**
+   * Forget what the directory's groups gave one person (oidc): their sign-in ended, or the
+   * directory took them out. They are who users.json says until a verified token names them
+   * again, when their groups are read afresh. True when something was forgotten.
+   */
+  dropGranted(userId: string): boolean {
+    const nothing = { orgs: [], teams: [], projects: [] };
+    let changed = false;
+    const kept = this.resolved.get(userId);
+    if (kept) {
+      const who = { userId, name: kept.name, email: kept.email ?? null };
+      const next = mergeSsoUser(this.users.get(userId) ?? null, who, nothing);
+      if (JSON.stringify(next) !== JSON.stringify(kept)) changed = true;
+      this.resolved.set(userId, next);
+    }
+    const seen = this.directory.get(userId);
+    if (seen && seen.orgs.length + seen.teams.length + seen.projects.length > 0) {
+      this.directory.set(userId, { ...seen, ...nothing });
+      this.persistDirectory(userId);
+      changed = true;
+    }
+    if (changed) this.placing = null;
+    return changed;
+  }
 }

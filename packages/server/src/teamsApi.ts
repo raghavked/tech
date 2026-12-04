@@ -54,6 +54,15 @@ export interface TeamsApiContext {
   onRole?: ((orgId: string, userId: string) => void) | undefined;
   /** Read the shared documents again right before a change is written (workspaceApi.ts). */
   fresh?: (() => Promise<void>) | undefined;
+  /**
+   * Directory sync (scim.ts): why a person's place in a team that comes from the company's
+   * directory is not changed by hand, as a sentence; null when it may be.
+   */
+  managed?:
+    | ((orgId: string, userId: string, what: "team", more: { teamId: string }) => string | null)
+    | undefined;
+  /** Whether the company's directory took this person out (their private sessions may be taken over). */
+  gone?: ((orgId: string, userId: string) => boolean) | undefined;
   log?: ((line: string) => void) | undefined;
 }
 
@@ -100,16 +109,18 @@ function intOf(url: URL, key: string, fallback: number, max: number): number {
 
 /** The private sessions of a workspace whose owner is not in it any more. */
 export function orphansOf(
-  ctx: Pick<TeamsApiContext, "orgs" | "privacy" | "nameOf">,
+  ctx: Pick<TeamsApiContext, "orgs" | "privacy" | "nameOf" | "gone">,
   orgId: string,
 ): Orphan[] {
   const out: Orphan[] = [];
   // Only where membership is definite. On a one-organisation server a person its files do not
-  // name still works there on trust, so "not a member" does not mean "gone".
-  if (!ctx.orgs.strict) return out;
+  // name still works there on trust, so "not a member" does not mean "gone": there only a
+  // person the company's directory took out is.
+  if (!ctx.orgs.strict && !ctx.gone) return out;
   for (const [sessionId, r] of ctx.privacy.entries()) {
     const ref = ctx.orgs.project(r.projectId);
     if (!ref || ref.orgId !== orgId || ctx.orgs.isMember(r.ownerId, orgId)) continue;
+    if (!ctx.orgs.strict && !ctx.gone?.(orgId, r.ownerId)) continue;
     out.push({
       sessionId,
       projectId: r.projectId,
@@ -300,6 +311,8 @@ export function handleTeamsApi(
           `Only an admin of the workspace or a lead of ${found.name} can change who is in it.`,
         );
       const name = ctx.orgs.user(target)?.name ?? ctx.nameOf(target);
+      const held = ctx.managed?.(orgId, target, "team", { teamId });
+      if (held) throw new WorkspaceError("conflict", held);
       if (method === "DELETE") {
         const was = ctx.orgs.user(target)?.teams.some((t) => t.teamId === teamId);
         ctx.orgs.setTeamPlace(orgId, teamId, target, null);

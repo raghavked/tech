@@ -16,6 +16,7 @@ import { compactTokens } from "@henosis/kernel";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { api, useFetch, type Workspace } from "../api.js";
 import { copy } from "../copy.js";
+import { useManaged } from "../directory.js";
 import { parseTokens, tokensField } from "../governance.js";
 import type { Identity } from "../identity.js";
 import {
@@ -39,6 +40,7 @@ import {
 import { paths } from "../router.js";
 import { Icon, Loader, toast } from "../ui.js";
 import { reloadMe, reloadWorkspaces } from "../workspaces.js";
+import { ManagedMark } from "./DirectoryCards.js";
 
 const c = copy.org;
 
@@ -157,6 +159,12 @@ export function TeamsCard({ workspace, identity }: { workspace: Workspace; ident
     `people:${me}:${org}:${workspace.members}:${query}:${team}:${offset}`,
   );
   const page: PeoplePage | null = loaded.data;
+  // The people on this page the company's directory manages, and the teams it places them in.
+  const marks = useManaged(
+    me,
+    org,
+    (page?.people ?? []).map((p) => p.id),
+  );
   const head = (
     <h3>
       <Icon d={TEAM_ICON} size={14} />
@@ -296,7 +304,10 @@ export function TeamsCard({ workspace, identity }: { workspace: Workspace; ident
             teamName={teamName}
             manages={manages}
             roleWord={roleWord}
-            addable={manageable.filter((t) => !p.teams.some((x) => x.teamId === t.id))}
+            locked={marks[p.id]?.teams ?? []}
+            addable={manageable.filter(
+              (t) => !p.teams.some((x) => x.teamId === t.id) && !marks[p.id]?.teams.includes(t.id),
+            )}
             onRole={(teamIdOf, role) =>
               change(
                 () => orgApi.place(me, org, teamIdOf, p.id, role),
@@ -355,6 +366,7 @@ function PersonRow({
   teamName,
   manages,
   roleWord,
+  locked,
   addable,
   onRole,
   onOut,
@@ -365,6 +377,8 @@ function PersonRow({
   teamName: (id: string) => string;
   manages: (id: string) => boolean;
   roleWord: (role: string) => string;
+  /** The teams this person is placed in by the company's directory: not changed here. */
+  locked: string[];
   addable: { id: string; name: string }[];
   onRole: (teamId: string, role: "member" | "lead") => void;
   onOut: (teamId: string) => void;
@@ -385,7 +399,8 @@ function PersonRow({
         )}
         {p.teams.map((t) => {
           const name = teamName(t.teamId);
-          const can = manages(t.teamId);
+          const held = locked.includes(t.teamId);
+          const can = manages(t.teamId) && !held;
           return (
             <span className="org-place" key={t.teamId}>
               <span className="org-place-team">{name}</span>
@@ -403,7 +418,8 @@ function PersonRow({
               ) : (
                 <span className="small muted">{roleWord(t.role)}</span>
               )}
-              {(can || self) && (
+              {held && <ManagedMark team />}
+              {(can || (self && !held)) && (
                 <button
                   type="button"
                   className="btn ghost sm org-out"

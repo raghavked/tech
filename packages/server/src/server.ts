@@ -57,7 +57,7 @@ import {
 import { type RawData, type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { type AccountMailer, Accounts } from "./accounts.js";
-import { handleAccountsApi } from "./accountsApi.js";
+import { clientAddress, handleAccountsApi } from "./accountsApi.js";
 import { applyAdminGrants } from "./adminGrants.js";
 import { agentRow, handleAgentsApi } from "./agentsApi.js";
 import { handleAuditApi } from "./auditApi.js";
@@ -86,8 +86,8 @@ import {
 } from "./glance.js";
 import { Governance } from "./governance.js";
 import type { ClientLink, SessionHost } from "./host.js";
-import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readJson } from "./http.js";
-import { KeyVault } from "./keys.js";
+import { bearerOf, MAX_FRAME_BYTES, RateLimit, RequestError, readBody, readJson } from "./http.js";
+import { type KeysSecretSource, KeyVault, type SealCounts } from "./keys.js";
 import { handleLifetimeApi, WaitLifetime } from "./lifetime.js";
 import { resolveLimits, type ServerLimits } from "./limits.js";
 import { memoryFeed, memoryQueryOf } from "./memoryQuery.js";
@@ -118,7 +118,11 @@ import { handleProvidersApi, providerCalls } from "./providersApi.js";
 import { handleMailStop, handlePushApi } from "./pushApi.js";
 import { handleRailApi, type SessionPage, type SessionRow, sessionList } from "./railApi.js";
 import { Reach } from "./reach.js";
+import { DEFAULT_ABSENT_DAYS, Revocations, SeenLog } from "./revocation.js";
 import { schemaSentence } from "./schemaSentence.js";
+import { Directory } from "./scim.js";
+import { handleDirectoryApi, handleScimApi, ScimLimits } from "./scimApi.js";
+import { applyRotation, handleSealingApi, sealingCounts } from "./sealing.js";
 import {
   MAX_SAVED_QUERY,
   SAVED_SEARCH_PATH,
@@ -232,6 +236,13 @@ export interface ServerOptions {
    */
   keysSecret?: string | null | undefined;
   /**
+   * The secret that sealed them before (keys.ts `keysSecretsFrom`): accepted for opening
+   * while `henosis keys rotate` seals everything again under `keysSecret`. And where
+   * `keysSecret` came from, for the health answer and Settings.
+   */
+  keysSecretPrevious?: string | null | undefined;
+  keysSecretSource?: KeysSecretSource | undefined;
+  /**
    * Whether the server's own environment key may be called. True by default (`henosis serve`
    * on a person's own machine); the hosted service passes false, so only the key a workspace
    * connected ever reaches the provider for that workspace.
@@ -280,6 +291,11 @@ export interface ServerOptions {
    * socket whose sign-in expired or was revoked is closed within a minute. Dev mode has none.
    */
   socketRecheckMs?: number | undefined;
+  /**
+   * How many requests one workspace's identity provider may make over SCIM: a burst, then a
+   * steady rate a second (scimApi.ts; 300 and 40 when absent).
+   */
+  scimRate?: { burst?: number | undefined; perSecond?: number | undefined } | undefined;
 }
 
 /** How `attach` mounts the server on an http server it did not create (docs/20_hosting.md). */
@@ -370,6 +386,9 @@ const READY_PATH = "/api/ready";
 
 /** Ids the system writes under (the curator, an agent, a model, a session): never a person's. */
 const NOT_A_PERSON = /^(curator|agent|system|council|anonymous|unknown)$|^(model|session|agent):/;
+
+/** Where an OpenID Connect provider posts a logout token (revocation.ts). */
+export const BACKCHANNEL_LOGOUT_PATH = "/api/auth/backchannel-logout";
 
 /** The header a client names the signed-in person in, beside (or instead of) `?user=`. */
 export const USER_HEADER = "x-henosis-user";
@@ -481,9 +500,20 @@ export class HenosisServer {
   readonly governance: Governance;
   /** The last summary of every project (summaries.ts): what the glance and the lists read. */
   readonly summaries: Summaries;
+  /** What each workspace's identity provider pushed over SCIM, and what it means here (scim.ts). */
+  readonly directory: Directory;
+  /** oidc: the sign-ins the provider ended before their tokens did (revocation.ts); null elsewhere. */
+  readonly revocations: Revocations | null;
+  /** oidc: the day each person last showed a valid token (revocation.ts); null elsewhere. */
+  readonly seen: SeenLog | null;
+  /** Logout tokens one address may post: a burst, then one a second. */
+  private readonly logouts = new RateLimit(60, 1);
+  private readonly scimLimits: ScimLimits;
   private deskTimer: NodeJS.Timeout | null = null;
   /** Verifies every open socket's token again on a timer (see `ServerOptions.socketRecheckMs`). */
   private authTimer: NodeJS.Timeout | null = null;
+  /** Looks for what the operator's commands left, on a store no request has to read first. */
+  private operatorTimer: NodeJS.Timeout | null = null;
   /** What whoever runs the server watches: counters, timings and the request ids (metrics.ts). */
   readonly metrics = new Metrics();
   /** When the session hosts were last swept for idle ones, and whether the live ones were opened. */
@@ -585,7 +615,7 @@ export class HenosisServer {
       this.you.touch(userId, "glance");
     };
     this.integrations = { slack: false, github: false, email: false, ...opts.integrations };
-    this.vault = new KeyVault(this.store, opts.keysSecret ?? null);
+    this.vault = new KeyVault(this.store, opts.keysSecret ?? null, opts.keysSecretPrevious ?? null);
     this.models = new ModelFactory({
       vault: this.vault,
       fallback: opts.model,
@@ -744,6 +774,7 @@ export class HenosisServer {
     this.connectors = new ConnectorRegistry({
       store: this.store,
       secret: opts.keysSecret ?? null,
+      previousSecret: opts.keysSecretPrevious ?? null,
       network: this.network,
       strict: () => this.orgs.strict,
       // A server one organisation runs reaches its own network; `dial` is a test's seam.
@@ -759,6 +790,27 @@ export class HenosisServer {
       (opts.auth?.mode === "supabase" || opts.auth?.mode === "accounts") && !this.orgs.strict
         ? (opts.auth.autoJoin ?? DEFAULT_AUTO_JOIN)
         : [];
+    this.scimLimits = new ScimLimits(opts.scimRate);
+    const oidc = this.auth.mode === "oidc";
+    this.revocations = oidc ? new Revocations(this.store, opts.now) : null;
+    this.seen = oidc ? new SeenLog(this.store, opts.now) : null;
+    if (this.revocations) this.auth.useRevocations(this.revocations);
+    this.auth.log = opts.log ?? null;
+    this.directory = new Directory({
+      store: this.store,
+      orgs: this.orgs,
+      onRemoved: (orgId, userId) => this.castOut(orgId, userId),
+      onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+      audit: (orgId, by, act, note) =>
+        void this.governance.recordAdmin(orgId, by, act, note, { agent: "Directory sync" }),
+      // One organisation under company sign-in: the directory and the sign-in are one company's.
+      canListEarly: () => !this.orgs.strict && this.auth.mode === "oidc",
+      // A one-organisation server shows itself to anyone who can sign in, so there a person
+      // the directory deactivated is refused at sign-in too.
+      blocks: () => !this.orgs.strict,
+      now: opts.now,
+      log: opts.log,
+    });
     for (const o of this.orgs.orgs.orgs) this.chat(o.id);
     // What `henosis workspace admin` left while no server ran is taken in now.
     this.applyGrants(true);
@@ -783,6 +835,7 @@ export class HenosisServer {
     auth: AuthMode;
     tenancy: Tenancy;
     keys: boolean;
+    sealing: { source: KeysSecretSource; previous: boolean; pending: number; unreadable: number };
   } {
     return {
       // The server's own model: what a workspace without a key of its own runs on.
@@ -792,7 +845,30 @@ export class HenosisServer {
       tenancy: this.orgs.tenancy,
       // Whether workspaces can connect their own model key here (the vault has a secret).
       keys: this.vault.configured,
+      // Where the sealing secret comes from, whether the one before it is still accepted, and
+      // how much is still sealed under that one (`henosis keys rotate` brings it to none).
+      sealing: {
+        source: this.keysSource,
+        previous: Boolean(this.opts.keysSecretPrevious),
+        pending: this.sealed().previous,
+        unreadable: this.sealed().unreadable,
+      },
     };
+  }
+
+  /** Where the sealing secret came from, as whoever built the server said. */
+  private get keysSource(): KeysSecretSource {
+    return this.opts.keysSecretSource ?? (this.opts.keysSecret ? "env" : "none");
+  }
+
+  private sealedMemo: { at: number; counts: SealCounts } | null = null;
+
+  /** Every sealed secret by the secret it opens under; counted again every few seconds at most. */
+  private sealed(): SealCounts {
+    const now = Date.now();
+    if (!this.sealedMemo || now - this.sealedMemo.at > 5000)
+      this.sealedMemo = { at: now, counts: sealingCounts(this.vault, this.connectors) };
+    return this.sealedMemo.counts;
   }
 
   /**
@@ -2036,6 +2112,24 @@ export class HenosisServer {
   }
 
   /**
+   * The company's directory took a person out (scim.ts): everything `evict` does, and at once
+   * their sockets close. On a one-organisation server their sign-in sessions end as well; on a
+   * server of workspaces they are still a person of their other workspaces.
+   */
+  private castOut(orgId: string, userId: string): void {
+    this.evict(orgId, userId);
+    if (!this.orgs.strict) this.accounts?.signOutEverywhere(userId);
+    for (const c of this.connections) if (c.userId() === userId) c.end();
+  }
+
+  /** What a person who may no longer sign in here is told (the web client stops re-dialling on it). */
+  private refusedByDirectory(who: Principal | null): AuthError | null {
+    return who?.verified && this.directory.blocked(who.userId)
+      ? new AuthError("your organisation's directory deactivated this account")
+      : null;
+  }
+
+  /**
    * A skill was drafted from a session: it is raised once to the project's leads (the ledger's
    * leads and admins, and the workspace's admins) in the inbox. It opens the session, where the
    * card with Keep, Edit and Dismiss is; a lead already looking at that session is not told twice.
@@ -2272,6 +2366,7 @@ export class HenosisServer {
         const registry = changed.filter(isRegistryDoc);
         if (registry.length > 0) this.orgs.reload(registry);
         if (changed.includes("keys")) this.vault.reload();
+        if (changed.includes("keys") || changed.includes("secrets")) this.sealedMemo = null;
         if (changed.includes("skills")) this.skills.reload();
         if (changed.includes("benchmarks")) this.benchmarks.reload();
         if (changed.includes("privacy")) this.privacy.reload();
@@ -2282,6 +2377,9 @@ export class HenosisServer {
           this.governance.reload();
         if (changed.some((n) => n === "accounts" || n === "account-sessions"))
           this.accounts?.reload();
+        this.directory.reload(changed);
+        if (changed.includes("oidc-revocations")) this.revocations?.reload();
+        this.seen?.reload(changed);
       })
       .catch((err: unknown) => {
         this.opts.log?.(
@@ -2415,6 +2513,15 @@ export class HenosisServer {
       this.deskTimer = setInterval(() => this.sweepDesk(), SWEEP_INTERVAL_MS);
       this.deskTimer.unref();
     }
+    // What `henosis workspace admin` and `henosis keys rotate` leave is taken in within a few
+    // seconds also on a server nobody is asking anything. On a database the documents are read
+    // again when a request arrives (`freshen`), so there a request brings it in.
+    if (!this.operatorTimer && !this.store.refreshDocs) {
+      this.operatorTimer = setInterval(() => {
+        if (!this.closed) this.applyGrants();
+      }, GRANTS_LOOK_MS);
+      this.operatorTimer.unref();
+    }
     // A sign-in that ended since a socket opened ends the socket: each one's token is
     // verified again twice a minute. Dev mode has no token that expires.
     if (!this.authTimer && this.auth.mode !== "dev") {
@@ -2460,6 +2567,21 @@ export class HenosisServer {
       onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
       log: this.opts.log,
     });
+    // And what `henosis keys rotate` asked for (sealing.ts).
+    try {
+      const rotated = applyRotation({
+        store: this.store,
+        vault: this.vault,
+        connectors: this.connectors,
+        audit: (orgId, act, note) =>
+          void this.governance.recordAdmin(orgId, null, act, note, { agent: "Operator" }),
+        now: this.opts.now,
+        log: this.opts.log,
+      });
+      if (rotated) this.sealedMemo = null;
+    } catch (err) {
+      this.opts.log?.(`keys: rotation failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private sweepDesk(): void {
@@ -2479,6 +2601,11 @@ export class HenosisServer {
         `lifetime: sweep failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    try {
+      this.sweepAbsent();
+    } catch (err) {
+      this.opts.log?.(`auth: sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     // Retention rides the same watcher: each workspace is looked at once per interval at most.
     try {
       this.governance.sweep();
@@ -2487,6 +2614,105 @@ export class HenosisServer {
         `retention: sweep failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  private absentAt = 0;
+
+  /**
+   * oidc, once an hour at most: a person whose places come from directory groups and who has
+   * shown no valid token for the set number of days loses what the groups gave, until they
+   * sign in again and their groups are read afresh. A token that merely expired does not say
+   * whether the directory took the person out; never coming back does. What a file or an
+   * admin's hand gave them stays. Returns how many people it took back from.
+   */
+  sweepAbsent(force = false): number {
+    const days = this.auth.absentDays ?? DEFAULT_ABSENT_DAYS;
+    if (!this.seen || days <= 0 || this.closed) return 0;
+    const now = Date.now();
+    if (!force && now - this.absentAt < 60 * 60 * 1000) return 0;
+    this.absentAt = now;
+    let taken = 0;
+    for (const id of [...this.orgs.resolved.keys()]) {
+      const absent = this.seen.daysAbsent(id);
+      if (absent === null) {
+        // Known from before this was counted: their days start now.
+        this.seen.stamp(id);
+        continue;
+      }
+      if (absent < days) continue;
+      const before = this.orgs.orgs.orgs.filter((o) => this.orgs.isMember(id, o.id));
+      const name = this.orgs.user(id)?.name ?? id;
+      if (!this.orgs.dropGranted(id)) continue;
+      taken += 1;
+      this.seen.forget(id);
+      for (const o of before) {
+        if (this.orgs.isMember(id, o.id)) continue;
+        this.governance.recordAdmin(
+          o.id,
+          null,
+          "member removed",
+          `${name} showed no valid sign-in for ${days} days: what their directory groups gave them was taken back until they sign in again`,
+          { agent: "Directory" },
+        );
+      }
+      this.opts.log?.(`auth: ${id} was not seen for ${absent} days; their directory places lapsed`);
+    }
+    return taken;
+  }
+
+  /**
+   * `POST /api/auth/backchannel-logout` (OpenID Connect Back-Channel Logout 1.0): the provider
+   * posts `logout_token=<a signed token>`. Verified, it ends the sockets of that person (or
+   * of that one session) and their tokens are refused from then on. Answers 200 with nothing,
+   * 400 with `error` and `error_description` for a token that is not a valid logout token.
+   */
+  private backchannelLogout(req: IncomingMessage, res: ServerResponse): void {
+    const json = jsonOn(res);
+    res.setHeader("cache-control", "no-store");
+    if (this.auth.mode !== "oidc" || !this.revocations) {
+      json(404, { error: "not found" });
+      return;
+    }
+    if (req.method !== "POST") {
+      json(405, { error: "invalid_request", error_description: "POST a logout_token" });
+      return;
+    }
+    if (!this.logouts.take(clientAddress(req, this.opts.trustProxy ?? 0))) {
+      json(429, { error: "invalid_request", error_description: "Too many requests. Try again." });
+      return;
+    }
+    const revocations = this.revocations;
+    void (async () => {
+      if (!(await this.serving())) throw new StoreBusyError("", 0);
+      const text = await readBody(req, 16 * 1024);
+      const token = new URLSearchParams(text).get("logout_token")?.trim();
+      if (!token) {
+        json(400, { error: "invalid_request", error_description: "logout_token is required" });
+        return;
+      }
+      const claims = await this.auth.verifyLogoutToken(token);
+      await this.freshen(true);
+      if (revocations.logout(claims)) {
+        this.opts.log?.(
+          `auth: the provider ended ${claims.sid ? "a session" : `every session of ${claims.sub}`}`,
+        );
+        // Every socket is asked again now; the ones the logout covers close.
+        for (const c of this.connections) void c.recheck();
+      }
+      json(200, {});
+    })().catch((err: unknown) => {
+      if (err instanceof StoreBusyError) {
+        res.setHeader("retry-after", "2");
+        json(503, { error: err.message });
+      } else if (err instanceof AuthError)
+        json(400, {
+          error: "invalid_request",
+          error_description: err.message.replace(/^unauthorized: /, ""),
+        });
+      else if (err instanceof RequestError)
+        json(err.status, { error: "invalid_request", error_description: err.message });
+      else json(500, { error: err instanceof Error ? err.message : String(err) });
+    });
   }
 
   /**
@@ -2571,6 +2797,8 @@ export class HenosisServer {
     this.deskTimer = null;
     if (this.authTimer) clearInterval(this.authTimer);
     this.authTimer = null;
+    if (this.operatorTimer) clearInterval(this.operatorTimer);
+    this.operatorTimer = null;
     this.metrics.close();
     for (const t of this.memoryTimers.values()) clearTimeout(t);
     this.memoryTimers.clear();
@@ -2660,6 +2888,23 @@ export class HenosisServer {
       void this.auth.describe().then((d) => json(200, d));
       return;
     }
+    // The provider says a sign-in ended (revocation.ts): its own signed token is the proof.
+    if (url.pathname === BACKCHANNEL_LOGOUT_PATH) {
+      this.backchannelLogout(req, res);
+      return;
+    }
+    // Directory sync (scimApi.ts): the identity provider's own token, not a person's sign-in.
+    if (
+      handleScimApi(req, res, url, {
+        directory: this.directory,
+        limits: this.scimLimits,
+        trustProxy: this.opts.trustProxy ?? 0,
+        serving: () => this.serving(),
+        ...(this.store.refreshDocs ? { fresh: () => this.freshen(true) } : {}),
+        log: this.opts.log,
+      })
+    )
+      return;
     // A mail's stop link (pushApi.ts): followed from a mail client, so before anyone is asked who they are.
     if (handleMailStop(req, res, url, { reach: this.reach, serving: () => this.serving() })) return;
     // Built-in accounts (accountsApi.ts): signing up and in happen before anyone is signed in.
@@ -2706,7 +2951,12 @@ export class HenosisServer {
           return json(429, { error: "Too many requests. Wait a moment and try again." });
         await this.freshen(fresh);
         this.sweepDesk();
+        const refused = this.refusedByDirectory(who);
+        if (refused) return json(401, { error: refused.message });
         if (who?.verified) this.orgs.resolve(who);
+        // A person the directory pushed is in their workspace from their first sign-in (scim.ts).
+        if (who?.verified) this.directory.seen(who, this.auth.detailsOf(who)?.subjects);
+        if (who?.verified) this.seen?.stamp(who.userId);
         if (who) this.reach.seen(who);
         if (who && !url.searchParams.get("user")) url.searchParams.set("user", who.userId);
         return this.route(req, res, url, who);
@@ -2933,6 +3183,47 @@ export class HenosisServer {
             notify: (userId, input) => void this.notifier.notify(userId, input),
             nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
             onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+            managed: (orgId, userId, what, more) =>
+              this.directory.refusal(orgId, userId, what, more),
+            gone: (orgId, userId) => this.directory.gone(orgId, userId),
+            fresh: () => this.freshen(true),
+            log: this.opts.log,
+          },
+          json,
+        )
+      )
+        return true;
+      // How the workspace's keys are sealed, for Settings (sealing.ts).
+      if (
+        handleSealingApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            store: this.store,
+            vault: this.vault,
+            connectors: this.connectors,
+            source: this.keysSource,
+            previous: Boolean(this.opts.keysSecretPrevious),
+          },
+          json,
+        )
+      )
+        return true;
+      // Directory sync as an admin sets it up in Settings (scimApi.ts).
+      if (
+        handleDirectoryApi(
+          req,
+          url,
+          who,
+          {
+            orgs: this.orgs,
+            auth: this.auth,
+            directory: this.directory,
+            nameOf: (id) => this.orgs.user(id)?.name ?? this.names.get(id) ?? id,
+            canListEarly: () => !this.orgs.strict && this.auth.mode === "oidc",
             fresh: () => this.freshen(true),
             log: this.opts.log,
           },
@@ -2956,8 +3247,14 @@ export class HenosisServer {
             offline: this.opts.offline ?? offlineFromEnv,
             nameOf: (id) => this.names.get(id) ?? null,
             onCreated: (orgId) => void this.chat(orgId),
-            onRemoved: (orgId, userId) => this.evict(orgId, userId),
+            onRemoved: (orgId, userId) => {
+              // A person the directory manages who left by themselves is not brought back by it.
+              this.directory.selfLeft(orgId, userId);
+              this.evict(orgId, userId);
+            },
             onRole: (orgId, userId) => this.syncLedgerRoles(orgId, userId),
+            managed: (orgId, userId, what, more) =>
+              this.directory.refusal(orgId, userId, what, more),
             fresh: () => this.freshen(true),
             audit: this.auditAct,
             onKey: (orgId) => this.governance.keyConnected(orgId),
@@ -3684,7 +3981,9 @@ export class HenosisServer {
         const token = lastToken ?? connToken;
         if (!token || ws.readyState !== ws.OPEN) return;
         try {
-          await this.auth.verify(token);
+          // The token's own word, and where the provider can be asked, the provider's too.
+          const refused = this.refusedByDirectory(await this.auth.checkAgain(token));
+          if (refused) throw refused;
         } catch (err) {
           // Only a token the sign-in itself no longer stands behind ends the socket; a
           // provider that cannot be reached just now ends nothing.
@@ -3724,9 +4023,13 @@ export class HenosisServer {
         name,
         enforceShared,
       });
+      const refused = this.refusedByDirectory(who);
+      if (refused) throw refused;
       // The token this socket last showed: the one its sign-in is checked against later.
       if (who?.verified && token) lastToken = token;
       if (who?.verified) this.orgs.resolve(who);
+      if (who?.verified) this.directory.seen(who, this.auth.detailsOf(who)?.subjects);
+      if (who?.verified) this.seen?.stamp(who.userId);
       return who;
     };
     // Messages are handled one after another, in order, so a verification in flight for a

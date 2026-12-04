@@ -40,7 +40,14 @@ services:
     command: ["serve", "--host", "0.0.0.0", "--port", "7700", "--dir", "/data", "--store", "postgres", "--standby"]
     environment: &server-env
       HENOSIS_DATABASE_URL: postgres://henosis:${POSTGRES_PASSWORD}@db:5432/henosis
+      # The secret that seals model keys and connector credentials
+      # (docs/07_security_and_compliance.md, "The sealing key"). To read it from a mounted
+      # secret or from your secrets manager's own command instead, replace this line with
+      # HENOSIS_KEYS_SECRET_FILE or HENOSIS_KEYS_SECRET_COMMAND: the server takes exactly one
+      # of the three. HENOSIS_KEYS_SECRET_PREVIOUS is the secret from before a change: what it
+      # sealed still opens until `henosis keys rotate` has sealed it again.
       HENOSIS_KEYS_SECRET: ${HENOSIS_KEYS_SECRET:?set HENOSIS_KEYS_SECRET in deploy/.env}
+      HENOSIS_KEYS_SECRET_PREVIOUS: ${HENOSIS_KEYS_SECRET_PREVIOUS:-}
       HENOSIS_AUTH: ${HENOSIS_AUTH:-accounts}
       HENOSIS_TENANCY: ${HENOSIS_TENANCY:-workspaces}
       HENOSIS_SIGNUP: ${HENOSIS_SIGNUP:-open}
@@ -60,6 +67,13 @@ services:
       HENOSIS_OIDC_ISSUER: ${HENOSIS_OIDC_ISSUER:-}
       HENOSIS_OIDC_CLIENT_ID: ${HENOSIS_OIDC_CLIENT_ID:-}
       HENOSIS_OIDC_AUDIENCE: ${HENOSIS_OIDC_AUDIENCE:-}
+      # Under oidc: a client secret lets the server ask the provider whether an open sign-in
+      # is still active (token introspection); the other two are how long an answer is
+      # believed and after how many days without a sign-in a person's directory groups lapse
+      # (docs/07_security_and_compliance.md, "Revocation").
+      HENOSIS_OIDC_CLIENT_SECRET: ${HENOSIS_OIDC_CLIENT_SECRET:-}
+      HENOSIS_OIDC_INTROSPECT_SECONDS: ${HENOSIS_OIDC_INTROSPECT_SECONDS:-}
+      HENOSIS_OIDC_ABSENT_DAYS: ${HENOSIS_OIDC_ABSENT_DAYS:-}
       HENOSIS_OFFLINE: ${HENOSIS_OFFLINE:-0}
       # What one workspace and one person may hold, and the token your monitoring reads
       # GET /api/metrics with. Empty keeps the default (docs/20_hosting.md, "Limits").

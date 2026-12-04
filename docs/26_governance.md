@@ -162,10 +162,11 @@ out reads page after page until it is empty. Each export is itself a row.
 
 ## Spend limits
 
-Spend is counted and limited in tokens, input and output together, which is what the product
-already counts. Cache reads and writes are not counted, as they are not counted against a
-budget. Beside the tokens the pages show an estimated cost where the model's price is known
-(see "Estimated cost").
+Spend is counted in tokens, input and output together, which is what the product already
+counts. Cache reads and writes are not counted, as they are not counted against a budget.
+Beside the tokens the pages show an estimated cost where the model's price is known (see
+"Estimated cost"). A limit is typed in tokens, in dollars of that estimated cost, or both
+(see "Limits in money").
 
 An admin sets, in Settings, Workspace (`policy.spend[<org>]` in the store):
 
@@ -190,11 +191,13 @@ a model key and has no limit, its admins get one notification that says the same
 suggestion is only that; nothing is set for anyone.
 
 **A request that is not limits is refused.** `PUT /api/governance/:org/spend` takes
-`workspace`, `person`, `people`, `providers`, `teams` and `projects`. A key it does not know
-is refused with a sentence that names it ('"departments" is not a spend limit. A request can
-set workspace, person, people, providers, teams and projects.'), and nothing of that request
-is kept. (Before, an unknown key was dropped and the answer was 200.) A limit holds `day` and
-`month` and nothing else. A team or a project that is not this workspace's is refused by id.
+`workspace`, `person`, `people`, `providers`, `teams` and `projects` in tokens, the same six
+under `money` in dollars, and `tokensToo`. A key it does not know is refused with a sentence
+that names it ('"departments" is not a spend limit. A request can set workspace, person,
+people, providers, teams and projects in tokens, the same under money in dollars, and
+tokensToo.'), and nothing of that request is kept. (Before, an unknown key was dropped and
+the answer was 200.) A limit holds `day` and `month` and nothing else. A team or a project
+that is not this workspace's is refused by id.
 
 **Where it is enforced.** Every model call of a workspace passes one place
 (`WorkspaceModel.complete` in `packages/server/src/models.ts`): a session's turns, a council's
@@ -256,9 +259,46 @@ The page says "estimate" every time, and it is one:
 Whoever runs the server can put their own rows first, for a custom endpoint or a negotiated
 price: `HENOSIS_PRICES_FILE` names a JSON list of
 `{ "provider", "model", "input", "output", "cacheRead"?, "cacheWrite"?, "asOf"? }`, dollars per
-million tokens, where `model` is the start of a model id. Limits are still set in tokens; a
-limit cannot be typed as money. The card says what a million tokens cost at this month's
-blended rate, so an admin can do the sum.
+million tokens, where `model` is the start of a model id. The card says what a million tokens
+cost at this month's blended rate.
+
+### Limits in money
+
+An admin can type any of the limits above in US dollars, for a day or a month, on the card
+"Limits in money": for the workspace, for every person, for one person, a provider, a team
+or a project. A money limit stands beside the token limit of the same scope or in place of
+it; each is checked by itself, and the first one reached stops the call.
+
+- **It is held against the estimate.** The figure a money limit is compared with is the
+  estimated cost at list price described above, counted per day and month as tokens are.
+  The card says "estimated" beside every limit, and so does the sentence a stopped turn
+  shows: "The workspace has reached this month's limit of $500, by estimated cost at list
+  price. An admin can raise it in Settings, Workspace." The 80% notice and the notice at the
+  limit say the same. It is not the provider's bill: a contract price, a discount or a price
+  changed since the row's day make the invoice differ, in either direction. Where your prices
+  differ from the list, give your own in `HENOSIS_PRICES_FILE` and the limits follow those.
+- **A model with no known price counts by tokens only.** Its tokens cost nothing by estimate,
+  so a money limit does not hold them: a workspace that runs only such a model never reaches
+  a limit typed in money. That is the scripted demo model, a custom endpoint, and any model
+  newer than the price list, until whoever runs the server gives a price. The card lists
+  which models those were this month, with their tokens, under "Not held by a money limit".
+  Once a money limit is reached by the models that do have a price, every call in that scope
+  stops, whatever it runs on.
+- **An admin can require a token limit as well.** With "Require a token limit beside every
+  money limit" on (`tokensToo`), a money limit is refused where no token limit stands for
+  the same scope and period, and so is taking such a token limit away; the refusal names the
+  scope. A person's own money limit is covered by their own token limit or by the one every
+  person has. Turning the rule on is refused while a money limit lacks one.
+
+In the store the money limits are `policy.spend[<org>].money`, shaped as the token limits
+are, with amounts in dollars to the cent. A request that names some money limits leaves the
+others as they are, and the cards that save token limits leave the money limits alone. A
+member reads the money limit that is their own; other people's, the teams' and the
+projects' are the admins' to read.
+
+What this does not do: it does not read a provider's billing, it does not convert
+currencies, and it does not stop a call that is already running when the limit is crossed
+(the check is made before each call, as for tokens).
 
 A session's and a project's token budgets are unchanged and still soft: their meters turn
 amber and red and nothing stops. The limits here are the ones that stop a call.

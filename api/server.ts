@@ -17,6 +17,9 @@
  *   HENOSIS_BOOT_WAIT_MS                             how long a request waits for the build before it
  *                                                    is answered "still loading" (8000 by default)
  *   HENOSIS_KEYS_SECRET                              seals the model key each workspace connects
+ *                                                    (or HENOSIS_KEYS_SECRET_FILE, or
+ *                                                    HENOSIS_KEYS_SECRET_COMMAND; the one from
+ *                                                    before a change as ..._PREVIOUS)
  *   HENOSIS_TENANCY                                  `workspaces` (the default under Supabase
  *                                                    sign-in) or `shared`
  *   HENOSIS_AUTH=supabase, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_JWT_SECRET, HENOSIS_AUTO_JOIN
@@ -61,7 +64,7 @@ import {
   answerLoading,
   authConfigFromEnv,
   HenosisServer,
-  keysSecretFrom,
+  keysSecretsFrom,
   limitsFromEnv,
   openLiveStore,
   pushHostsFromEnv,
@@ -133,7 +136,10 @@ async function build(): Promise<HenosisServer> {
   // email is proven. The platform's edge is the one proxy whose x-forwarded-for is believed.
   const smtp = process.env.HENOSIS_SMTP_URL?.trim();
   const mailFrom = process.env.HENOSIS_MAIL_FROM?.trim();
-  const keysSecret = keysSecretFrom(process.env);
+  // The secret itself, a file that holds it or a command that prints it; a build whose file or
+  // command fails stops here, with the reason, and serves nothing.
+  const secrets = keysSecretsFrom(process.env);
+  const keysSecret = secrets.current;
   // Web push needs the key pair in the environment here: this instance's disk is not kept.
   // A pair that does not fit turns push off and says so in the log; the deployment still serves.
   let vapid: ReturnType<typeof vapidFrom> = null;
@@ -149,6 +155,8 @@ async function build(): Promise<HenosisServer> {
     model: new ScriptedModel(),
     envKey: false,
     keysSecret,
+    keysSecretPrevious: secrets.previous,
+    keysSecretSource: secrets.source,
     tenancy,
     // No tool that starts a process on this machine: an agent's command would run beside
     // every workspace's logs and the secret their keys are sealed with.

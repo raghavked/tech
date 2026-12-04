@@ -264,7 +264,7 @@ test("a team's limit stops its sessions, no limit is said plainly, and a legal h
   });
   expect(unknown.status()).toBe(400);
   expect(((await unknown.json()) as { error: string }).error).toBe(
-    '"departments" is not a spend limit. A request can set workspace, person, people, providers, teams and projects.',
+    '"departments" is not a spend limit. A request can set workspace, person, people, providers, teams and projects in tokens, the same under money in dollars, and tokensToo.',
   );
 
   // Bo works in the team's project until the team's limit stops the agent.

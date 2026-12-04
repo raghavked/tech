@@ -17,9 +17,12 @@ import {
 import {
   Accounts,
   authConfigFromEnv,
+  countRotation,
   generateVapidKeys,
   HenosisServer,
-  keysSecretFrom,
+  type KeysSecrets,
+  keysSecretsFrom,
+  lastRotation,
   limitsFromEnv,
   listenFirst,
   MIN_LEASE_TTL_MS,
@@ -30,6 +33,7 @@ import {
   parsePrices,
   pushHostsFromEnv,
   queueAdminGrant,
+  queueRotation,
   renderMigrateTable,
   storeKindOf,
   tenancyFromEnv,
@@ -76,6 +80,9 @@ const USAGE = `henosis <command> [options]
   account  reset <email> [--dir ./store] [--store ...] [--app-url URL]          built-in accounts: print a one-time link that sets a new password
   workspace admin <workspace> <email or user id> [--dir ./store] [--store ...]  make a person an admin of a workspace (the way back when
                                                                                 its only admin is gone); a running server applies it
+  keys     rotate [--dry-run] [--wait 30] [--dir ./store] [--store ...]         seal every model key and connector credential again under
+                                                                                the current secret (after it changed, with the old one
+                                                                                as HENOSIS_KEYS_SECRET_PREVIOUS); a running server does it
   digest   [--dir ./store] [--out ./digests | --smtp smtp://u:p@host:587]      the leads' digests: .eml files, SMTP, or the text to stdout
            [--from "Henosis <digest@example.com>"] [--cadence weekly|daily] [--to <user>] [--app-url URL]
 
@@ -90,8 +97,17 @@ Environment: HENOSIS_OFFLINE=1 blocks every provider call, workspace keys includ
              where each company makes its own, sees only that, and its agents run no commands on this machine.
              HENOSIS_KEYS_SECRET seals the model key each workspace connects (16 characters or more). A folder
              store keeps one beside itself when it is unset; with --store postgres no key can be connected without it.
+             HENOSIS_KEYS_SECRET_FILE names a file that holds it (a mounted secret) and HENOSIS_KEYS_SECRET_COMMAND a
+             command that prints it (a secrets manager's own tool; run without a shell, 10 seconds at most unless
+             HENOSIS_KEYS_SECRET_COMMAND_TIMEOUT says). Set one of the three. HENOSIS_KEYS_SECRET_PREVIOUS (or its
+             _FILE or _COMMAND) is the secret from before a change: what it sealed still opens until keys rotate.
              HENOSIS_TOKEN is the dev-mode shared token; HENOSIS_OIDC_ISSUER, HENOSIS_OIDC_CLIENT_ID
              and (optional) HENOSIS_OIDC_AUDIENCE switch serve to single sign-on (docs/07, "Identity").
+             HENOSIS_OIDC_CLIENT_SECRET lets serve ask the provider whether an open sign-in is still active
+             (token introspection, an answer believed HENOSIS_OIDC_INTROSPECT_SECONDS, 60 by default);
+             HENOSIS_OIDC_ABSENT_DAYS (7 by default, 0 never) is how long a person's directory groups hold
+             without a sign-in. The provider's back-channel logout goes to /api/auth/backchannel-logout,
+             and its directory sync (SCIM 2.0) to /api/scim/v2 with a token from Settings, Workspace.
              HENOSIS_AUTH=supabase with SUPABASE_URL and SUPABASE_ANON_KEY (optional SUPABASE_JWT_SECRET,
              HENOSIS_AUTO_JOIN=org:team:project:role) signs people in through Supabase Auth (docs/20).
              HENOSIS_AUTH=accounts keeps people on this server itself: an email and a password, no outside service
@@ -316,6 +332,21 @@ function egressDefaults(flags: Record<string, string | true>): EgressPolicy | nu
   return { mode, hosts };
 }
 
+/**
+ * The secrets model keys and connector credentials are sealed with (keys.ts), read before the
+ * port opens: a server whose secret file or command fails must not sit there answering "still
+ * loading". Null when it could not be read; the reason is already on stderr.
+ */
+function sealingSecrets(flags: Record<string, string | true>, root: string): KeysSecrets | null {
+  try {
+    // A folder store keeps a secret beside itself when the environment names none.
+    return keysSecretsFrom(process.env, flag(flags, "store", "file") === "file" ? root : null);
+  } catch (err) {
+    process.stderr.write(`henosis: ${err instanceof Error ? err.message : String(err)}\n`);
+    return null;
+  }
+}
+
 function pickModel(name: string): Model {
   if (name === "claude") {
     if (!claudeAvailable()) {
@@ -353,6 +384,8 @@ async function main(): Promise<number> {
         process.stderr.write(`henosis: ${err instanceof Error ? err.message : String(err)}\n`);
         return 2;
       }
+      const secrets = sealingSecrets(flags, root);
+      if (!secrets) return 2;
       // The port opens before the store is read: a database takes a while to load, and until
       // it has every request is answered "still loading, try again" instead of refused.
       const { standby, kind, store } = await listenAndOpen(flags, root);
@@ -383,7 +416,9 @@ async function main(): Promise<number> {
         ...(egress ? { egress: { defaults: egress } } : {}),
         // A workspace can connect its own model key in Settings; a folder store keeps the
         // secret that seals them beside itself when HENOSIS_KEYS_SECRET is not set.
-        keysSecret: keysSecretFrom(process.env, kind === "file" ? root : null),
+        keysSecret: secrets.current,
+        keysSecretPrevious: secrets.previous,
+        keysSecretSource: secrets.source,
         log: (l) => process.stderr.write(`${l}\n`),
       });
       server.integrations.email = mailConfigured(process.env);
@@ -592,6 +627,63 @@ async function main(): Promise<number> {
         const app = flag(flags, "app-url", process.env.HENOSIS_APP_URL ?? "").replace(/\/+$/, "");
         process.stdout.write(
           `${app || "<where the app is served>"}/#/reset/${token}\nThe link works once, for one hour. Opening it ends every session of the account.\n`,
+        );
+        return 0;
+      } finally {
+        await store.close();
+      }
+    }
+    case "keys": {
+      // The sealing secret changed (docs/07, "The sealing key"): everything the previous one
+      // sealed is sealed again under the current one. The command writes one document of its
+      // own beside a running server, which does the work, writes the audit rows and leaves the
+      // count; `--dry-run` counts with this environment's secrets and writes nothing.
+      if (positional[0] !== "rotate") return usage();
+      const root = resolve(flag(flags, "dir", "./store"));
+      const dry = flags["dry-run"] === true;
+      const waitRaw = Number(flag(flags, "wait", "30"));
+      const waitMs =
+        (Number.isFinite(waitRaw) && waitRaw >= 0 ? Math.min(waitRaw, 600) : 30) * 1000;
+      const secrets = dry ? sealingSecrets(flags, root) : null;
+      if (dry && !secrets) return 2;
+      const { store } = await pickStore(flags, root, false);
+      const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+      try {
+        if (dry && secrets) {
+          if (!secrets.current) {
+            process.stderr.write(
+              "keys: no sealing secret is set here (HENOSIS_KEYS_SECRET, its _FILE or its _COMMAND), so nothing can be counted. Run the command with the server's environment.\n",
+            );
+            return 2;
+          }
+          const found = countRotation(store, secrets);
+          process.stdout.write(
+            `Dry run, nothing written.\n${plural(found.previous, "sealed secret opens", "sealed secrets open")} only under the previous secret and would be sealed again, in ${plural(found.workspaces, "workspace", "workspaces")}.\n${found.current} already under the current secret.\n${found.unreadable} under neither${found.unreadable > 0 ? (secrets.previous ? ": they would have to be connected again." : ": HENOSIS_KEYS_SECRET_PREVIOUS is not set here, so anything the old secret sealed counts as this.") : "."}\n`,
+          );
+          return 0;
+        }
+        const id = queueRotation(store);
+        await store.flush();
+        const until = Date.now() + waitMs;
+        for (;;) {
+          await store.refreshDocs?.();
+          const last = lastRotation(store);
+          if (last?.id === id) {
+            const c = last.count;
+            process.stdout.write(
+              `Sealed again under the current secret: ${c.rotated}, in ${plural(c.workspaces, "workspace", "workspaces")}. Already under it: ${c.current}.\n${
+                c.unreadable > 0
+                  ? `${plural(c.unreadable, "sealed secret opens", "sealed secrets open")} under neither secret the server has. Those have to be connected again in Settings, or the server started with the secret that sealed them as HENOSIS_KEYS_SECRET_PREVIOUS.\n`
+                  : "Nothing is sealed under the previous secret any more: HENOSIS_KEYS_SECRET_PREVIOUS can be taken out of the server's environment at its next restart.\n"
+              }Each workspace that had something sealed again has a row in its audit trail.\n`,
+            );
+            return 0;
+          }
+          if (Date.now() >= until) break;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        process.stdout.write(
+          `The request is left for the server. No server carried it out in ${Math.round(waitMs / 1000)} seconds: one that runs does within a few seconds, one that is stopped does when it starts. Run the command again to read the outcome; asking twice is safe.\n`,
         );
         return 0;
       } finally {

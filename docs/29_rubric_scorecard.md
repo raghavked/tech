@@ -45,7 +45,7 @@ rates each criterion not important (left out), somewhat important (counts once) 
 | 13 | In a shared conversation the agent uses only connectors everyone present can use | Fully (1) | Checked per person at each call: a personal connector is used only when every person in the conversation shares it (`docs/24_connectors.md`, `packages/server/src/connectors.ts`) |
 | 14 | Agents are firewalled, with intelligent filtering of risky actions | Fully (1) | An allow list of hosts per workspace, empty until an admin fills it, and a model-based guard that holds an outbound write for a person once the session has read private or untrusted content, with its reason (`docs/21_network_and_guard.md`, `apps/web/test/network.spec.ts`) |
 | 15 | An audit trail of which agents ran, who asked, what they touched and changed | Fully (1) | Every session is an append-only, hash-chained log; the audit view and export list who started what, which data and hosts were reached and which files changed, and what admins did (roles, keys, policy, exports, holds). The trail is not cut at any length (`docs/26_governance.md`) |
-| 16 | Spend is visible per person and can be capped | Fully (1) | Tokens by person, session and provider, with an estimated cost at list price; limits per person, team, project and workspace that stop a turn with a sentence saying why (`docs/26_governance.md`). Limits are set in tokens, not money |
+| 16 | Spend is visible per person and can be capped | Fully (1) | Tokens by person, session and provider, with an estimated cost at list price; limits per person, team, project and workspace that stop a turn with a sentence saying why (`docs/26_governance.md`). A limit is typed in tokens or in dollars; the dollars are held against the estimate at list price, not against the provider's bill |
 | 17 | You own and can export what the team creates | Fully (1) | A workspace export carries sessions, memory, skills and benchmarks; retention is set by the workspace's admin (`docs/26_governance.md`) |
 | 18 | Several harness and model providers, and your own tokens | Partly (0.5) | Several model providers (Anthropic, OpenAI, Google, any OpenAI-compatible endpoint) on the workspace's own keys, never ours. One harness: Henosis's own runner. The rubric's top level asks for several harnesses, so by its strictest reading this is half |
 
@@ -73,7 +73,8 @@ and the two kinds of number should not be read side by side as if they were the 
 - **11** if "standard option" means published images and a supported upgrade path: half.
 - **15** if "what data they accessed" must include every row a connector returned: the trail
   names the connector and the call, not the rows.
-- **16** if limits must be in money: half.
+- **16** if a limit in money must follow the provider's bill and not an estimate at list
+  price: half.
 
 With all of those taken, the total is 13.5.
 
@@ -115,8 +116,15 @@ Still true, and a reason not to adopt for some:
   and a running agent turn carried on (`docs/28_private_cloud.md`, "Standby"). It is active
   and standby, measured on one machine. There is still no way to spread load across servers,
   and the standby reads the whole database when it takes over.
-- **No directory sync (SCIM), no keys held in the customer's key-management service, no
-  regional stores.**
+- **No keys held in the customer's key-management service, no regional stores.** The secret
+  that seals model keys can come from a secrets manager at start and be changed without
+  downtime, but the server holds the data key in memory and calls no KMS per request
+  (`docs/07_security_and_compliance.md`, "The sealing key").
+- **Directory sync (SCIM 2.0) is tested against stand-ins only.** It exists, with the
+  request shapes Okta and Microsoft Entra ID document, and nobody has run it against the
+  live services yet. A pushed person is listed before their first sign-in only on a
+  one-organisation server whose directory names people by the sign-in subject; elsewhere
+  they are in from their first sign-in.
 - **Reaching a person when the app is closed is built and not yet proven in the field.**
   Web push goes to the devices a person turns on, and the hosted server has its key pair
   set. It was tested against a stand-in push service; nobody has yet watched a notice arrive
@@ -129,7 +137,10 @@ Still true, and a reason not to adopt for some:
   manager's page) are pages now, and the recorded audit rows are read as they are needed
   (`docs/17_performance.md`, "Lists at the size of a company"). Measured at 1,000 people,
   200 projects and 10,000 sessions; not beyond.
-- **A sign-in token revoked before it expires is not noticed** under company sign-in, and a
-  person removed from the directory stays listed until the mapping changes.
+- **A sign-in the provider ended is noticed only where the provider says so.** The server
+  takes a back-channel logout and, with a client secret, asks the provider's introspection
+  endpoint; a provider that offers neither is believed until the token expires. Without
+  directory sync, a person removed from the directory stays listed for seven days after
+  their last sign-in, not for ever (`docs/07_security_and_compliance.md`, "Revocation").
 - **The hosted product runs on a demo-grade function and a shared database.** It is fine for
   a small team trying it and is not the shape to run a company on; the self-run shape is.
